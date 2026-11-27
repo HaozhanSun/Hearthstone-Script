@@ -1131,17 +1131,22 @@ internal object BetaScreenRecoveryService {
                         latestGuardian.working && !latestGuardian.paused &&
                         latestGuardian.heartbeatAgeMs in 0..GuardianRunStateReader.MAX_HEARTBEAT_AGE_MS
                 }
-                val authorized = {
-                    stateAuthorized() && ActionDispatchGate.allowBetaMissingGameRecovery(
-                        handoffStillAuthorized = stateAuthorized,
-                        onHandoffAccepted = {
-                            if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") {
-                                false
-                            } else {
-                                acceptMissingGameRecoveryHandoff(System.currentTimeMillis())
-                            }
-                        },
-                    )
+                val exactBetaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
+                // Do not mint the Beta handoff capability from this predicate.
+                // LiveMissingGameRecoveryDispatch evaluates it before and after
+                // Mode.recover(), and an old queued starter lane could consume
+                // a side-effectful permit before Core serializes the restart.
+                // Exact Beta arms at the Core afterClientTerminated boundary;
+                // RC retains its previous scoped-gate behavior.
+                val authorized = if (exactBetaChannel) {
+                    stateAuthorized
+                } else {
+                    {
+                        stateAuthorized() && ActionDispatchGate.allowBetaMissingGameRecovery(
+                            handoffStillAuthorized = stateAuthorized,
+                            onHandoffAccepted = { false },
+                        )
+                    }
                 }
                 if (!authorized()) {
                     val latestGuardian = readCurrentGuardianRunState()
@@ -1160,6 +1165,14 @@ internal object BetaScreenRecoveryService {
                             "reason=budget-exhausted-before-core-restart dispatch=false"
                     }
                     return@submitMissingGameRecoveryContinuation
+                }
+                if (exactBetaChannel) {
+                    // Any capability left by a queued pre-restart handoff is
+                    // for the old generation.  Clear it before Core's close;
+                    // Core's afterClientTerminated callback arms exactly one
+                    // fresh capability for the new starter chain.
+                    StarterConfig.invalidatePendingGameStartupForRecovery()
+                    ActionDispatchGate.invalidateBetaMissingGameRecoveryHandoffForRestart()
                 }
                 log.warn {
                     "BETA_MISSING_GAME_RECOVERY action=RESTART_CONFIGURED_STARTER_CHAIN " +
@@ -1184,7 +1197,15 @@ internal object BetaScreenRecoveryService {
                                 channel = BuildInfo.RELEASE_CHANNEL,
                                 stillAuthorized = stateAuthorized,
                                 gameAlive = { GameUtil.isAliveOfGame() },
-                                requestRestart = { afterClientTerminated ->
+                                beforeStarterChain = {
+                                    ActionDispatchGate.allowBetaMissingGameRecovery(
+                                        handoffStillAuthorized = stateAuthorized,
+                                        onHandoffAccepted = {
+                                            acceptMissingGameRecoveryHandoff(System.currentTimeMillis())
+                                        },
+                                    )
+                                },
+                                requestRestart = { beforeStarterChain, afterRestartCompleted ->
                                     // This is the same serialized close-and-starter
                                     // primitive used by the known-good watchdog path.
                                     // With no Hearthstone PID, killGame is a no-op;
@@ -1195,14 +1216,18 @@ internal object BetaScreenRecoveryService {
                                     // close callback is the authoritative acceptance
                                     // signal. Do not re-arm on request intent alone.
                                     var clientTerminationObserved = false
+                                    var handoffCapabilityArmed = false
                                     Core.restartFromIdleWatchdog(
                                         sync = true,
-                                        afterClientTerminated = { clientTerminationObserved = true },
+                                        afterClientTerminated = {
+                                            clientTerminationObserved = true
+                                            handoffCapabilityArmed = beforeStarterChain()
+                                        },
                                     )
-                                    if (!clientTerminationObserved) {
+                                    if (!clientTerminationObserved || !handoffCapabilityArmed) {
                                         false
                                     } else {
-                                        afterClientTerminated()
+                                        afterRestartCompleted()
                                         true
                                     }
                                 },

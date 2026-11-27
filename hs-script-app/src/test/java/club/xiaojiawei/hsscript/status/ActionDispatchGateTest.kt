@@ -112,13 +112,20 @@ class ActionDispatchGateTest {
                 service.contains("MissingGameRestartDispatch.dispatch(") &&
                 service.contains("channel = BuildInfo.RELEASE_CHANNEL") &&
                 service.contains("BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != \"beta\"") &&
+                service.contains("beforeStarterChain = {") &&
+                service.contains("StarterConfig.invalidatePendingGameStartupForRecovery()") &&
+                service.contains("invalidateBetaMissingGameRecoveryHandoffForRestart()") &&
                 service.contains("var clientTerminationObserved = false") &&
-                service.contains("if (!clientTerminationObserved)"),
+                service.contains("var handoffCapabilityArmed = false") &&
+                service.contains("handoffCapabilityArmed = beforeStarterChain()") &&
+                service.contains("if (!clientTerminationObserved || !handoffCapabilityArmed)"),
             "missing-game accounting must use current state at the final gate, keep the forced restart Beta-only, and reject Core suppression",
         )
         assertTrue(
             starter.contains("GAME_STARTUP_HANDOFF_REQUESTED") &&
-                starter.contains("GAME_STARTUP_HANDOFF_TRANSPORT_RESULT"),
+                starter.contains("GAME_STARTUP_HANDOFF_TRANSPORT_RESULT") &&
+                starter.contains("dispatchStartupModeForGeneration") &&
+                starter.contains("stale-startup-generation"),
             "startup diagnostics must distinguish request intent from transport result",
         )
     }
@@ -208,6 +215,14 @@ class ActionDispatchGateTest {
                 assertFalse(
                     ActionDispatchGate.allow("startup.handoff"),
                     "a rejected accounting capability must not be replayable",
+                )
+
+                StartupQuestOverlayRecoveryFence.begin()
+                assertTrue(ActionDispatchGate.allowBetaMissingGameRecovery { true })
+                ActionDispatchGate.invalidateBetaMissingGameRecoveryHandoffForRestart()
+                assertFalse(
+                    ActionDispatchGate.allow("startup.handoff"),
+                    "a pre-restart capability must not cross into the fresh starter generation",
                 )
             } else {
                 assertFalse(

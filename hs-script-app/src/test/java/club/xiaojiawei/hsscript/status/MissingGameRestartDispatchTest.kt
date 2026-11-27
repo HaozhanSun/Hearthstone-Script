@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscript.status
 
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MissingGameRestartDispatchTest {
@@ -12,7 +13,7 @@ class MissingGameRestartDispatchTest {
             channel = "beta",
             stillAuthorized = { true },
             gameAlive = { false },
-            requestRestart = { callback ->
+            requestRestart = { _, callback ->
                 completion = callback
                 true
             },
@@ -32,7 +33,7 @@ class MissingGameRestartDispatchTest {
             channel = "beta",
             stillAuthorized = { false },
             gameAlive = { false },
-            requestRestart = { error("must not request a denied restart") },
+            requestRestart = { _, _ -> error("must not request a denied restart") },
             onRestartCompleted = { rearmed++ },
         )
         assertEquals(MissingGameRestartDispatch.Result.BLOCKED, denied)
@@ -41,7 +42,7 @@ class MissingGameRestartDispatchTest {
             channel = "beta",
             stillAuthorized = { true },
             gameAlive = { true },
-            requestRestart = { error("must not restart a live game") },
+            requestRestart = { _, _ -> error("must not restart a live game") },
             onRestartCompleted = { rearmed++ },
         )
         assertEquals(MissingGameRestartDispatch.Result.BLOCKED, liveGame)
@@ -50,7 +51,7 @@ class MissingGameRestartDispatchTest {
             channel = "beta",
             stillAuthorized = { true },
             gameAlive = { false },
-            requestRestart = { false },
+            requestRestart = { _, _ -> false },
             onRestartCompleted = { rearmed++ },
         )
         assertEquals(MissingGameRestartDispatch.Result.BLOCKED, failed)
@@ -65,7 +66,7 @@ class MissingGameRestartDispatchTest {
             channel = "release-candidate",
             stillAuthorized = { true },
             gameAlive = { false },
-            requestRestart = {
+            requestRestart = { _, _ ->
                 restartRequests++
                 true
             },
@@ -75,6 +76,38 @@ class MissingGameRestartDispatchTest {
         assertEquals(MissingGameRestartDispatch.Result.BLOCKED, result)
         assertEquals(0, restartRequests, "RC must not invoke the Beta Core restart seam")
         assertEquals(0, rearmed, "RC must not re-arm the Beta missing-client generation")
+    }
+
+    @Test
+    fun `Beta capability arm is ordered inside serialized restart before starter chain`() {
+        val events = mutableListOf<String>()
+        var completion: (() -> Unit)? = null
+        val result = MissingGameRestartDispatch.dispatch(
+            channel = "beta",
+            stillAuthorized = { events += "authorize"; true },
+            gameAlive = { false },
+            beforeStarterChain = { events += "arm"; true },
+            requestRestart = { beforeStarterChain, afterRestartCompleted ->
+                events += "core-restart-requested"
+                assertTrue(beforeStarterChain(), "the capability arm must run at the serialized boundary")
+                events += "starter-chain"
+                completion = afterRestartCompleted
+                true
+            },
+            onRestartCompleted = { events += "generation-rearmed" },
+        )
+
+        assertEquals(MissingGameRestartDispatch.Result.RESTART_REQUESTED, result)
+        assertEquals(
+            listOf("authorize", "core-restart-requested", "arm", "starter-chain"),
+            events,
+            "no generation rearm may occur before the serialized restart completion",
+        )
+        completion!!.invoke()
+        assertEquals(
+            listOf("authorize", "core-restart-requested", "arm", "starter-chain", "generation-rearmed"),
+            events,
+        )
     }
 
     @Test

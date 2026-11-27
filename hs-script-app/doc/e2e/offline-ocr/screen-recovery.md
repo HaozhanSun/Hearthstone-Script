@@ -1040,7 +1040,8 @@ Hearthstone is absent, and the bounded missing-game policy reaches its retry
 grace. In that one case the guardian uses the scoped
 `startup.missing-game-recovery` gate to re-enter the configured starter chain;
 that authorization carries a short-lived, single-use handoff capability across
-the starter scheduler to the final `startup.handoff` gate. The scope is
+the serialized restart boundary and starter scheduler to the final
+`startup.handoff` gate. The scope is
 Beta-only, no-client-only, and action-specific. Stable and Release
 Candidate runtimes, live game/queue states, manual pause, stale or ambiguous
 guardian identity, and all other startup actions remain fail-closed. Structured
@@ -1048,13 +1049,17 @@ logs must distinguish the scoped gate (`ACTION_DISPATCH_SCOPE`) from the actual
 starter-chain request (`BETA_MISSING_GAME_RECOVERY_CHAIN_REQUESTED`), and the
 retry state advances only after the final handoff gate accepts it. For the
 exact `beta` identity, the 120000 ms boundary invokes the serialized
-`Core.restartFromIdleWatchdog` force-close/starter path, permits one handoff per
-missing-client generation. The initial handoff after that restart is recorded
-as generation setup rather than a second restart attempt; the forced-restart
-budget is recorded before Core is invoked. A fresh generation is re-armed only
-after the synchronous restart-completion signal, even when the optional screen
-recovery extensions are disabled; that UI toggle must never preserve the prior
-missing-client attempt budget. Beta launches through the registered
+`Core.restartFromIdleWatchdog` force-close/starter path and permits one handoff
+per missing-client generation. Any capability from the old generation is
+invalidated before Core starts; the fresh capability is armed only from Core's
+`afterClientTerminated` callback, immediately before its starter chain, so
+queued old retries cannot dispatch alongside the new launch. The initial
+handoff after that restart is recorded as generation setup rather than a
+second restart attempt; the forced-restart budget is recorded before Core is
+invoked. A fresh generation is re-armed only after the synchronous
+restart-completion signal, even when the optional screen-recovery extensions
+are disabled; that UI toggle must never preserve the prior missing-client
+attempt budget. Beta launches through the registered
 WTCG product path from known-good `8ea73ac2`; Release Candidate retains the
 previous three-attempt starter-chain policy and is never allowed to invoke the
 Beta forced-restart seam.

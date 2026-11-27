@@ -15,7 +15,11 @@ internal object MissingGameRestartDispatch {
         channel: String?,
         stillAuthorized: () -> Boolean,
         gameAlive: () -> Boolean,
-        requestRestart: (afterClientTerminated: () -> Unit) -> Boolean,
+        beforeStarterChain: () -> Boolean = { true },
+        requestRestart: (
+            beforeStarterChain: () -> Boolean,
+            afterRestartCompleted: () -> Unit,
+        ) -> Boolean,
         onRestartCompleted: () -> Unit,
     ): Result {
         if (BuildChannel.identityToken(channel) != "beta") return Result.BLOCKED
@@ -25,7 +29,10 @@ internal object MissingGameRestartDispatch {
             return Result.BLOCKED
         }
         val accepted = runCatching {
-            requestRestart { onRestartCompleted() }
+            requestRestart(
+                beforeStarterChain,
+                { onRestartCompleted() },
+            )
         }.getOrDefault(false)
         return if (accepted) Result.RESTART_REQUESTED else Result.BLOCKED
     }

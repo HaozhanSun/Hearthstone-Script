@@ -70,6 +70,17 @@ class GameStarter : AbstractStarter() {
 
     private val startupProbeScheduled = AtomicBoolean(false)
 
+    /**
+     * Delayed handoff retries run on EXTRA_THREAD_POOL, independently of the
+     * primary starter polling future.  Keep their generation separate so a
+     * queued retry cannot launch after Beta's serialized restart has moved to
+     * a fresh generation.
+     */
+    private val startupHandoffGeneration = StartupHandoffGeneration()
+    private val startupHandoffGenerationLock = Any()
+    @Volatile
+    private var retryFuture: java.util.concurrent.ScheduledFuture<*>? = null
+
     private var handoffState = GameStartupHandoffPolicy.State()
 
     /** Rotate launch methods across the starter-chain retries; never pin to the configured last method. */
@@ -84,7 +95,35 @@ class GameStarter : AbstractStarter() {
         private const val PLATFORM_CLOSE_POLL_MS = 1_000L
     }
 
+    internal fun invalidatePendingStartupGeneration() {
+        synchronized(startupHandoffGenerationLock) {
+            startupHandoffGeneration.invalidate()
+            retryFuture?.cancel(true)
+            retryFuture = null
+        }
+    }
+
+    override fun stopAll() {
+        invalidatePendingStartupGeneration()
+        super.stopAll()
+    }
+
+    private fun beginStartupHandoffGeneration(): Long = synchronized(startupHandoffGenerationLock) {
+        val generation = startupHandoffGeneration.begin()
+        retryFuture?.cancel(true)
+        retryFuture = null
+        generation
+    }
+
+    private fun dispatchStartupModeForGeneration(generation: Long, lane: String): Boolean =
+        synchronized(startupHandoffGenerationLock) {
+            startupHandoffGeneration.ifCurrent(generation) {
+                dispatchStartupMode(lane)
+            } ?: false
+        }
+
     public override fun execStart() {
+        val startupGeneration = beginStartupHandoffGeneration()
         platformCloseRequested = false
         startupProbeScheduled.set(false)
         handoffState = GameStartupHandoffPolicy.State()
@@ -180,33 +219,49 @@ class GameStarter : AbstractStarter() {
                                 "GAME_STARTUP_RETRY action=RESTART_STARTER_CHAIN reason=handoff-not-confirmed " +
                                     "platformPreserved=true attempt=$startupFailureAttempts retryDelayMs=$retryDelay"
                             }
-                            EXTRA_THREAD_POOL.schedule({
+                            stopTask()
+                            val retry = EXTRA_THREAD_POOL.schedule({
                                 // The launcher's existing process is reused by PlatformStarter. Do not kill a
                                 // late-starting client during the retry delay.
-                                if (PauseStatus.isPause || !WorkTimeListener.working) {
-                                    log.info { "GAME_STARTUP_RETRY_SUPPRESSED reason=manual-pause-or-not-working" }
-                                    return@schedule
-                                }
-                                when (
-                                    GameStartupRecoveryPolicy.retryAction(
-                                        startupConfirmed = startupHandshakeConfirmed(),
-                                        gameAlive = GameUtil.isAliveOfGame(),
-                                    )
-                                ) {
-                                    GameStartupRecoveryPolicy.RetryAction.REATTACH_GAME_STARTER -> {
+                                synchronized(startupHandoffGenerationLock) {
+                                    if (!startupHandoffGeneration.isCurrent(startupGeneration)) {
                                         log.info {
-                                            "GAME_STARTUP_RETRY action=REATTACH_GAME_STARTER " +
-                                                "reason=game-process-alive-window-pending attempt=$startupFailureAttempts"
+                                            "GAME_STARTUP_RETRY_SUPPRESSED reason=stale-startup-generation " +
+                                                "generation=$startupGeneration"
                                         }
-                                        execStart()
+                                        return@schedule
                                     }
-                                    GameStartupRecoveryPolicy.RetryAction.STARTER_CHAIN -> {
-                                        StarterConfig.starter.start()
+                                    if (PauseStatus.isPause || !WorkTimeListener.working) {
+                                        log.info { "GAME_STARTUP_RETRY_SUPPRESSED reason=manual-pause-or-not-working" }
+                                        return@schedule
                                     }
-                                    GameStartupRecoveryPolicy.RetryAction.NONE -> Unit
+                                    when (
+                                        GameStartupRecoveryPolicy.retryAction(
+                                            startupConfirmed = startupHandshakeConfirmed(),
+                                            gameAlive = GameUtil.isAliveOfGame(),
+                                        )
+                                    ) {
+                                        GameStartupRecoveryPolicy.RetryAction.REATTACH_GAME_STARTER -> {
+                                            log.info {
+                                                "GAME_STARTUP_RETRY action=REATTACH_GAME_STARTER " +
+                                                    "reason=game-process-alive-window-pending attempt=$startupFailureAttempts"
+                                            }
+                                            execStart()
+                                        }
+                                        GameStartupRecoveryPolicy.RetryAction.STARTER_CHAIN -> {
+                                            StarterConfig.starter.start()
+                                        }
+                                        GameStartupRecoveryPolicy.RetryAction.NONE -> Unit
+                                    }
                                 }
                             }, retryDelay, TimeUnit.MILLISECONDS)
-                            stopTask()
+                            synchronized(startupHandoffGenerationLock) {
+                                if (startupHandoffGeneration.isCurrent(startupGeneration)) {
+                                    retryFuture = retry
+                                } else {
+                                    retry.cancel(true)
+                                }
+                            }
                             break
                         }
                         if (GameUtil.isAliveOfGame()) {
@@ -282,10 +337,10 @@ class GameStarter : AbstractStarter() {
                                         // Count the side-effecting handoff attempt even when the
                                         // transport reports false. A failed request must not reopen
                                         // a tight multi-dispatch loop in the same starter cycle.
-                                        dispatchStartupMode(lane = "secondary")
+                                        dispatchStartupModeForGeneration(startupGeneration, lane = "secondary")
                                         dispatchesThisHandoff++
                                     } else {
-                                        dispatchStartupMode(lane = "secondary")
+                                        dispatchStartupModeForGeneration(startupGeneration, lane = "secondary")
                                     }
                                 } else if (betaChannel &&
                                     decision == GameStartupRecoveryPolicy.Decision.RETRY_GAME_HANDOFF &&
@@ -314,10 +369,10 @@ class GameStarter : AbstractStarter() {
                                         // Count the side-effecting handoff attempt even when the
                                         // transport reports false. A failed request must not reopen
                                         // a tight multi-dispatch loop in the same starter cycle.
-                                        dispatchStartupMode(lane = "primary")
+                                        dispatchStartupModeForGeneration(startupGeneration, lane = "primary")
                                         dispatchesThisHandoff++
                                     } else {
-                                        dispatchStartupMode(lane = "primary")
+                                        dispatchStartupModeForGeneration(startupGeneration, lane = "primary")
                                     }
                                 } else if (betaChannel &&
                                     decision == GameStartupRecoveryPolicy.Decision.RETRY_GAME_HANDOFF &&

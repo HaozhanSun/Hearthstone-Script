@@ -298,6 +298,16 @@ object ActionDispatchGate {
         idleWatchdogRestartHandoffCapability.set(null)
     }
 
+    /**
+     * A Beta forced restart invalidates any permit issued to the old starter
+     * generation before Core begins the serialized close/relaunch boundary.
+     * The fresh generation is armed again from Core's after-client-terminated
+     * callback, immediately before its starter chain starts.
+     */
+    internal fun invalidateBetaMissingGameRecoveryHandoffForRestart() {
+        missingGameRecoveryHandoffCapability.set(null)
+    }
+
     internal fun dispatchSeasonRankAwardContinue(verifiedScreenMode: String = "HUB", dispatch: () -> Boolean): Boolean {
         return dispatchSeasonRankAwardAction(SeasonRankAwardRecoveryPolicy.DISPATCH_ACTION, verifiedScreenMode, dispatch)
     }

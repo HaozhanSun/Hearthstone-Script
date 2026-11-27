@@ -279,7 +279,7 @@ class LiveMissingGameRecoveryPolicyTest {
                 channel = "beta",
                 stillAuthorized = { true },
                 gameAlive = { false },
-                requestRestart = { completion ->
+                requestRestart = { _, completion ->
                     restartRequests++
                     completion()
                     true
@@ -313,7 +313,7 @@ class LiveMissingGameRecoveryPolicyTest {
             channel = "beta",
             stillAuthorized = { true },
             gameAlive = { false },
-            requestRestart = { false },
+            requestRestart = { _, _ -> false },
             onRestartCompleted = {
                 suppressedRearm++
                 suppressedState = BetaMissingGameGenerationAccounting.markStartupRequested(exactBetaChannel = true)

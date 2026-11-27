@@ -3,6 +3,7 @@ package club.xiaojiawei.hsscript.status
 import java.time.Instant
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.utils.ConfigUtil
+import club.xiaojiawei.hsscript.starter.StartupHandoffGeneration
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
@@ -95,9 +96,14 @@ class LifecycleTraceTest {
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, true, store = false)
         BetaScreenRecoveryService.onFeatureChanged(true)
         BetaScreenRecoveryService.markStartupRequested("beta-generation-start", now)
-        BetaScreenRecoveryService.markStartupHandoffAttempt("fresh-starter-retry", now + 1)
+        repeat(4) { attempt ->
+            BetaScreenRecoveryService.markStartupHandoffAttempt(
+                "fresh-starter-retry-$attempt",
+                now + 1 + attempt * 30_000L,
+            )
+        }
 
-        val startupChainActive = BetaScreenRecoveryService.startupHandoffActivityDefersForTest(now + 2)
+        val startupChainActive = BetaScreenRecoveryService.startupHandoffActivityDefersForTest(now + 90_002L)
         assertTrue(startupChainActive, "the production tracker must observe the fresh handoff retry")
 
         fun evaluate(missingSinceMs: Long, nowMs: Long) = LiveMissingGameRecoveryPolicy.evaluate(
@@ -280,6 +286,26 @@ class LifecycleTraceTest {
             "RC startup-failure observation must run after the shared pool is released",
         )
         rcProbe?.cancel(false)
+    }
+
+    @Test
+    fun queuedOldStarterRetryCannotTransportAfterBetaRestartInvalidatesItsGeneration() {
+        val generation = StartupHandoffGeneration()
+        val oldGeneration = generation.begin()
+        var transportCount = 0
+
+        generation.invalidate()
+        generation.ifCurrent(oldGeneration) { transportCount++ }
+
+        val freshGeneration = generation.begin()
+        generation.ifCurrent(freshGeneration) { transportCount++ }
+
+        assertEquals(1, transportCount, "only the fresh generation may transport after restart")
+        assertFalse(
+            generation.isCurrent(oldGeneration),
+            "the queued retry must remain stale after the Beta restart boundary",
+        )
+        assertTrue(generation.isCurrent(freshGeneration))
     }
 
     @Test
