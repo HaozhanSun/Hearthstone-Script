@@ -398,6 +398,7 @@ class GameStarter : AbstractStarter() {
     }
 
     private fun dispatchStartupMode(lane: String): Boolean {
+        val betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
         if (GameUtil.isAliveOfGame()) {
             log.info {
                 "GAME_STARTUP_HANDOFF_SKIPPED reason=game-process-already-alive " +
@@ -445,18 +446,24 @@ class GameStarter : AbstractStarter() {
                 "lane=$lane mode=${selection.mode.name} transportDispatched=$transportDispatched " +
                 "acceptance=awaiting-authoritative-game-process"
         }
-        if (BetaStartupPathPolicy.shouldStopRetry(
+        val betaStartupPathInvalid = BetaStartupPathPolicy.shouldStopRetry(
                 channel = BuildInfo.RELEASE_CHANNEL,
                 mode = selection.mode.name,
                 dispatchSucceeded = transportDispatched,
             )
-        ) {
+        if (betaStartupPathInvalid) {
             log.error {
                 "GAME_STARTUP_RETRY_STOPPED reason=beta-platform-path-or-executable-invalid " +
                     "mode=${selection.mode.name} attempt=${selection.attempt} " +
                     "action=repair-config-and-click-start-to-retry"
             }
             stopStageWithoutPausing()
+        }
+        if (transportDispatched && betaChannel && !betaStartupPathInvalid) {
+            BetaScreenRecoveryService.markStartupHandoffTransportDispatched(
+                nowMs = System.currentTimeMillis(),
+                gameProcessAbsent = runCatching { !GameUtil.isAliveOfGame() }.getOrDefault(false),
+            )
         }
         return transportDispatched
     }

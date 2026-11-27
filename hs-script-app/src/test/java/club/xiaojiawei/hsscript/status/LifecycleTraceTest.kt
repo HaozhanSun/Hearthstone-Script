@@ -4,6 +4,7 @@ import java.time.Instant
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.starter.StartupHandoffGeneration
+import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
@@ -319,6 +320,61 @@ class LifecycleTraceTest {
             BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
             "a completed restart must cancel the prior generation deadline before re-arm",
         )
+    }
+
+    @Test
+    fun firstNormalBetaStartupTransportArmsDeadlineWithoutResettingOnRetries() {
+        val now = System.currentTimeMillis()
+        val previousWorking = WorkTimeListener.working
+        val previousPause = PauseStatus.isPause
+        val previousOrigin = PauseStatus.pauseOrigin
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
+        BetaScreenRecoveryService.onFeatureChanged(false)
+        try {
+            WorkTimeListener.working = true
+            PauseStatus.setAutomaticPause(false)
+            BetaScreenRecoveryService.markStartupRequested("normal-startup-transport-test", now)
+            BetaScreenRecoveryService.recordMissingGameRecoveryObservationForTest(now - 1_000L)
+            assertEquals(
+                now - 1_000L,
+                BetaScreenRecoveryService.missingGameRecoveryStateForTest().missingSinceMs,
+                "the monitor may observe the absent client before the transport callback",
+            )
+
+            val firstToken = BetaScreenRecoveryService.missingGameRecoveryDeadlineTokenForTest()
+            assertTrue(
+                BetaScreenRecoveryService.markStartupHandoffTransportDispatched(
+                    nowMs = now + 1L,
+                    gameProcessAbsent = true,
+                ),
+                "the first normal Beta startup transport must start the independent no-client deadline",
+            )
+            val armedToken = BetaScreenRecoveryService.missingGameRecoveryDeadlineTokenForTest()
+            assertTrue(armedToken != firstToken)
+            assertEquals(
+                now + 1L,
+                BetaScreenRecoveryService.missingGameRecoveryStateForTest().missingSinceMs,
+            )
+            assertTrue(BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest())
+
+            assertFalse(
+                BetaScreenRecoveryService.markStartupHandoffTransportDispatched(
+                    nowMs = now + 30_001L,
+                    gameProcessAbsent = true,
+                ),
+                "a later failed starter retry must not reset the first transport deadline",
+            )
+            assertEquals(armedToken, BetaScreenRecoveryService.missingGameRecoveryDeadlineTokenForTest())
+        } finally {
+            BetaScreenRecoveryService.markStartupRequested("normal-startup-transport-test-cleanup", now + 30_002L)
+            assertFalse(BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest())
+            WorkTimeListener.working = previousWorking
+            when (previousOrigin) {
+                PauseStatus.Origin.MANUAL -> PauseStatus.setManualPause(previousPause)
+                PauseStatus.Origin.AUTOMATIC -> PauseStatus.setAutomaticPause(previousPause)
+                PauseStatus.Origin.NONE -> PauseStatus.setManualPause(false)
+            }
+        }
     }
 
     @Test

@@ -333,6 +333,38 @@ class LiveMissingGameRecoveryPolicyTest {
     }
 
     @Test
+    fun `first Beta handoff replaces an earlier monitor baseline but later handoffs retain it`() {
+        val handoffAtMs = 2_000_000L
+        val monitorBaseline = handoffAtMs - 30_000L
+        val freshGeneration = LiveMissingGameRecoveryPolicy.State(
+            missingSinceMs = monitorBaseline,
+            initialHandoffPending = true,
+        )
+
+        val accepted = BetaMissingGameGenerationAccounting.acceptHandoff(
+            freshGeneration,
+            handoffAtMs,
+        )
+        assertEquals(
+            handoffAtMs,
+            accepted.missingSinceMs,
+            "the first authoritative startup transport must own the deadline baseline",
+        )
+        assertFalse(accepted.initialHandoffPending)
+
+        val laterHandoffAtMs = handoffAtMs + 30_000L
+        val later = BetaMissingGameGenerationAccounting.acceptHandoff(
+            accepted,
+            laterHandoffAtMs,
+        )
+        assertEquals(
+            handoffAtMs,
+            later.missingSinceMs,
+            "a retry in the same generation must not move the no-client deadline",
+        )
+    }
+
+    @Test
     fun `stale matchmaking latch cannot hold recovery after absent client grace`() {
         val first = LiveMissingGameRecoveryPolicy.evaluate(
             LiveMissingGameRecoveryPolicy.State(),

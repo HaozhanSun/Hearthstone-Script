@@ -193,7 +193,17 @@ internal object BetaMissingGameGenerationAccounting {
         state: LiveMissingGameRecoveryPolicy.State,
         nowMs: Long,
     ): LiveMissingGameRecoveryPolicy.State = state.copy(
-        missingSinceMs = state.missingSinceMs.takeIf { it > 0L } ?: nowMs,
+        // The first transport is the authoritative baseline for this
+        // generation. A monitor can observe the missing process before the
+        // transport callback arrives; retaining that earlier timestamp would
+        // make the deadline callback reject itself because it compares the
+        // generation baseline with the handoff timestamp. Later handoffs in
+        // the same generation must retain the original baseline.
+        missingSinceMs = if (state.initialHandoffPending) {
+            nowMs
+        } else {
+            state.missingSinceMs.takeIf { it > 0L } ?: nowMs
+        },
         initialHandoffPending = false,
     )
 

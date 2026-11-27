@@ -1094,10 +1094,15 @@ after the boundary. Regress probe-true and probe-exception cases,
 stale-activity re-arm, active-handoff 119999/120000 behavior, and the later
 generation cycle.
 
-The Beta handoff deadline is armed from the authoritative `startup.handoff`
-acceptance and runs on a dedicated scheduler, independent of the synchronous
-screen/process observation callback. This prevents a blocked native/process
-probe from silently stretching the 120000 ms no-client grace into minutes.
+The Beta handoff deadline is armed from the first authoritative
+`startup.handoff` transport in a fresh generation, including an ordinary
+GameStarter transport that is still awaiting an authoritative Hearthstone
+process. It runs on a dedicated scheduler, independent of the synchronous
+screen/process observation callback. If the monitor observed the missing
+process before that transport callback, the first transport timestamp replaces
+the provisional observation baseline; later failed transports do not move the
+deadline. This prevents a blocked native/process probe, or repeated starter
+retries, from silently stretching the 120000 ms no-client grace into minutes.
 The deadline only requests the existing serialized, identity-fenced Beta
 restart path; it does not bypass guardian, pause, queue/session, process,
 channel, or final-dispatch checks. Reservation remains under the same token

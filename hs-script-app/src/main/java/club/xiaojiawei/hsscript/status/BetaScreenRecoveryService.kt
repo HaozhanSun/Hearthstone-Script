@@ -1388,7 +1388,10 @@ internal object BetaScreenRecoveryService {
             }
         }
 
-    private fun acceptMissingGameRecoveryHandoff(nowMs: Long): Boolean =
+    private fun acceptMissingGameRecoveryHandoff(
+        nowMs: Long,
+        acceptance: String = "final-gate-before-transport",
+    ): Boolean =
         synchronized(missingGameRecoveryAccountingLock) {
             val current = missingGameRecoveryState
             missingGameRecoveryState = BetaMissingGameGenerationAccounting.acceptHandoff(current, nowMs)
@@ -1399,10 +1402,43 @@ internal object BetaScreenRecoveryService {
                 "BETA_MISSING_GAME_RECOVERY_HANDOFF_ACCEPTED " +
                     "attempt=${missingGameRecoveryState.attempts} " +
                     "initialGenerationHandoff=${current.initialHandoffPending} " +
-                    "acceptance=final-gate-before-transport"
+                    "acceptance=$acceptance"
             }
             true
         }
+
+    /**
+     * Arm the independent Beta deadline from the first normal startup
+     * transport in a fresh generation.  A regular GameStarter handoff is not
+     * the missing-game ActionDispatchGate capability, so it cannot call
+     * [acceptMissingGameRecoveryHandoff] through that path.  Without this
+     * bridge, a clientless first startup waits on the monitor's synchronous
+     * probes and can miss the 120-second recovery boundary.
+     *
+     * The first transport is the only eligible baseline for a generation;
+     * later starter retries must not reset the deadline.  The final timer
+     * dispatch still rechecks the complete Beta/guardian/pause/queue/process
+     * fences before requesting a restart.
+     */
+    internal fun markStartupHandoffTransportDispatched(
+        nowMs: Long,
+        gameProcessAbsent: Boolean,
+    ): Boolean {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" ||
+            !gameProcessAbsent || PauseStatus.isPause || !WorkTimeListener.working
+        ) return false
+        return synchronized(missingGameRecoveryAccountingLock) {
+            val state = missingGameRecoveryState
+            if (!state.initialHandoffPending || state.attempts > 0) {
+                false
+            } else {
+                acceptMissingGameRecoveryHandoff(
+                    nowMs = nowMs,
+                    acceptance = "startup-handoff-transport-observed",
+                )
+            }
+        }
+    }
 
     /**
      * Arm the Beta deadline from the authoritative handoff, not from a
@@ -1411,7 +1447,7 @@ internal object BetaScreenRecoveryService {
      */
     private fun armMissingGameRecoveryDeadline(handoffAtMs: Long) {
         val recoveryGeneration = startupFailureGeneration.get()
-        betaMissingGameRecoveryDeadline.arm(
+        val deadlineToken = betaMissingGameRecoveryDeadline.arm(
             handoffAtMs = handoffAtMs,
             nowMs = System.currentTimeMillis(),
         ) { deadlineToken ->
@@ -1433,6 +1469,11 @@ internal object BetaScreenRecoveryService {
             // dispatchMissingGameRecovery performs the same final guardian,
             // pause, queue, process, and channel rechecks as the monitor path.
             dispatchMissingGameRecovery(recoveryGeneration, state, deadlineToken)
+        }
+        log.info {
+            "BETA_MISSING_GAME_RECOVERY_DEADLINE_ARMED " +
+                "handoffAtMs=$handoffAtMs dueAtMs=${handoffAtMs + LiveMissingGameRecoveryPolicy.MISSING_GAME_GRACE_MS} " +
+                "token=$deadlineToken acceptance=independent-deadline-watchdog"
         }
     }
 
@@ -1684,6 +1725,16 @@ internal object BetaScreenRecoveryService {
     /** Test seam for the always-on startup-generation accounting boundary. */
     internal fun missingGameRecoveryStateForTest(): LiveMissingGameRecoveryPolicy.State =
         synchronized(missingGameRecoveryAccountingLock) { missingGameRecoveryState }
+
+    /** Test seam for the monitor's pre-transport missing-process observation. */
+    internal fun recordMissingGameRecoveryObservationForTest(nowMs: Long) {
+        synchronized(missingGameRecoveryAccountingLock) {
+            val current = missingGameRecoveryState
+            missingGameRecoveryState = current.copy(
+                missingSinceMs = current.missingSinceMs.takeIf { it > 0L } ?: nowMs,
+            )
+        }
+    }
 
     /** Production-consumer seam for verifying handoff deadline arming. */
     internal fun acceptMissingGameRecoveryHandoffForTest(nowMs: Long): Boolean =
