@@ -18,6 +18,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 class LifecycleTraceTest {
 
@@ -358,6 +359,188 @@ class LifecycleTraceTest {
             observationBlock.countDown()
             deadline.cancel()
             observation.shutdownNow()
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
+    fun productionDeadlineFinalDispatchRunsWhileObservationIsBlockedAndKeepsSafetyFences() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val observation = Executors.newSingleThreadExecutor()
+        val observationStarted = CountDownLatch(1)
+        val observationBlock = CountDownLatch(1)
+        val dispatchReached = CountDownLatch(1)
+        val dispatchResult = AtomicReference<MissingGameRestartDispatch.Result?>()
+        val deadline = BetaMissingGameRecoveryDeadline(
+            scheduler = scheduler,
+            graceMs = 0L,
+            retryMs = 1_000L,
+        )
+        try {
+            observation.execute {
+                observationStarted.countDown()
+                observationBlock.await()
+            }
+            assertTrue(observationStarted.await(1, TimeUnit.SECONDS))
+
+            deadline.arm(handoffAtMs = 1_000L, nowMs = 1_000L) { token ->
+                dispatchResult.set(
+                    BetaMissingGameRecoveryFinalDispatch.dispatch(
+                        deadline = deadline,
+                        deadlineToken = token,
+                        channel = "beta",
+                        stillAuthorized = { true },
+                        gameAlive = { false },
+                        requestRestart = { _, _ ->
+                            dispatchReached.countDown()
+                            true
+                        },
+                        onRestartCompleted = {},
+                    ),
+                )
+            }
+
+            assertTrue(
+                dispatchReached.await(1, TimeUnit.SECONDS),
+                "the production final-dispatch seam must run while observation is blocked",
+            )
+            assertEquals(MissingGameRestartDispatch.Result.RESTART_REQUESTED, dispatchResult.get())
+
+            data class Fence(val name: String, val channel: String, val stillAuthorized: Boolean, val gameAlive: Boolean)
+            val fences = listOf(
+                Fence("manual pause", "beta", false, false),
+                Fence("active queue", "beta", false, false),
+                Fence("guardian identity", "beta", false, false),
+                Fence("live game", "beta", true, true),
+                Fence("release candidate", "release-candidate", true, false),
+            )
+            fences.forEach { fence ->
+                var restartRequests = 0
+                val result = BetaMissingGameRecoveryFinalDispatch.dispatch(
+                    deadline = null,
+                    deadlineToken = null,
+                    channel = fence.channel,
+                    stillAuthorized = { fence.stillAuthorized },
+                    gameAlive = { fence.gameAlive },
+                    requestRestart = { _, _ ->
+                        restartRequests++
+                        true
+                    },
+                    onRestartCompleted = {},
+                )
+                assertEquals(
+                    MissingGameRestartDispatch.Result.BLOCKED,
+                    result,
+                    "${fence.name} must veto the final restart dispatch",
+                )
+                assertEquals(0, restartRequests, "${fence.name} must not reach Core restart")
+            }
+        } finally {
+            observationBlock.countDown()
+            deadline.cancel()
+            observation.shutdownNow()
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
+    fun productionReservationKeepsCurrentTokenUntilAcceptedFinalDispatch() {
+        val now = System.currentTimeMillis()
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
+        BetaScreenRecoveryService.onFeatureChanged(false)
+        BetaScreenRecoveryService.markStartupRequested("reservation-test", now)
+        assertTrue(BetaScreenRecoveryService.acceptMissingGameRecoveryHandoffForTest(now))
+
+        val token = BetaScreenRecoveryService.missingGameRecoveryDeadlineTokenForTest()
+        assertTrue(
+            BetaScreenRecoveryService.reserveMissingGameRecoveryRestartForTest(token, now + 120_000L),
+            "the current timer token must reserve the restart without cancelling itself",
+        )
+
+        var restartRequests = 0
+        val result = BetaMissingGameRecoveryFinalDispatch.dispatch(
+            deadline = BetaScreenRecoveryService.missingGameRecoveryDeadlineForTest(),
+            deadlineToken = token,
+            channel = "beta",
+            stillAuthorized = { true },
+            gameAlive = { false },
+            beforeStarterChain = { true },
+            requestRestart = { _, afterRestartCompleted ->
+                restartRequests++
+                afterRestartCompleted()
+                true
+            },
+            onRestartCompleted = {
+                BetaScreenRecoveryService.markStartupRequested("restart-completed", now + 1L)
+                assertTrue(BetaScreenRecoveryService.acceptMissingGameRecoveryHandoffForTest(now + 2L))
+            },
+            onRestartAccepted = {
+                BetaScreenRecoveryService.missingGameRecoveryDeadlineForTest().cancelIfCurrent(token)
+            },
+        )
+
+        assertEquals(MissingGameRestartDispatch.Result.RESTART_REQUESTED, result)
+        assertEquals(1, restartRequests, "a current reservation must reach Core exactly once")
+        assertTrue(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
+            "accepting the fresh generation must keep its deadline after the old callback completes",
+        )
+        assertFalse(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineForTest().isCurrent(token),
+            "the old generation token must not survive the re-arm",
+        )
+    }
+
+    @Test
+    fun staleDeadlineCallbackCannotDispatchAfterCancelAndRearm() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val deadline = BetaMissingGameRecoveryDeadline(
+            scheduler = scheduler,
+            graceMs = 0L,
+            retryMs = 1_000L,
+        )
+        val initialCheck = CountDownLatch(1)
+        val releaseOldCallback = CountDownLatch(1)
+        val staleResult = AtomicReference<MissingGameRestartDispatch.Result?>()
+        val restartRequests = AtomicInteger(0)
+        try {
+            deadline.arm(handoffAtMs = 1_000L, nowMs = 1_000L) { oldToken ->
+                assertTrue(deadline.isCurrent(oldToken))
+                initialCheck.countDown()
+                assertTrue(releaseOldCallback.await(1, TimeUnit.SECONDS))
+                staleResult.set(
+                    BetaMissingGameRecoveryFinalDispatch.dispatch(
+                        deadline = deadline,
+                        deadlineToken = oldToken,
+                        channel = "beta",
+                        stillAuthorized = { true },
+                        gameAlive = { false },
+                        requestRestart = { _, _ ->
+                            restartRequests.incrementAndGet()
+                            true
+                        },
+                        onRestartCompleted = {},
+                    ),
+                )
+            }
+            assertTrue(initialCheck.await(1, TimeUnit.SECONDS))
+
+            val freshToken = deadline.arm(handoffAtMs = 10_000L, nowMs = 10_000L) { }
+            releaseOldCallback.countDown()
+
+            val deadlineAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+            while (staleResult.get() == null && System.nanoTime() < deadlineAt) {
+                Thread.yield()
+            }
+            assertEquals(
+                MissingGameRestartDispatch.Result.BLOCKED,
+                staleResult.get(),
+                "the stale callback must fail the final token lease after re-arm",
+            )
+            assertEquals(0, restartRequests.get(), "the stale callback must not consume the fresh restart")
+            assertTrue(deadline.isCurrent(freshToken))
+        } finally {
+            deadline.cancel()
             scheduler.shutdownNow()
         }
     }

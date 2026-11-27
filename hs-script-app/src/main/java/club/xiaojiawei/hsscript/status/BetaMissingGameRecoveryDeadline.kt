@@ -22,10 +22,21 @@ internal class BetaMissingGameRecoveryDeadline(
 
     fun cancel() {
         synchronized(lock) {
-            token++
-            future?.cancel(false)
-            future = null
+            cancelLocked()
         }
+    }
+
+    /** Cancel only the generation that owns [candidate]; preserve a newer arm. */
+    fun cancelIfCurrent(candidate: Long): Boolean = synchronized(lock) {
+        if (token != candidate) return@synchronized false
+        cancelLocked()
+        true
+    }
+
+    private fun cancelLocked() {
+        token++
+        future?.cancel(false)
+        future = null
     }
 
     fun arm(
@@ -58,7 +69,57 @@ internal class BetaMissingGameRecoveryDeadline(
 
     fun isCurrent(candidate: Long): Boolean = synchronized(lock) { token == candidate }
 
+    internal fun currentTokenForTest(): Long = synchronized(lock) { token }
+
+    /**
+     * Linearizes a final action with cancellation/re-arm. A caller that has
+     * only checked [isCurrent] can still race a generation change; callers
+     * entering the actual dispatch boundary must use this method instead.
+     */
+    fun <T> runIfCurrent(candidate: Long, action: () -> T): T? = synchronized(lock) {
+        if (token != candidate) null else action()
+    }
+
     fun scheduledForTest(): Boolean = synchronized(lock) {
         future?.let { !it.isDone && !it.isCancelled } == true
+    }
+}
+
+/**
+ * The production final-dispatch seam for a deadline-triggered restart. The
+ * token lease is held across the actual MissingGameRestartDispatch call, so a
+ * cancel/re-arm cannot invalidate the token after the final check but before
+ * the Core restart request is reached.
+ */
+internal object BetaMissingGameRecoveryFinalDispatch {
+    fun dispatch(
+        deadline: BetaMissingGameRecoveryDeadline?,
+        deadlineToken: Long?,
+        channel: String?,
+        stillAuthorized: () -> Boolean,
+        gameAlive: () -> Boolean,
+        beforeStarterChain: () -> Boolean = { true },
+        requestRestart: (
+            beforeStarterChain: () -> Boolean,
+            afterRestartCompleted: () -> Unit,
+        ) -> Boolean,
+        onRestartCompleted: () -> Unit,
+        onRestartAccepted: () -> Unit = {},
+    ): MissingGameRestartDispatch.Result {
+        val dispatch = {
+            val result = MissingGameRestartDispatch.dispatch(
+                channel = channel,
+                stillAuthorized = stillAuthorized,
+                gameAlive = gameAlive,
+                beforeStarterChain = beforeStarterChain,
+                requestRestart = requestRestart,
+                onRestartCompleted = onRestartCompleted,
+            )
+            if (result == MissingGameRestartDispatch.Result.RESTART_REQUESTED) onRestartAccepted()
+            result
+        }
+        if (deadlineToken == null) return dispatch()
+        return deadline?.runIfCurrent(deadlineToken, dispatch)
+            ?: MissingGameRestartDispatch.Result.BLOCKED
     }
 }

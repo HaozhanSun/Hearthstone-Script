@@ -814,6 +814,22 @@ internal object BetaScreenRecoveryService {
     internal fun missingGameRecoveryDeadlineScheduledForTest(): Boolean =
         betaMissingGameRecoveryDeadline.scheduledForTest()
 
+    internal fun missingGameRecoveryDeadlineTokenForTest(): Long =
+        betaMissingGameRecoveryDeadline.currentTokenForTest()
+
+    internal fun missingGameRecoveryDeadlineForTest(): BetaMissingGameRecoveryDeadline =
+        betaMissingGameRecoveryDeadline
+
+    /** Test seam for the same reservation boundary used by the timer path. */
+    internal fun reserveMissingGameRecoveryRestartForTest(deadlineToken: Long, nowMs: Long): Boolean =
+        betaMissingGameRecoveryDeadline.runIfCurrent(deadlineToken) {
+            recordMissingGameRecoveryRestart(nowMs = nowMs, cancelDeadline = false)
+        } ?: false
+
+    internal fun cancelMissingGameRecoveryDeadlineForTest() {
+        betaMissingGameRecoveryDeadline.cancel()
+    }
+
     /** Test seam for the same executor selector used by the production monitor. */
     internal fun scheduleStartupFailureMonitorProbeForTest(
         channel: String,
@@ -1115,6 +1131,7 @@ internal object BetaScreenRecoveryService {
     private fun dispatchMissingGameRecovery(
         recoveryGeneration: Long,
         state: LiveMissingGameRecoveryPolicy.State,
+        deadlineToken: Long? = null,
     ) {
         if (!missingGameRecoveryDispatchInFlight.compareAndSet(false, true)) return
         try {
@@ -1183,9 +1200,24 @@ internal object BetaScreenRecoveryService {
                     }
                     return@submitMissingGameRecoveryContinuation
                 }
-                if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
-                    !recordMissingGameRecoveryRestart(System.currentTimeMillis())
-                ) {
+                val restartAccepted = if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+                    if (deadlineToken == null) {
+                        recordMissingGameRecoveryRestart(
+                            nowMs = System.currentTimeMillis(),
+                            cancelDeadline = true,
+                        )
+                    } else {
+                        betaMissingGameRecoveryDeadline.runIfCurrent(deadlineToken) {
+                            recordMissingGameRecoveryRestart(
+                                nowMs = System.currentTimeMillis(),
+                                cancelDeadline = false,
+                            )
+                        } ?: false
+                    }
+                } else {
+                    true
+                }
+                if (!restartAccepted) {
                     log.warn {
                         "BETA_MISSING_GAME_RECOVERY_RESTART_SUPPRESSED " +
                             "reason=budget-exhausted-before-core-restart dispatch=false"
@@ -1219,7 +1251,9 @@ internal object BetaScreenRecoveryService {
                             // behavior; the forced Core restart is Beta-only.
                             StarterConfig.starter.start()
                         } else {
-                            val restart = MissingGameRestartDispatch.dispatch(
+                            val restart = BetaMissingGameRecoveryFinalDispatch.dispatch(
+                                deadline = betaMissingGameRecoveryDeadline,
+                                deadlineToken = deadlineToken,
                                 channel = BuildInfo.RELEASE_CHANNEL,
                                 stillAuthorized = stateAuthorized,
                                 gameAlive = { GameUtil.isAliveOfGame() },
@@ -1265,6 +1299,11 @@ internal object BetaScreenRecoveryService {
                                         reason = "beta-missing-game-restart",
                                         now = System.currentTimeMillis(),
                                     )
+                                },
+                                onRestartAccepted = {
+                                    if (deadlineToken != null) {
+                                        betaMissingGameRecoveryDeadline.cancelIfCurrent(deadlineToken)
+                                    }
                                 },
                             )
                             if (restart == MissingGameRestartDispatch.Result.RESTART_REQUESTED) {
@@ -1317,7 +1356,10 @@ internal object BetaScreenRecoveryService {
      * 10-second monitor tick; accounting must remain monotonic and stop at the
      * policy budget rather than repeating the same attempt number forever.
      */
-    private fun recordMissingGameRecoveryRestart(nowMs: Long): Boolean =
+    private fun recordMissingGameRecoveryRestart(
+        nowMs: Long,
+        cancelDeadline: Boolean,
+    ): Boolean =
         synchronized(missingGameRecoveryAccountingLock) {
             val accounting = BetaMissingGameGenerationAccounting.recordForcedRestart(
                 state = missingGameRecoveryState,
@@ -1333,7 +1375,7 @@ internal object BetaScreenRecoveryService {
                 }
                 false
             } else {
-                betaMissingGameRecoveryDeadline.cancel()
+                if (cancelDeadline) betaMissingGameRecoveryDeadline.cancel()
                 missingGameExhaustionNotified = false
                 log.warn {
                     "BETA_MISSING_GAME_RECOVERY_RESTART_ACCEPTED " +
@@ -1390,7 +1432,7 @@ internal object BetaScreenRecoveryService {
             }
             // dispatchMissingGameRecovery performs the same final guardian,
             // pause, queue, process, and channel rechecks as the monitor path.
-            dispatchMissingGameRecovery(recoveryGeneration, state)
+            dispatchMissingGameRecovery(recoveryGeneration, state, deadlineToken)
         }
     }
 

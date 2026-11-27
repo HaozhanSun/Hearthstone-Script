@@ -109,7 +109,8 @@ class ActionDispatchGateTest {
                 service.contains("Core.restartFromIdleWatchdog(") &&
                 service.contains("afterClientTerminated = {") &&
                 service.contains("reason = \"beta-missing-game-restart\"") &&
-                service.contains("MissingGameRestartDispatch.dispatch(") &&
+                service.contains("BetaMissingGameRecoveryFinalDispatch.dispatch(") &&
+                service.contains("MissingGameRestartDispatch") &&
                 service.contains("channel = BuildInfo.RELEASE_CHANNEL") &&
                 service.contains("BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != \"beta\"") &&
                 service.contains("beforeStarterChain = {") &&

@@ -1100,7 +1100,9 @@ screen/process observation callback. This prevents a blocked native/process
 probe from silently stretching the 120000 ms no-client grace into minutes.
 The deadline only requests the existing serialized, identity-fenced Beta
 restart path; it does not bypass guardian, pause, queue/session, process,
-channel, or final-dispatch checks. A completed restart, lifecycle stop, or
-generation re-arm cancels the old deadline, and a failed guarded attempt is
-retried without creating a second handoff for the same generation. Release
-Candidate retains its prior shared-monitor behavior.
+channel, or final-dispatch checks. Reservation remains under the same token
+lease until the final restart request is accepted; the accepted callback then
+cancels that deadline. A completed restart, lifecycle stop, or generation
+re-arm cancels the old deadline, and a failed guarded attempt is retried
+without creating a second handoff for the same generation. Release Candidate
+retains its prior shared-monitor behavior.
