@@ -9,10 +9,14 @@ import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class LifecycleTraceTest {
 
@@ -276,6 +280,65 @@ class LifecycleTraceTest {
             "RC startup-failure observation must run after the shared pool is released",
         )
         rcProbe?.cancel(false)
+    }
+
+    @Test
+    fun noClientRecoveryDoesNotInvokeUncorrelatedNativeDialogProbe() {
+        var probeCalls = 0
+        assertNull(
+            BetaScreenRecoveryService.probeApplicationErrorDialog(null) {
+                probeCalls++
+                error("the no-client path must not enumerate native dialogs")
+            },
+        )
+        assertEquals(0, probeCalls)
+
+        assertNull(
+            BetaScreenRecoveryService.probeApplicationErrorDialog(42L) {
+                probeCalls++
+                null
+            },
+        )
+        assertEquals(1, probeCalls, "a current game PID retains the exact dialog probe")
+
+        assertFailsWith<IllegalStateException> {
+            BetaScreenRecoveryService.probeApplicationErrorDialog(42L) {
+                probeCalls++
+                error("live-client probe failure must reach the monitor boundary")
+            }
+        }
+        assertEquals(2, probeCalls)
+    }
+
+    @Test
+    fun fixedDelayMonitorProbeSurvivesObservationFailure() {
+        val executor = Executors.newSingleThreadScheduledExecutor()
+        val attempts = AtomicInteger(0)
+        val secondAttemptReached = CountDownLatch(1)
+        val future = executor.scheduleWithFixedDelay(
+            {
+                BetaScreenRecoveryService.runRetainedMonitorProbeForTest {
+                    if (attempts.incrementAndGet() == 1) {
+                        throw IllegalStateException("synthetic observation failure")
+                    }
+                    secondAttemptReached.countDown()
+                }
+            },
+            0L,
+            5L,
+            TimeUnit.MILLISECONDS,
+        )
+        try {
+            assertTrue(
+                secondAttemptReached.await(1, TimeUnit.SECONDS),
+                "the fixed-delay callback must be retained after the first observation throws",
+            )
+            assertTrue(attempts.get() >= 2)
+            assertFalse(future.isDone, "the scheduler task must remain active after a probe failure")
+        } finally {
+            future.cancel(true)
+            executor.shutdownNow()
+        }
     }
 
     @Test

@@ -203,10 +203,13 @@ this deletion boundary.
   capture queue can silently stretch the recovery interval. The monitor and
   continuation must still recheck exact Beta identity, guardian freshness,
   pause, active queue/session, and game-process absence; a permit or queued
-  intent is not transport or launch confirmation. The monitor's synchronous
-  process snapshot, process-start, current-log, guardian-file, and read-only
-  Win32 dialog probes perform no input or intentional sleep; a tick that still
-  reaches the 10-second cadence is logged as
+  intent is not transport or launch confirmation. When no Hearthstone PID is
+  present, the monitor must skip the uncorrelated native crash-dialog
+  enumeration and proceed to the guarded missing-client policy; exact dialog
+  probing is gated by the current game PID and downstream owner/window checks,
+  and never dismisses a dialog without that identity. Every fixed-delay observation is
+  exception-contained and logs `watchdog=RETAINED`; a tick that still reaches
+  the 10-second cadence is logged as
   `BETA_STARTUP_RECOVERY_OBSERVATION_SLOW` so probe latency is distinguishable
   from scheduler starvation. RC retains its prior shared-pool behavior.
 - `Mode.currMode == HUB` does not prove the HUB strategy is active. Recovery

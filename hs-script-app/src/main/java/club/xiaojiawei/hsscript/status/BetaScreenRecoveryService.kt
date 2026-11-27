@@ -235,10 +235,41 @@ internal object BetaScreenRecoveryService {
         if (!lifecycleStarted || monitor?.isDone == false) return
         val token = ScreenRecoveryRuntime.tokenOrNull() ?: return
         val task = EXTRA_THREAD_POOL.scheduleWithFixedDelay({
-            if (ScreenRecoveryRuntime.isCurrent(token)) detectNoProgress(token)
+            if (ScreenRecoveryRuntime.isCurrent(token)) {
+                runRetainedMonitorProbe("BETA_OPTIONAL_RECOVERY_OBSERVATION") {
+                    detectNoProgress(token)
+                }
+            }
         }, 10, 10, TimeUnit.SECONDS)
         if (ScreenRecoveryRuntime.track(token, task)) monitor = task
     }
+
+    /** Keep fixed-delay monitor tasks alive when a read-only observation faults. */
+    private fun runRetainedMonitorProbe(
+        operation: String,
+        probe: () -> Unit,
+    ) {
+        val startedAtNanos = System.nanoTime()
+        try {
+            probe()
+        } catch (error: Throwable) {
+            log.error(error) { "${operation}_FAILED watchdog=RETAINED" }
+        } finally {
+            val durationMs = TimeUnit.NANOSECONDS.toMillis(
+                (System.nanoTime() - startedAtNanos).coerceAtLeast(0L),
+            )
+            if (durationMs >= STARTUP_FAILURE_MONITOR_INTERVAL_MS) {
+                log.warn {
+                    "${operation}_SLOW durationMs=$durationMs " +
+                        "intervalMs=$STARTUP_FAILURE_MONITOR_INTERVAL_MS watchdog=RETAINED"
+                }
+            }
+        }
+    }
+
+    /** Test seam for the fixed-delay exception-retention contract. */
+    internal fun runRetainedMonitorProbeForTest(probe: () -> Unit) =
+        runRetainedMonitorProbe("BETA_TEST_MONITOR_OBSERVATION", probe)
 
     /** Beta-only fresh-capture monitor for a repeated blocked candidate screen. */
     private fun startCandidateScreenMonitor() {
@@ -732,18 +763,8 @@ internal object BetaScreenRecoveryService {
         val generation = startupFailureGeneration.get()
         val task = startupFailureMonitorExecutor().scheduleWithFixedDelay({
             if (isStartupFailureGenerationCurrent(generation)) {
-                val startedAtNanos = System.nanoTime()
-                runCatching { detectStartupFailure(generation) }
-                    .onFailure { error -> log.error(error) { "BETA_STARTUP_RECOVERY_OBSERVATION_FAILED watchdog=RETAINED" } }
-                val durationMs = TimeUnit.NANOSECONDS.toMillis(
-                    (System.nanoTime() - startedAtNanos).coerceAtLeast(0L),
-                )
-                if (durationMs >= STARTUP_FAILURE_MONITOR_INTERVAL_MS) {
-                    log.warn {
-                        "BETA_STARTUP_RECOVERY_OBSERVATION_SLOW durationMs=$durationMs " +
-                            "intervalMs=$STARTUP_FAILURE_MONITOR_INTERVAL_MS " +
-                            "scheduler=dedicated-beta-monitor watchdog=RETAINED"
-                    }
+                runRetainedMonitorProbe("BETA_STARTUP_RECOVERY_OBSERVATION") {
+                    detectStartupFailure(generation)
                 }
             }
         }, STARTUP_FAILURE_MONITOR_INTERVAL_MS, STARTUP_FAILURE_MONITOR_INTERVAL_MS, TimeUnit.MILLISECONDS)
@@ -860,22 +881,6 @@ internal object BetaScreenRecoveryService {
         } else {
             true
         }
-        if (pid == null && !gameProcessAlive &&
-            StartupQuestOverlayRecoveryFence.reconcileExitedGameForMissingRecovery(
-                gameProcessAlive = gameProcessAlive,
-                activeGame = liveMatch,
-                activeMatchmaking = activeOrRecentMatchmaking,
-                terminalState = terminal,
-                recentMatchmakingIntent = recentMatchmakingIntent,
-                working = WorkTimeListener.working,
-                paused = PauseStatus.isPause,
-            )
-        ) {
-            log.info {
-                "BETA_MISSING_GAME_RECOVERY_QUEST_FENCE_RECONCILED " +
-                    "reason=observed-overlay-client-exited exactProcessPresent=false dispatch=CONTINUE"
-            }
-        }
         if (pid == null && gameProcessAlive) {
             log.info {
                 "BETA_MISSING_GAME_RECOVERY action=WAIT reason=game-alive-probe-not-absent " +
@@ -883,13 +888,7 @@ internal object BetaScreenRecoveryService {
             }
             return
         }
-        val dialog = WindowsApplicationErrorDialogProbe.detect()?.asPolicyEvidence()
         val hwnd = ScriptStatus.gameHWND
-        val windowMatchesPid = pid != null && hwnd != null &&
-            runCatching {
-                GameUtil.isVerifiedCurrentGameWindow(hwnd, pid) &&
-                    ProcessHandle.of(pid).orElse(null)?.isAlive == true
-            }.getOrDefault(false)
         val stalledFrom = processStartedAt ?: startupFailureSinceMs
         val currentMode = Mode.currMode?.name ?: "NONE"
         val expectedMode = Mode.nextMode?.name ?: currentMode
@@ -912,8 +911,51 @@ internal object BetaScreenRecoveryService {
             powerLogPath = sessionLog?.absolutePath,
         )
         val startupChainActive = startupHandoffActivity.shouldDeferNoProgress(handoffContext, now)
+        if (pid == null) {
+            if (StartupQuestOverlayRecoveryFence.reconcileExitedGameForMissingRecovery(
+                    gameProcessAlive = gameProcessAlive,
+                    activeGame = liveMatch,
+                    activeMatchmaking = activeOrRecentMatchmaking,
+                    terminalState = terminal,
+                    recentMatchmakingIntent = recentMatchmakingIntent,
+                    working = WorkTimeListener.working,
+                    paused = PauseStatus.isPause,
+                )
+            ) {
+                log.info {
+                    "BETA_MISSING_GAME_RECOVERY_QUEST_FENCE_RECONCILED " +
+                        "reason=observed-overlay-client-exited exactProcessPresent=false dispatch=CONTINUE"
+                }
+            }
+            handleMissingGameRecovery(
+                recoveryGeneration = recoveryGeneration,
+                state = missingGameRecoveryState,
+                startupChainActive = startupChainActive,
+                activeGame = liveMatch,
+                activeMatchmaking = activeMatchmakingScreen,
+                terminalState = terminal,
+                authoritativeTerminalProof = authoritativeTerminalPowerLog,
+                recentMatchmakingIntent = recentMatchmakingIntent,
+                gameProcessAlive = gameProcessAlive,
+                now = now,
+            )
+            return
+        }
+        val currentPid = pid ?: return
+        val windowMatchesPid = hwnd != null &&
+            runCatching {
+                GameUtil.isVerifiedCurrentGameWindow(hwnd, currentPid) &&
+                    ProcessHandle.of(currentPid).orElse(null)?.isAlive == true
+            }.getOrDefault(false)
+        // A native Hearthstone crash dialog is actionable only with the exact
+        // game process. The no-client branch above intentionally bypasses this
+        // unbounded enumeration and goes through the guarded missing-game
+        // policy instead.
+        val dialog = probeApplicationErrorDialog(currentPid) {
+            WindowsApplicationErrorDialogProbe.detect()?.asPolicyEvidence()
+        }
         if (LiveMissingGameRecoveryPolicy.shouldWaitForMissingGameEvidence(
-                gameAlive = pid != null,
+                gameAlive = true,
                 activeGame = liveMatch,
                 activeMatchmaking = activeMatchmakingScreen,
                 terminalState = terminal,
@@ -929,27 +971,12 @@ internal object BetaScreenRecoveryService {
             }
             return
         }
-        if (pid == null && dialog == null) {
-            handleMissingGameRecovery(
-                recoveryGeneration = recoveryGeneration,
-                state = missingGameRecoveryState,
-                startupChainActive = startupChainActive,
-                activeGame = liveMatch,
-                activeMatchmaking = activeMatchmakingScreen,
-                terminalState = terminal,
-                authoritativeTerminalProof = authoritativeTerminalPowerLog,
-                recentMatchmakingIntent = recentMatchmakingIntent,
-                gameProcessAlive = gameProcessAlive,
-                now = now,
-            )
-            return
-        }
         missingGameRecoveryState = LiveMissingGameRecoveryPolicy.State()
         missingGameExhaustionNotified = false
         if (shouldDeferStartupFailureRecovery(startupChainActive, dialog != null)) {
             log.debug {
                 "BETA_STARTUP_RECOVERY action=WAIT reason=startup-chain-active " +
-                    "gamePid=${pid ?: "none"} powerLogCurrent=$powerLogIsCurrentSession"
+                "gamePid=$currentPid powerLogCurrent=$powerLogIsCurrentSession"
             }
             return
         }
@@ -961,8 +988,8 @@ internal object BetaScreenRecoveryService {
                 paused = PauseStatus.isPause,
                 terminalState = terminal,
                 liveMatch = liveMatch,
-                processAlive = pid != null,
-                currentPid = pid,
+                processAlive = true,
+                currentPid = currentPid,
                 processStartedAtMs = processStartedAt,
                 gameWindowMatchesPid = windowMatchesPid,
                 powerLogIsCurrentSession = powerLogIsCurrentSession,
@@ -972,9 +999,9 @@ internal object BetaScreenRecoveryService {
                 dialog = dialog,
             ),
         )
-        logStartupFailureDecision(decision, pid, powerLogIsCurrentSession, powerLogLength, dialog)
+        logStartupFailureDecision(decision, currentPid, powerLogIsCurrentSession, powerLogLength, dialog)
         if (decision.action != BetaStartupFailureRecoveryPolicy.Action.WAIT) {
-            dispatchStartupFailureRecovery(recoveryGeneration, decision, pid)
+            dispatchStartupFailureRecovery(recoveryGeneration, decision, currentPid)
         }
     }
 
@@ -1310,6 +1337,17 @@ internal object BetaScreenRecoveryService {
             }
             true
         }
+
+    /**
+     * An application-error dialog is actionable only with a current game PID.
+     * Keep the no-client monitor independent of unbounded native window
+     * enumeration, while retaining the exact dialog probe for a live client.
+     */
+    internal fun probeApplicationErrorDialog(
+        gamePid: Long?,
+        probe: () -> BetaStartupFailureRecoveryPolicy.DialogEvidence?,
+    ): BetaStartupFailureRecoveryPolicy.DialogEvidence? =
+        if (gamePid == null) null else probe()
 
     private fun logStartupFailureDecision(
         decision: BetaStartupFailureRecoveryPolicy.Decision,
