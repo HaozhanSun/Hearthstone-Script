@@ -1093,3 +1093,14 @@ no-client grace; repeated starter attempts must not recreate that deferment
 after the boundary. Regress probe-true and probe-exception cases,
 stale-activity re-arm, active-handoff 119999/120000 behavior, and the later
 generation cycle.
+
+The Beta handoff deadline is armed from the authoritative `startup.handoff`
+acceptance and runs on a dedicated scheduler, independent of the synchronous
+screen/process observation callback. This prevents a blocked native/process
+probe from silently stretching the 120000 ms no-client grace into minutes.
+The deadline only requests the existing serialized, identity-fenced Beta
+restart path; it does not bypass guardian, pause, queue/session, process,
+channel, or final-dispatch checks. A completed restart, lifecycle stop, or
+generation re-arm cancels the old deadline, and a failed guarded attempt is
+retried without creating a second handoff for the same generation. Release
+Candidate retains its prior shared-monitor behavior.

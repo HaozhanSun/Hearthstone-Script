@@ -289,6 +289,80 @@ class LifecycleTraceTest {
     }
 
     @Test
+    fun betaMissingGameDeadlineUsesIndependentSchedulerAndRcDoesNotArmIt() {
+        assertTrue(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineUsesDedicatedExecutorForTest("beta"),
+            "Beta's handoff deadline must not share the OCR/screen pool",
+        )
+        assertFalse(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineUsesDedicatedExecutorForTest("release-candidate"),
+            "Release Candidate must not use the Beta missing-game deadline lane",
+        )
+    }
+
+    @Test
+    fun productionBetaHandoffArmsDeadlineAndNextGenerationCancelsTheOldOne() {
+        val now = System.currentTimeMillis()
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
+        BetaScreenRecoveryService.onFeatureChanged(false)
+        BetaScreenRecoveryService.markStartupRequested("deadline-test", now)
+
+        assertTrue(BetaScreenRecoveryService.acceptMissingGameRecoveryHandoffForTest(now))
+        assertTrue(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
+            "the production Beta handoff callback must arm an independent deadline",
+        )
+
+        BetaScreenRecoveryService.markStartupRequested("deadline-test-next-generation", now + 1)
+        assertFalse(
+            BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
+            "a completed restart must cancel the prior generation deadline before re-arm",
+        )
+    }
+
+    @Test
+    fun missingGameDeadlineSurvivesAnIndependentBlockedObservationAndCanBeCancelled() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val observation = Executors.newSingleThreadExecutor()
+        val observationBlock = CountDownLatch(1)
+        val oldDeadlineReached = CountDownLatch(1)
+        val freshDeadlineReached = CountDownLatch(1)
+        val deadline = BetaMissingGameRecoveryDeadline(
+            scheduler = scheduler,
+            graceMs = 60L,
+            retryMs = 10L,
+        )
+        try {
+            observation.execute { observationBlock.await() }
+            deadline.arm(handoffAtMs = 1_000L, nowMs = 1_000L) {
+                oldDeadlineReached.countDown()
+            }
+            assertFalse(
+                oldDeadlineReached.await(10, TimeUnit.MILLISECONDS),
+                "the independent deadline must not fire before its grace interval",
+            )
+            assertTrue(
+                oldDeadlineReached.await(1, TimeUnit.SECONDS),
+                "the deadline must progress while an unrelated observation is blocked",
+            )
+
+            deadline.arm(handoffAtMs = 2_000L, nowMs = 2_000L) {
+                freshDeadlineReached.countDown()
+            }
+            deadline.cancel()
+            assertFalse(
+                freshDeadlineReached.await(120, TimeUnit.MILLISECONDS),
+                "cancelling a generation must prevent its pending deadline callback",
+            )
+        } finally {
+            observationBlock.countDown()
+            deadline.cancel()
+            observation.shutdownNow()
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
     fun queuedOldStarterRetryCannotTransportAfterBetaRestartInvalidatesItsGeneration() {
         val generation = StartupHandoffGeneration()
         val oldGeneration = generation.begin()

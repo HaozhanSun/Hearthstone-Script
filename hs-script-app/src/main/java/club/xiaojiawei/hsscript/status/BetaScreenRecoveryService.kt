@@ -75,6 +75,22 @@ internal object BetaScreenRecoveryService {
             Thread(runnable, "BetaStartupRecoveryMonitor").apply { isDaemon = true }
         }
     }
+    /** A handoff deadline must survive a blocked synchronous observation tick. */
+    private val betaMissingGameRecoveryDeadlineExecutor: ScheduledExecutorService by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "BetaMissingGameRecoveryDeadline").apply { isDaemon = true }
+        }
+    }
+    private val betaMissingGameRecoveryDeadline: BetaMissingGameRecoveryDeadline by lazy {
+        BetaMissingGameRecoveryDeadline(
+            scheduler = betaMissingGameRecoveryDeadlineExecutor,
+            onFailure = { error ->
+                log.error(error) {
+                    "BETA_MISSING_GAME_RECOVERY_DEADLINE_FAILED watchdog=RETAINED"
+                }
+            },
+        )
+    }
     private val recoveryCascadeGuard = RecoveryCascadeGuard()
     private val foregroundFailureCount = AtomicInteger(0)
     private val foregroundRecoveryPending = AtomicBoolean(false)
@@ -207,6 +223,7 @@ internal object BetaScreenRecoveryService {
         startupFailureMonitor?.cancel(true)
         startupFailureMonitor?.let(ScreenRecoveryRuntime::forget)
         startupFailureMonitor = null
+        betaMissingGameRecoveryDeadline.cancel()
         startupFailurePolicy.reset()
         startupFailureSinceMs = 0L
         lastObservedGamePid = null
@@ -785,8 +802,17 @@ internal object BetaScreenRecoveryService {
     private fun startupFailureMonitorExecutor(channel: String = BuildInfo.RELEASE_CHANNEL): ScheduledExecutorService =
         if (BuildChannel.identityToken(channel) == "beta") betaStartupFailureMonitorExecutor else EXTRA_THREAD_POOL
 
+    private fun missingGameRecoveryDeadlineExecutor(channel: String = BuildInfo.RELEASE_CHANNEL): ScheduledExecutorService =
+        if (BuildChannel.identityToken(channel) == "beta") betaMissingGameRecoveryDeadlineExecutor else EXTRA_THREAD_POOL
+
     internal fun startupFailureMonitorUsesDedicatedExecutorForTest(channel: String): Boolean =
         startupFailureMonitorExecutor(channel) === betaStartupFailureMonitorExecutor
+
+    internal fun missingGameRecoveryDeadlineUsesDedicatedExecutorForTest(channel: String): Boolean =
+        missingGameRecoveryDeadlineExecutor(channel) === betaMissingGameRecoveryDeadlineExecutor
+
+    internal fun missingGameRecoveryDeadlineScheduledForTest(): Boolean =
+        betaMissingGameRecoveryDeadline.scheduledForTest()
 
     /** Test seam for the same executor selector used by the production monitor. */
     internal fun scheduleStartupFailureMonitorProbeForTest(
@@ -1307,6 +1333,7 @@ internal object BetaScreenRecoveryService {
                 }
                 false
             } else {
+                betaMissingGameRecoveryDeadline.cancel()
                 missingGameExhaustionNotified = false
                 log.warn {
                     "BETA_MISSING_GAME_RECOVERY_RESTART_ACCEPTED " +
@@ -1323,6 +1350,9 @@ internal object BetaScreenRecoveryService {
         synchronized(missingGameRecoveryAccountingLock) {
             val current = missingGameRecoveryState
             missingGameRecoveryState = BetaMissingGameGenerationAccounting.acceptHandoff(current, nowMs)
+            if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+                armMissingGameRecoveryDeadline(nowMs)
+            }
             log.info {
                 "BETA_MISSING_GAME_RECOVERY_HANDOFF_ACCEPTED " +
                     "attempt=${missingGameRecoveryState.attempts} " +
@@ -1331,6 +1361,38 @@ internal object BetaScreenRecoveryService {
             }
             true
         }
+
+    /**
+     * Arm the Beta deadline from the authoritative handoff, not from a
+     * monitor observation.  The monitor may be blocked in a native/process
+     * probe; this timer still reaches the guarded restart continuation.
+     */
+    private fun armMissingGameRecoveryDeadline(handoffAtMs: Long) {
+        val recoveryGeneration = startupFailureGeneration.get()
+        betaMissingGameRecoveryDeadline.arm(
+            handoffAtMs = handoffAtMs,
+            nowMs = System.currentTimeMillis(),
+        ) { deadlineToken ->
+            if (!betaMissingGameRecoveryDeadline.isCurrent(deadlineToken) ||
+                !isStartupFailureGenerationCurrent(recoveryGeneration)
+            ) return@arm
+            val state = synchronized(missingGameRecoveryAccountingLock) {
+                missingGameRecoveryState
+            }
+            if (state.missingSinceMs != handoffAtMs || state.attempts > 0) {
+                if (state.attempts > 0) betaMissingGameRecoveryDeadline.cancel()
+                return@arm
+            }
+            log.warn {
+                "BETA_MISSING_GAME_RECOVERY_DEADLINE_REACHED " +
+                    "handoffAtMs=$handoffAtMs thresholdMs=${LiveMissingGameRecoveryPolicy.MISSING_GAME_GRACE_MS} " +
+                    "acceptance=independent-deadline-watchdog"
+            }
+            // dispatchMissingGameRecovery performs the same final guardian,
+            // pause, queue, process, and channel rechecks as the monitor path.
+            dispatchMissingGameRecovery(recoveryGeneration, state)
+        }
+    }
 
     private fun readCurrentGuardianRunState(now: Instant = Instant.now()): GuardianRunStateReader.Snapshot? {
         if (System.getProperty("hs.script.launch.source") != "shortcut") return null
@@ -1545,6 +1607,7 @@ internal object BetaScreenRecoveryService {
         val optionalExtensionsEnabled = ScreenRecoveryRuntime.isEnabled()
         if (exactBetaChannel || optionalExtensionsEnabled) {
             synchronized(missingGameRecoveryAccountingLock) {
+                if (exactBetaChannel) betaMissingGameRecoveryDeadline.cancel()
                 missingGameRecoveryState = BetaMissingGameGenerationAccounting.markStartupRequested(
                     exactBetaChannel = exactBetaChannel,
                 )
@@ -1579,6 +1642,10 @@ internal object BetaScreenRecoveryService {
     /** Test seam for the always-on startup-generation accounting boundary. */
     internal fun missingGameRecoveryStateForTest(): LiveMissingGameRecoveryPolicy.State =
         synchronized(missingGameRecoveryAccountingLock) { missingGameRecoveryState }
+
+    /** Production-consumer seam for verifying handoff deadline arming. */
+    internal fun acceptMissingGameRecoveryHandoffForTest(nowMs: Long): Boolean =
+        acceptMissingGameRecoveryHandoff(nowMs)
 
     /** Production-consumer seam for stale startup-activity re-arm coverage. */
     internal fun startupHandoffActivityDefersForTest(now: Long): Boolean =
