@@ -25,6 +25,87 @@ class BetaCandidateScreenWatchdogTest {
     }
 
     @Test
+    fun `accepted Start anchors pre-session empty-log candidate before first capture`() {
+        val watchdog = BetaCandidateScreenWatchdog()
+        val anchored = candidate(
+            nowMs = 30_000L,
+            screen = "DECK_SELECTION",
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = true,
+            allowHealthyScreenRecovery = true,
+            episodeAnchorMs = 0L,
+            episodeAnchorPid = 42L,
+            episodeAnchorHwnd = "hwnd-1",
+        )
+
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(anchored).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT,
+            watchdog.observe(anchored.copy(nowMs = 119_999L)).action,
+            "an empty Power.log must remain below threshold until the exact boundary",
+        )
+        val threshold = watchdog.observe(anchored.copy(nowMs = 120_000L))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART, threshold.action)
+        assertEquals(120_000L, threshold.stableForMs)
+    }
+
+    @Test
+    fun `accepted Start anchor survives bounded capture gaps but not identity replacement`() {
+        val watchdog = BetaCandidateScreenWatchdog()
+        val frame = candidate(
+            nowMs = 0L,
+            screen = "DECK_SELECTION",
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = true,
+            allowHealthyScreenRecovery = true,
+            episodeAnchorMs = 0L,
+            episodeAnchorPid = 42L,
+            episodeAnchorHwnd = "hwnd-1",
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(frame).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT_UNCERTAIN,
+            watchdog.observe(frame.copy(nowMs = 60_000L, observationMissing = true)).action,
+        )
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT,
+            watchdog.observe(frame.copy(nowMs = 119_999L)).action,
+        )
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART,
+            watchdog.observe(frame.copy(nowMs = 120_000L)).action,
+        )
+
+        val replaced = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, replaced.observe(frame).action)
+        val newPid = replaced.observe(frame.copy(nowMs = 120_000L, pid = 43L, episodeAnchorPid = 42L))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, newPid.action)
+        assertEquals(0L, newPid.stableForMs)
+    }
+
+    @Test
+    fun `accepted Start anchors exact matchmaking queue boundary`() {
+        val watchdog = BetaCandidateScreenWatchdog()
+        val queue = candidate(
+            nowMs = 30_000L,
+            screen = "MATCHMAKING",
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = false,
+            episodeAnchorMs = 0L,
+            episodeAnchorPid = 42L,
+            episodeAnchorHwnd = "hwnd-1",
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(queue).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT,
+            watchdog.observe(queue.copy(nowMs = 119_999L)).action,
+        )
+        val threshold = watchdog.observe(queue.copy(nowMs = 120_000L))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, threshold.action)
+        assertEquals(120_000L, threshold.stableForMs)
+    }
+
+    @Test
     fun `screen foreground pid and window transitions reset the candidate episode`() {
         val watchdog = BetaCandidateScreenWatchdog()
         watchdog.observe(candidate(nowMs = 0L, screen = "RECONNECT"))
@@ -616,6 +697,9 @@ class BetaCandidateScreenWatchdogTest {
         noActiveMatchmakingEvidence: Boolean = true,
         allowHealthyScreenRecovery: Boolean = false,
         observationMissing: Boolean = false,
+        episodeAnchorMs: Long? = null,
+        episodeAnchorPid: Long? = null,
+        episodeAnchorHwnd: String? = null,
     ) = BetaCandidateScreenWatchdog.Snapshot(
         nowMs = nowMs,
         screen = screen,
@@ -638,5 +722,8 @@ class BetaCandidateScreenWatchdogTest {
         noActiveMatchmakingEvidence = noActiveMatchmakingEvidence,
         allowHealthyScreenRecovery = allowHealthyScreenRecovery,
         observationMissing = observationMissing,
+        episodeAnchorMs = episodeAnchorMs,
+        episodeAnchorPid = episodeAnchorPid,
+        episodeAnchorHwnd = episodeAnchorHwnd,
     )
 }

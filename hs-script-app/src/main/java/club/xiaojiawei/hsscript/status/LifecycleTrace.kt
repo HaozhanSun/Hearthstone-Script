@@ -52,6 +52,22 @@ object LifecycleTrace {
     @Volatile
     private var matchmakingInputIntentAt = 0L
 
+    /**
+     * The accepted Start/queue action is the earliest authoritative evidence
+     * for a pre-session no-progress episode.  Keep its exact client identity
+     * with the timestamp so a replacement PID/HWND cannot inherit the old
+     * timer.  This is deliberately separate from the longer input-intent
+     * veto window used to prevent duplicate clicks.
+     */
+    @Volatile
+    private var matchmakingInputAnchor: MatchmakingInputAnchor? = null
+
+    internal data class MatchmakingInputAnchor(
+        val atMs: Long,
+        val pid: Long?,
+        val hwnd: String?,
+    )
+
     fun start() {
         if (running) return
         BetaScreenRecoveryService.start()
@@ -89,6 +105,7 @@ object LifecycleTrace {
     fun stop(reason: String) {
         running = false
         BetaScreenRecoveryService.stop()
+        resetMatchmakingEvidence("monitor-stop")
         mark("monitor-stop reason=$reason")
     }
 
@@ -379,6 +396,9 @@ object LifecycleTrace {
         // lifecycle intent from the screen without claiming that a click was
         // accepted.
         matchmakingInputIntentAt = now
+        if (matchmakingInputAnchor == null || !hasRecentMatchmakingInputAnchor(now)) {
+            matchmakingInputAnchor = currentMatchmakingInputAnchor(now)
+        }
         PowerLogListener.markNewMatchmakingInputAfterTerminalResult()
         mark(
             "visible-matchmaking-screen-confirmed; queue intent reconciled from fresh screen; " +
@@ -390,12 +410,17 @@ object LifecycleTrace {
     fun clearActiveMatchmakingScreenObserved(reason: String) {
         activeMatchmakingScreenObservedAt = 0L
         matchmakingInputIntentAt = 0L
+        matchmakingInputAnchor = null
         mark("active-matchmaking-evidence-cleared reason=$reason")
     }
 
     /** Clear only the stale SEARCHING-screen latch; retain click/entry intent fences. */
     internal fun clearActiveMatchmakingScreenOnly(reason: String) {
         activeMatchmakingScreenObservedAt = 0L
+        // A fresh authorized deck-selection proof starts a new pre-session
+        // episode. Retain the historical input-intent fence, but do not let
+        // the superseded queue episode's timing anchor carry into the deck.
+        matchmakingInputAnchor = null
         mark("active-matchmaking-screen-cleared reason=$reason staleInputIntentRetained=${hasRecentMatchmakingInputIntent()}")
     }
 
@@ -408,6 +433,7 @@ object LifecycleTrace {
     internal fun clearActiveMatchmakingEvidenceAfterVerifiedProcessClose(reason: String) {
         activeMatchmakingScreenObservedAt = 0L
         matchmakingInputIntentAt = 0L
+        matchmakingInputAnchor = null
         mark("active-matchmaking-evidence-cleared-after-process-close reason=$reason")
     }
 
@@ -434,6 +460,9 @@ object LifecycleTrace {
             return
         }
         matchmakingInputIntentAt = now
+        // A newly accepted Start begins a new authorized queue episode.  Use
+        // the action time, not the first later OCR frame, as its baseline.
+        matchmakingInputAnchor = currentMatchmakingInputAnchor(now)
         PowerLogListener.markNewMatchmakingInputAfterTerminalResult()
         mark("matchmaking-input-dispatched; pre-session capture enabled for ${MATCHMAKING_INPUT_INTENT_WINDOW_MS}ms")
     }
@@ -449,9 +478,29 @@ object LifecycleTrace {
         matchmakingInputIntentAt > 0L && now >= matchmakingInputIntentAt &&
             now - matchmakingInputIntentAt < MATCHMAKING_INPUT_INTENT_WINDOW_MS
 
+    internal fun matchmakingInputAnchorForCandidate(now: Long = System.currentTimeMillis()): MatchmakingInputAnchor? =
+        matchmakingInputAnchor?.takeIf { hasRecentMatchmakingInputAnchor(now) }
+
+    private fun hasRecentMatchmakingInputAnchor(now: Long): Boolean =
+        matchmakingInputAnchor?.let { anchor ->
+            anchor.atMs > 0L && now >= anchor.atMs && now - anchor.atMs < MATCHMAKING_INPUT_INTENT_WINDOW_MS
+        } == true
+
+    private fun currentMatchmakingInputAnchor(now: Long): MatchmakingInputAnchor = MatchmakingInputAnchor(
+        atMs = now,
+        pid = runCatching { GameUtil.findGameProcessIdForDiagnostics() }.getOrNull(),
+        hwnd = ScriptStatus.gameHWND?.toString(),
+    )
+
     internal fun resetMatchmakingEvidenceForTest() {
+        resetMatchmakingEvidence("test")
+    }
+
+    /** Clear the current queue episode when its owning lifecycle ends. */
+    internal fun resetMatchmakingEvidence(reason: String = "lifecycle-reset") {
         activeMatchmakingScreenObservedAt = 0L
         matchmakingInputIntentAt = 0L
+        matchmakingInputAnchor = null
     }
 
     /** Protect mode transitions while asynchronous matchmaking entry settles. */

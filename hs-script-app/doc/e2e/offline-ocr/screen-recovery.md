@@ -1065,6 +1065,15 @@ authoritative current-session state transition; file modification time,
 stale bytes, an old log, or an unbound path is not progress. A changed
 PID/HWND/session rebinds the baseline rather than authorizing a restart.
 
+For the pre-session empty-log case, the separate Beta candidate/queue watchdog
+anchors its episode to the earliest accepted Start or fresh queue evidence for
+the same PID/HWND, not to the first later OCR frame. The anchor survives a
+bounded missing-capture gap; a changed PID/HWND, contradictory queue/game
+evidence, pause, or failed foreground proof starts over or vetoes. Thus a
+repeated DECK_SELECTION/MATCHMAKING frame reaches the 119999/120000 boundary
+from the accepted action, while an empty or unbound Power.log never becomes
+progress evidence and never bypasses the final restart fence.
+
 At 119999 ms the watchdog waits; at 120000 ms it may request the existing
 serialized Beta Core restart for active gameplay, expected Mulligan/opponent
 turn/animation phases, or a verified terminal result that has not advanced.

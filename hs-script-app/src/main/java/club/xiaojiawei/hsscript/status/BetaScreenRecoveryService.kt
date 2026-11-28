@@ -804,6 +804,11 @@ internal object BetaScreenRecoveryService {
         // latch re-veto the just-reconciled frame while it is being observed.
         val freshDeckReconciled = effectiveObservation?.let(::isFreshAuthorizedDeckSelection) == true
         val activeQueueEvidence = hasCurrentCandidateQueueEvidence() && !freshDeckReconciled
+        val episodeAnchor = if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+            LifecycleTrace.matchmakingInputAnchorForCandidate(now)
+        } else {
+            null
+        }
         val preSessionHealthyRecoveryCandidate = observation != null &&
             !observation.currentSessionReady &&
             observation.noActiveMatchmakingEvidence &&
@@ -848,6 +853,9 @@ internal object BetaScreenRecoveryService {
             observationMissing = observation == null,
             staleObservationAvailable = staleObservation,
             allowExtendedMissingObservationGrace = allowExtendedMissingGrace,
+            episodeAnchorMs = episodeAnchor?.atMs,
+            episodeAnchorPid = episodeAnchor?.pid,
+            episodeAnchorHwnd = episodeAnchor?.hwnd,
         )
     }
 

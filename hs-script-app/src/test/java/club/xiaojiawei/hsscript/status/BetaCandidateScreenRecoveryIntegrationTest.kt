@@ -1092,6 +1092,62 @@ class BetaCandidateScreenRecoveryIntegrationTest {
     }
 
     @Test
+    fun `production candidate snapshot carries accepted Start anchor through empty log and capture gaps`() {
+        LifecycleTrace.resetMatchmakingEvidenceForTest()
+        try {
+            LifecycleTrace.markMatchmakingInputDispatched(dispatchAccepted = true, now = 1_000L)
+            val anchor = requireNotNull(LifecycleTrace.matchmakingInputAnchorForCandidate(31_000L))
+            val frame = ScreenStateRecovery.FreshScreenObservation(
+                screen = "DECK_SELECTION",
+                mode = "TOURNAMENT",
+                confidence = 94,
+                evidence = "deck-selection-start-control-visual",
+                pid = anchor.pid ?: 31468L,
+                hwnd = anchor.hwnd ?: "0x27010",
+                screenshot = null,
+                perceptualFingerprint = 0x1234L,
+                currentSessionReady = false,
+                noActiveMatchmakingEvidence = true,
+                hubModeChooserVisible = false,
+                modalVisible = false,
+                foregroundConfirmed = true,
+            )
+            val first = BetaScreenRecoveryService.candidateSnapshotForTest(31_000L, frame)
+                .copy(working = true, paused = false)
+            assertEquals(1_000L, first.episodeAnchorMs)
+            assertTrue(first.episodeAnchorPid == null || first.episodeAnchorPid == frame.pid)
+            assertTrue(first.episodeAnchorHwnd == null || first.episodeAnchorHwnd == frame.hwnd)
+
+            val watchdog = BetaCandidateScreenWatchdog()
+            assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(first).action)
+            assertEquals(
+                BetaCandidateScreenWatchdog.Action.WAIT_UNCERTAIN,
+                watchdog.observe(
+                    BetaScreenRecoveryService.candidateSnapshotForTest(60_000L, null)
+                        .copy(working = true, paused = false),
+                ).action,
+            )
+            assertEquals(
+                BetaCandidateScreenWatchdog.Action.WAIT,
+                watchdog.observe(
+                    BetaScreenRecoveryService.candidateSnapshotForTest(120_999L, frame)
+                        .copy(working = true, paused = false),
+                ).action,
+            )
+            assertEquals(
+                BetaCandidateScreenWatchdog.Action.RESTART,
+                watchdog.observe(
+                    BetaScreenRecoveryService.candidateSnapshotForTest(121_000L, frame)
+                        .copy(working = true, paused = false),
+                ).action,
+                "the production candidate consumer must measure from accepted Start, not first capture",
+            )
+        } finally {
+            LifecycleTrace.resetMatchmakingEvidenceForTest()
+        }
+    }
+
+    @Test
     fun `fresh exact deck clears stale queue latch and retained episode reaches one restart`() {
         val liveDeckFixture = requireNotNull(
             javaClass.getResourceAsStream(
@@ -1160,7 +1216,7 @@ class BetaCandidateScreenRecoveryIntegrationTest {
         assertEquals(
             BetaCandidateScreenWatchdog.Action.WAIT_UNCERTAIN,
             episode.observe(
-                BetaScreenRecoveryService.candidateSnapshotForTest(119_999L, null)
+                BetaScreenRecoveryService.candidateSnapshotForTest(lifecycleNow + 119_999L, null)
                     .copy(working = true, paused = false),
             ).action,
         )

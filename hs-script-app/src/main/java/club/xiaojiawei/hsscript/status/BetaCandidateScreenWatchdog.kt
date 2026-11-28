@@ -61,6 +61,10 @@ internal class BetaCandidateScreenWatchdog(
         val staleObservationAvailable: Boolean = false,
         /** The exact promo overlay may span several OCR/focus monitor ticks. */
         val allowExtendedMissingObservationGrace: Boolean = false,
+        /** Earliest accepted Start/queue evidence for this client episode. */
+        val episodeAnchorMs: Long? = null,
+        val episodeAnchorPid: Long? = null,
+        val episodeAnchorHwnd: String? = null,
     )
 
     data class Decision(
@@ -227,7 +231,7 @@ internal class BetaCandidateScreenWatchdog(
         }
         if (semanticIdentityChanged || timeWentBackwards) {
             identity = currentIdentity
-            stableSinceMs = snapshot.nowMs
+            stableSinceMs = episodeBaseline(snapshot)
             lastObservationAtMs = snapshot.nowMs
             positiveObservations = 1
             if (previousIdentity == null) {
@@ -249,7 +253,7 @@ internal class BetaCandidateScreenWatchdog(
 
         if (previousIdentity != currentIdentity || requireFreshBaseline) {
             identity = currentIdentity
-            stableSinceMs = snapshot.nowMs
+            stableSinceMs = if (requireFreshBaseline) snapshot.nowMs else episodeBaseline(snapshot)
             lastObservationAtMs = snapshot.nowMs
             positiveObservations = 1
             requireFreshBaseline = false
@@ -327,7 +331,7 @@ internal class BetaCandidateScreenWatchdog(
                 matchmakingRestartCount = 0
             }
             matchmakingIdentity = currentIdentity
-            matchmakingStableSinceMs = snapshot.nowMs
+            matchmakingStableSinceMs = episodeBaseline(snapshot)
             matchmakingPositiveObservations = 1
             matchmakingLastRestartAtMs = null
             return queueDecision(Action.WAIT, "matchmaking-episode-baseline", 0L)
@@ -369,6 +373,18 @@ internal class BetaCandidateScreenWatchdog(
         matchmakingPositiveObservations = 0
         matchmakingRestartCount = 0
         matchmakingLastRestartAtMs = null
+    }
+
+    private fun episodeBaseline(snapshot: Snapshot): Long {
+        val anchor = snapshot.episodeAnchorMs ?: return snapshot.nowMs
+        if (anchor > snapshot.nowMs) return snapshot.nowMs
+        if (snapshot.episodeAnchorPid != null && snapshot.episodeAnchorPid != snapshot.pid) {
+            return snapshot.nowMs
+        }
+        if (snapshot.episodeAnchorHwnd != null && snapshot.episodeAnchorHwnd != snapshot.hwnd) {
+            return snapshot.nowMs
+        }
+        return anchor
     }
 
     private fun queueDecision(action: Action, reason: String, stableForMs: Long): Decision = Decision(
