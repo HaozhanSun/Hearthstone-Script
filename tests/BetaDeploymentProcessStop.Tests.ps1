@@ -106,11 +106,12 @@ try {
     $newDeploymentId = 'hs-script_v4.16.711.jar|fresh-fixture'
     $newStart = '2026-10-29T15:43:00.0000000Z'
     $launcherCalls = [System.Collections.Generic.List[string]]::new()
+    $launcherArgumentCalls = [System.Collections.Generic.List[string]]::new()
     $newIdentity = { param($ProcessId) [pscustomobject]@{
         ProcessId = $ProcessId; ProcessStartTimeUtc = $newStart; ExecutablePath = $javaPath
     } }
     $startNewRuntime = {
-        param($Launcher, $WorkingDirectory)
+        param($Launcher, $WorkingDirectory, $Arguments)
         # This callback is invoked from a module-owned closure where the
         # test-local Assert-Equal function is not in scope. Keep the same
         # fail-fast assertions inline rather than allowing a missing helper
@@ -122,6 +123,7 @@ try {
             throw "canonical launcher starts from Beta runtime root expected=[$runtimeRoot] actual=[$WorkingDirectory]"
         }
         $launcherCalls.Add($Launcher) | Out-Null
+        foreach ($argument in @($Arguments)) { $launcherArgumentCalls.Add([string]$argument) | Out-Null }
         $newMarker = @{
             processId = 77011; processStartTimeUtc = $newStart; executablePath = $javaPath
             deploymentId = $newDeploymentId
@@ -130,9 +132,12 @@ try {
     }.GetNewClosure()
     $restarted = Start-HsScriptBetaRuntimeAfterDeploy -RuntimeRoot $runtimeRoot `
         -DeploymentId $newDeploymentId -GetProcessRecords { @() } -StartCanonicalLauncher $startNewRuntime `
-        -GetIdentity $newIdentity -Wait { param($Milliseconds) } -TimeoutSeconds 1
+        -GetIdentity $newIdentity -Wait { param($Milliseconds) } -TimeoutSeconds 1 `
+        -LaunchArguments @('--pause=true')
     Assert-Equal 1 $launcherCalls.Count 'canonical Beta launcher invoked after install'
     Assert-Equal $launcherPath $launcherCalls[0] 'post-deploy restart uses canonical Beta launcher'
+    Assert-Equal 1 $launcherArgumentCalls.Count 'Beta deploy restart forwards one transient launch argument'
+    Assert-Equal '--pause=true' $launcherArgumentCalls[0] 'Beta deploy restart forwards the pause override'
     Assert-Equal 77011 $restarted.ProcessId 'restart PID is independently verified against its identity'
     Assert-Equal $newDeploymentId $restarted.DeploymentId 'restart verifies exact manifest deployment ID'
 

@@ -136,7 +136,8 @@ $requiredFocusedRegressionTests = @(
     'WildOnlyMctsStrategyModeTest',
     'CasualStrategyCatalogRankPolicyTest',
     'StartupDeckModeNavigationIntegrationTest',
-    'RuntimeSelectionSnapshotTest'
+    'RuntimeSelectionSnapshotTest',
+    'InstanceIdentityIsolationTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
     if ($deployScript -notmatch "-Dtest=.*$requiredTest") {
@@ -187,6 +188,14 @@ if ($betaRuntimeRestart -lt $shortcutSync -or $deployComplete -lt $betaRuntimeRe
 }
 if ($deployScript -notmatch 'BETA_APP_RESTART_VERIFIED pid=.*deploymentId=') {
     throw 'Beta deployment must report the verified post-deploy PID and deployment ID'
+}
+if ($deployScript -notmatch "-LaunchArguments @\('--pause=true'\)") {
+    throw 'Beta deployment must pass a transient pause argument for manual post-deploy strategy selection'
+}
+$launcherVbsSource = [System.IO.File]::ReadAllText((Join-Path $root 'hs-script-app/src/main/resources/bat/launch-as-admin.vbs'))
+if ($launcherVbsSource -notmatch 'WScript\.Arguments\.Count' -or
+    $launcherVbsSource -notmatch 'WScript\.Arguments\(argumentIndex\)') {
+    throw 'Canonical launcher must forward its transient arguments to the elevated helper'
 }
 
 $invalidNames = @(

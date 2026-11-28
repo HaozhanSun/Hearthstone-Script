@@ -49,9 +49,17 @@ class InstanceIdentityIsolationTest {
         assertTrue(launcher.contains("processStartTimeUtc"))
         assertTrue(launcher.contains("Invoke-HsScriptGuardianLoop"))
         assertTrue(launcher.contains("Enter-HsScriptGuardianMutex"))
+        assertTrue(launcher.contains("ApplicationArguments"))
+        assertTrue(launcher.contains("--pause=true"))
         assertFalse(launcher.contains("Stop-ManagedHsScriptProcesses"))
         assertFalse(launcher.contains("Stop-Process"), "launching a channel must never kill a running app/game")
         assertFalse(launcher.contains("--pause=false"))
+        val vbsLauncher = Files.readString(root.resolve("hs-script-app/src/main/resources/bat/launch-as-admin.vbs"))
+        assertTrue(vbsLauncher.contains("WScript.Arguments.Count"))
+        assertTrue(vbsLauncher.contains("WScript.Arguments(argumentIndex)"))
+        val applicationSource = Files.readString(root.resolve("hs-script-app/src/main/java/club/xiaojiawei/hsscript/MainApplication.kt"))
+        assertTrue(applicationSource.contains("rawArgs = parameters.raw"))
+        assertTrue(applicationSource.contains("rawArgs = args"))
         assertTrue(!launcher.contains("Hearthstone Script\\deployment-manifest.json"))
 
         val deploymentContract = Files.readString(root.resolve(
@@ -120,6 +128,26 @@ class InstanceIdentityIsolationTest {
                 namedPause = null,
                 systemAutoStart = false,
                 configuredAutoStart = false,
+            ),
+        )
+    }
+
+    @Test
+    fun `explicit transient pause overrides start on open and system auto start`() {
+        assertFalse(
+            shouldAutoStart(
+                rawArgs = listOf("--pause=true"),
+                namedPause = null,
+                systemAutoStart = true,
+                configuredAutoStart = true,
+            ),
+        )
+        assertFalse(
+            shouldAutoStart(
+                rawArgs = emptyList(),
+                namedPause = "true",
+                systemAutoStart = true,
+                configuredAutoStart = true,
             ),
         )
     }

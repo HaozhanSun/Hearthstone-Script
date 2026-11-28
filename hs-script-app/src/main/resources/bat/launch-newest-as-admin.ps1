@@ -1,5 +1,8 @@
 [CmdletBinding()]
-param()
+param(
+    [Parameter(ValueFromRemainingArguments = $true)]
+    [string[]]$ApplicationArguments = @()
+)
 
 $ErrorActionPreference = 'Stop'
 $scriptDirectory = Split-Path -Parent $MyInvocation.MyCommand.Path
@@ -49,6 +52,15 @@ function Start-HsScriptChild([object]$ResolvedDeployment, [bool]$GuardianRestart
         $diagnosticArtifactArgument = ''
         $diagnosticLoggingArgument = ''
         $resolvedChannel = ([string]$ResolvedDeployment.Manifest.releaseChannel).Trim().ToLowerInvariant()
+        $launchArguments = @($ApplicationArguments)
+        if ($launchArguments.Count -gt 0 -and $resolvedChannel -cne 'beta') {
+            throw "Transient launch arguments are only supported for the Beta channel: $($launchArguments -join ' ')"
+        }
+        foreach ($launchArgument in $launchArguments) {
+            if ([string]$launchArgument -cne '--pause=true') {
+                throw "Unsupported transient launch argument: $launchArgument"
+            }
+        }
         if ($resolvedChannel -eq 'beta') {
             $fixedVolumes = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' -ErrorAction Stop |
                 Select-Object DeviceID, FreeSpace, DriveType)
@@ -108,10 +120,14 @@ function Start-HsScriptChild([object]$ResolvedDeployment, [bool]$GuardianRestart
                 }
             }
         }
+        $applicationArgumentText = ($launchArguments | ForEach-Object {
+                '"' + ([string]$_).Replace('"', '\"') + '"'
+            }) -join ' '
         $arguments = $javaTempArgument + $diagnosticArtifactArgument + $diagnosticLoggingArgument + '-Dhs.script.launch.source=shortcut -Djna.library.path="' +
             $scriptDirectory + '" -Dhs.script.deployment.id="' + $ResolvedDeployment.DeploymentId +
             '" -Dhs.script.deployment.manifest="' + $ResolvedDeployment.ManifestPath + '" -jar "' +
-            $ResolvedDeployment.AppJar + '"'
+            $ResolvedDeployment.AppJar + '"' +
+            $(if ([string]::IsNullOrWhiteSpace($applicationArgumentText)) { '' } else { " $applicationArgumentText" })
         $child = Start-Process -FilePath $javaPath -ArgumentList $arguments -WorkingDirectory $scriptDirectory -PassThru
         $identity = Get-HsScriptProcessIdentity ([int]$child.Id)
         if ($null -eq $identity -or [string]::IsNullOrWhiteSpace([string]$identity.ProcessStartTimeUtc) -or
@@ -168,7 +184,7 @@ function Start-HsScriptChild([object]$ResolvedDeployment, [bool]$GuardianRestart
             $initialGuardianState | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath $stateTemporary -Encoding UTF8
             Move-Item -LiteralPath $stateTemporary -Destination $guardianStatePath -Force
         }
-        Add-Content -LiteralPath $selectionLog -Value ("{0} startedPid={1} deploymentId={2} guardianRestart={3} marker={4}" -f (Get-Date -Format o), $identity.ProcessId, $ResolvedDeployment.DeploymentId, $GuardianRestart, $markerPath)
+        Add-Content -LiteralPath $selectionLog -Value ("{0} startedPid={1} deploymentId={2} guardianRestart={3} launchArguments={4} marker={5}" -f (Get-Date -Format o), $identity.ProcessId, $ResolvedDeployment.DeploymentId, $GuardianRestart, ($launchArguments -join ','), $markerPath)
         return [pscustomobject]@{ Process = $child; Identity = $identity; Deployment = $ResolvedDeployment }
     } finally {
         Exit-HsScriptRuntimeGate $runtimeGate

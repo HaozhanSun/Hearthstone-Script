@@ -67,7 +67,8 @@ function Start-HsScriptBetaRuntimeAfterDeploy(
     [scriptblock]$GetIdentity = ${function:Get-HsScriptProcessIdentity},
     [scriptblock]$GetProcessStartTime = ${function:Get-HsScriptProcessStartTimeUtc},
     [scriptblock]$Wait = { param($Milliseconds) Start-Sleep -Milliseconds $Milliseconds },
-    [int]$TimeoutSeconds = 60
+    [int]$TimeoutSeconds = 60,
+    [string[]]$LaunchArguments = @()
 ) {
     $root = Get-HsScriptCanonicalRuntimeRoot $RuntimeRoot
     if ((Split-Path -Leaf $root) -cne 'Hearthstone Script Beta') {
@@ -79,14 +80,15 @@ function Start-HsScriptBetaRuntimeAfterDeploy(
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw "Canonical Beta launcher is missing: $launcher" }
     if ($null -eq $StartCanonicalLauncher) {
         $StartCanonicalLauncher = {
-            param($LauncherPath, $WorkingDirectory)
+            param($LauncherPath, $WorkingDirectory, $Arguments)
             $wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
             if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw "wscript.exe was not found: $wscript" }
-            Start-Process -FilePath $wscript -ArgumentList @('//B', "`"$LauncherPath`"") `
+            $wscriptArguments = @('//B', "`"$LauncherPath`"") + @($Arguments)
+            Start-Process -FilePath $wscript -ArgumentList $wscriptArguments `
                 -WorkingDirectory $WorkingDirectory -WindowStyle Hidden | Out-Null
         }
     }
-    & $StartCanonicalLauncher $launcher $root
+    & $StartCanonicalLauncher $launcher $root (,([string[]]$LaunchArguments))
 
     $markerPath = Join-Path $root 'hs-script.pid.json'
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds))

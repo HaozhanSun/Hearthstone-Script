@@ -61,9 +61,13 @@ internal fun shouldAutoStart(
     blockedByHardCapRefusal: Boolean = false,
 ): Boolean {
     if (blockedByHardCapRefusal) return false
-    val explicitPause = rawArgs.firstOrNull { it.startsWith(ARG_PAUSE) }
+    val explicitPause = namedPause ?: rawArgs.firstOrNull { it.startsWith(ARG_PAUSE) }
         ?.substringAfter('=', missingDelimiterValue = "")
-    return explicitPause == "false" || namedPause == "false" || systemAutoStart || configuredAutoStart
+    return when (explicitPause?.lowercase()) {
+        "true" -> false
+        "false" -> true
+        else -> systemAutoStart || configuredAutoStart
+    }
 }
 
 private fun String.toLogToken(): String = replace(Regex("\\s+"), "_")
@@ -284,8 +288,8 @@ class MainApplication : Application() {
         val configuredAutoStart = ConfigUtil.getBoolean(ConfigEnum.START_ON_OPEN)
         val refusalReason = DebugRunController.hardCapRefusalReason()
         val shouldStart = shouldAutoStart(
-            rawArgs = emptyList(),
-            namedPause = null,
+            rawArgs = parameters.raw,
+            namedPause = parameters.named["pause"],
             systemAutoStart = explicitAutoStart,
             configuredAutoStart = configuredAutoStart,
             blockedByHardCapRefusal = refusalReason != null,
