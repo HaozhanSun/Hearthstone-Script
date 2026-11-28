@@ -14,6 +14,20 @@ internal class NoProgressWatchdog(
     private val noProgressTimeoutMs: Long = DEFAULT_NO_PROGRESS_TIMEOUT_MS,
     private val foregroundFailureThreshold: Int = DEFAULT_FOREGROUND_FAILURE_THRESHOLD,
     private val maxRecoveryAttempts: Int = DEFAULT_MAX_RECOVERY_ATTEMPTS,
+    /**
+     * The legacy watchdog treats Mulligan/opponent-turn/animation as
+     * indefinitely expected.  Beta's Power.log watchdog opts into a bounded
+     * current-session recovery only after its final process/session gates run.
+     */
+    private val recoverExpectedLivePhases: Boolean = false,
+    /** Terminal/result recovery is opt-in because the old caller has no proof seam. */
+    private val recoverVerifiedTerminalNoProgress: Boolean = false,
+    /** A fresh PID/log lineage is a new observation baseline for Beta. */
+    private val resetOnLineageChange: Boolean = false,
+    /** Beta must dispatch at the 120s boundary, not spend a rebind tick first. */
+    private val restartImmediatelyOnNoProgressTimeout: Boolean = false,
+    /** Beta bounds a verified current-session menu/search classification too. */
+    private val recoverMenuOrMatchingNoProgress: Boolean = false,
 ) {
 
     enum class ScreenExpectation {
@@ -60,6 +74,8 @@ internal class NoProgressWatchdog(
         val powerLogUsable: Boolean = false,
         val authoritativeLiveMatch: Boolean = false,
         val screenConfirmed: Boolean = false,
+        /** A terminal timer is valid only after current-session result proof. */
+        val verifiedTerminalEvidence: Boolean = false,
     )
 
     data class Decision(
@@ -90,12 +106,16 @@ internal class NoProgressWatchdog(
     }
 
     fun observe(snapshot: Snapshot): Decision {
-        if (snapshot.screen == ScreenExpectation.RESULT) {
+        val terminalRecoveryEligible = snapshot.screen == ScreenExpectation.RESULT &&
+            recoverVerifiedTerminalNoProgress &&
+            snapshot.verifiedTerminalEvidence &&
+            snapshot.powerLogUsable
+        if (snapshot.screen == ScreenExpectation.RESULT && !terminalRecoveryEligible) {
             return decision(RecoveryAction.NOOP_RESULT, "result-screen-priority", snapshot.nowMs)
         }
         // A reconstructed live match (including Mulligan) is stronger evidence
         // than stale STARTUP mode. Never feed it to the starter/relaunch chain.
-        if (snapshot.authoritativeLiveMatch) {
+        if (snapshot.authoritativeLiveMatch && !recoverExpectedLivePhases && !terminalRecoveryEligible) {
             val processLineageChanged = snapshot.currentPid != null && snapshot.boundPid != null &&
                 snapshot.currentPid != snapshot.boundPid
             if (!snapshot.processAlive || snapshot.currentPid == null) {
@@ -139,6 +159,9 @@ internal class NoProgressWatchdog(
             snapshot.currentPid != null && snapshot.boundPid != null &&
                 snapshot.currentPid != snapshot.boundPid
         if (processLineageChanged) {
+            if (resetOnLineageChange) {
+                return markRecoveryProgress(snapshot, "process-replaced-new-session")
+            }
             if (recoveryAttempts > 0) {
                 return markRecoveryProgress(snapshot, "process-replaced-after-recovery")
             }
@@ -147,6 +170,9 @@ internal class NoProgressWatchdog(
         val logLineageChanged = !firstObservation && snapshot.boundPowerLogPath != null &&
             snapshot.powerLogPath != snapshot.boundPowerLogPath
         if (logLineageChanged) {
+            if (resetOnLineageChange) {
+                return markRecoveryProgress(snapshot, "power-log-rebound-new-session")
+            }
             if (recoveryAttempts > 0) {
                 return markRecoveryProgress(snapshot, "power-log-rebound-after-recovery")
             }
@@ -168,8 +194,19 @@ internal class NoProgressWatchdog(
         if (noProgressSinceMs == null) noProgressSinceMs = snapshot.nowMs
 
         val elapsed = snapshot.nowMs - (noProgressSinceMs ?: snapshot.nowMs)
-        if (snapshot.screen == ScreenExpectation.MENU_OR_MATCHING) {
+        if (snapshot.screen == ScreenExpectation.MENU_OR_MATCHING &&
+            (!recoverMenuOrMatchingNoProgress || elapsed < noProgressTimeoutMs)
+        ) {
             return decision(RecoveryAction.WAIT_EXPECTED, "visible-menu-or-matchmaking", snapshot.nowMs)
+        }
+        if (snapshot.screen == ScreenExpectation.MENU_OR_MATCHING &&
+            recoverMenuOrMatchingNoProgress
+        ) {
+            return recoverOrBackoff(
+                "menu-or-matchmaking-timeout",
+                snapshot.nowMs,
+                immediate = restartImmediatelyOnNoProgressTimeout,
+            )
         }
         if (snapshot.paddlexInitializing || snapshot.screen == ScreenExpectation.STARTUP) {
             if (elapsed < noProgressTimeoutMs) {
@@ -182,6 +219,13 @@ internal class NoProgressWatchdog(
             snapshot.screen == ScreenExpectation.ANIMATION ||
             snapshot.screen == ScreenExpectation.MULLIGAN
         ) {
+            if (recoverExpectedLivePhases && elapsed >= noProgressTimeoutMs) {
+                return recoverOrBackoff(
+                    "expected-live-match-phase-timeout",
+                    snapshot.nowMs,
+                    immediate = restartImmediatelyOnNoProgressTimeout,
+                )
+            }
             return decision(RecoveryAction.WAIT_EXPECTED, "expected-live-match-phase", snapshot.nowMs)
         }
         if (!snapshot.processAlive || snapshot.currentPid == null) {
@@ -203,14 +247,23 @@ internal class NoProgressWatchdog(
 
         return when (snapshot.screen) {
             ScreenExpectation.EXTERNAL_MODAL -> recoverOrBackoff("external-modal", snapshot.nowMs)
+            ScreenExpectation.RESULT -> recoverOrBackoff(
+                "terminal-result-no-progress",
+                snapshot.nowMs,
+                immediate = restartImmediatelyOnNoProgressTimeout,
+            )
             ScreenExpectation.ACTIVE_GAMEPLAY,
             ScreenExpectation.UNKNOWN,
-            -> recoverOrBackoff("authoritative-progress-stalled", snapshot.nowMs)
+            -> recoverOrBackoff(
+                "authoritative-progress-stalled",
+                snapshot.nowMs,
+                immediate = restartImmediatelyOnNoProgressTimeout,
+            )
             else -> decision(RecoveryAction.WAIT_EXPECTED, "expected-screen", snapshot.nowMs)
         }
     }
 
-    private fun recoverOrBackoff(reason: String, nowMs: Long): Decision {
+    private fun recoverOrBackoff(reason: String, nowMs: Long, immediate: Boolean = false): Decision {
         val nextAttempt = recoveryAttempts + 1
         if (nextAttempt > maxRecoveryAttempts.coerceAtLeast(0)) {
             // Recovery/error handling must not pause the user's session. Re-arm
@@ -222,6 +275,7 @@ internal class NoProgressWatchdog(
         }
         recoveryAttempts = nextAttempt
         val action = when {
+            immediate -> RecoveryAction.RESTART
             reason == "external-modal" && nextAttempt == 1 -> RecoveryAction.DISMISS_EXTERNAL_MODAL
             nextAttempt == 1 -> RecoveryAction.REBIND
             else -> RecoveryAction.RESTART

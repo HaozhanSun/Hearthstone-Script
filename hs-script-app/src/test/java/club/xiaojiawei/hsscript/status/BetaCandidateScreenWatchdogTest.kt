@@ -565,6 +565,36 @@ class BetaCandidateScreenWatchdogTest {
         assertTrue(watchdog.observe(candidate(nowMs = 720_000L)).action == BetaCandidateScreenWatchdog.Action.EXHAUSTED)
     }
 
+    @Test
+    fun `stuck matchmaking keeps retrying after suppressed same-identity restarts`() {
+        val watchdog = BetaCandidateScreenWatchdog()
+        val queue = { nowMs: Long ->
+            candidate(
+                nowMs = nowMs,
+                screen = "MATCHMAKING",
+                currentSessionReady = false,
+                noActiveMatchmakingEvidence = false,
+            )
+        }
+
+        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(queue(0L)).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
+            watchdog.observe(queue(120_000L)).action,
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.BACKOFF, watchdog.observe(queue(120_001L)).action)
+        assertEquals(BetaCandidateScreenWatchdog.Action.REARM, watchdog.observe(queue(240_000L)).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
+            watchdog.observe(queue(360_000L)).action,
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.BACKOFF, watchdog.observe(queue(360_001L)).action)
+        assertEquals(BetaCandidateScreenWatchdog.Action.REARM, watchdog.observe(queue(480_000L)).action)
+        val thirdAttempt = watchdog.observe(queue(600_000L))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, thirdAttempt.action)
+        assertEquals(3, thirdAttempt.restartCount)
+    }
+
     private fun candidate(
         nowMs: Long,
         screen: String = "RECONNECT",

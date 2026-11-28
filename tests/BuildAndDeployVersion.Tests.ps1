@@ -125,6 +125,8 @@ $requiredFocusedRegressionTests = @(
     'LiveMissingGameRecoveryPolicyTest',
     'MissingGameRestartDispatchTest',
     'LifecycleTraceTest',
+    'NoProgressWatchdogTest',
+    'BetaPowerLogNoProgressRestartPolicyTest',
     'MouseUtilFocusGateTest',
     'BetaCandidateScreenWatchdogTest',
     'IdleWatchdogRestartLaunchIntegrationTest',

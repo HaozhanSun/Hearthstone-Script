@@ -172,9 +172,56 @@ class LifecycleTraceTest {
                 BetaScreenRecoveryService.startupFailureMonitorScheduledForTest(),
                 "normal LifecycleTrace.start must schedule the Beta startup-failure monitor even when optional extensions are off",
             )
+            assertTrue(
+                BetaScreenRecoveryService.powerLogNoProgressMonitorScheduledForTest(),
+                "the current-session Power.log watchdog must remain scheduled when optional extensions are off",
+            )
+            assertTrue(
+                BetaScreenRecoveryService.powerLogNoProgressMonitorUsesDedicatedExecutorForTest("beta"),
+                "the Beta Power.log watchdog must use its own lifecycle lane",
+            )
+            assertFalse(
+                BetaScreenRecoveryService.powerLogNoProgressMonitorUsesDedicatedExecutorForTest("release-candidate"),
+                "RC must not opt into the Beta-only Power.log watchdog",
+            )
         } finally {
             LifecycleTrace.stop("offline-test-cleanup")
         }
+        assertFalse(
+            BetaScreenRecoveryService.powerLogNoProgressMonitorScheduledForTest(),
+            "stopping the lifecycle must cancel the mandatory Beta Power.log watchdog",
+        )
+    }
+
+    @Test
+    fun betaPowerLogQueueFenceLetsVerifiedCurrentSessionSupersedeStaleIntentButKeepsFreshQueueVeto() {
+        assertFalse(
+            BetaScreenRecoveryService.powerLogQueueVetoForTest(
+                currentSessionProof = true,
+                recentMatchmakingScreen = true,
+                activeMatchmakingEntryGuard = true,
+                recentMatchmakingIntent = true,
+            ),
+            "verified current gameplay/result proof supersedes stale queue latches",
+        )
+        assertTrue(
+            BetaScreenRecoveryService.powerLogQueueVetoForTest(
+                currentSessionProof = false,
+                recentMatchmakingScreen = true,
+                activeMatchmakingEntryGuard = false,
+                recentMatchmakingIntent = false,
+            ),
+            "fresh matchmaking search evidence remains a hard veto",
+        )
+        assertTrue(
+            BetaScreenRecoveryService.powerLogQueueVetoForTest(
+                currentSessionProof = false,
+                recentMatchmakingScreen = false,
+                activeMatchmakingEntryGuard = true,
+                recentMatchmakingIntent = false,
+            ),
+            "the bounded entry guard remains a hard veto",
+        )
     }
 
     @Test

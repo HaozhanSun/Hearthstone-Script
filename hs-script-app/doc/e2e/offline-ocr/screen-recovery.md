@@ -956,6 +956,19 @@ this deletion boundary.
   remain a hard final-dispatch fence. Regression coverage must exercise the
   production candidate snapshot/service/final fence, not only the pure fence
   policy.
+ - A repeated exact `MATCHMAKING` search frame is a bounded queue episode, not
+   proof that the queue is progressing. After the same foreground PID/HWND
+   and search identity remain positively captured for 120000 ms, the Beta
+   candidate watchdog may request the serialized Core restart; 119999 ms still
+   waits. A changed identity, active game/war, pause, missing capture,
+   unverified foreground, current-session transition, or fresh contradictory
+   evidence resets or vetoes the episode. The queue-specific final fence may
+   supersede only the stale queue latches created by that same episode. After
+   verified client termination, clear the exact queue screen and input-intent
+   latches, arm one single-use `startup.handoff` capability, and consume it at
+   the real `ActionDispatchGate` once; duplicate or stale-generation handoffs
+   remain denied. Release Candidate and Stable retain their existing queue
+   behavior.
 - Beta pre-session Hearthstone loading transitions must not spend a 12-second
   native OCR slot when the frame itself proves the bounded loading state. The
   structural shortcut requires the warm Hearthstone palette (warmRatio >= 0.14
@@ -1031,6 +1044,41 @@ this deletion boundary.
   `RANK_SURRENDER_RECOVERY_RETRY_BUDGET_RESET` and delegates any restart to
   the identity-fenced Beta watchdog. Regress both the 119999/120000 boundary
   and the post-restart startup/mode/queue handoff.
+
+### Beta current-session Power.log no-progress watchdog
+
+The clientless startup deadline and the current-session Power.log watchdog are
+separate clocks. The latter is mandatory for exact Beta even when optional
+screen-recovery extensions are disabled, and uses its own daemon scheduler so
+OCR/capture work cannot silently stretch the interval. It starts only after
+the current Hearthstone PID/HWND and the current-session Power.log are
+verified. Progress means newly consumed bytes/cursor position or an
+authoritative current-session state transition; file modification time,
+stale bytes, an old log, or an unbound path is not progress. A changed
+PID/HWND/session rebinds the baseline rather than authorizing a restart.
+
+At 119999 ms the watchdog waits; at 120000 ms it may request the existing
+serialized Beta Core restart for active gameplay, expected Mulligan/opponent
+turn/animation phases, or a verified terminal result that has not advanced.
+The final gate rechecks exact Beta identity, process/window/session binding,
+guardian freshness, working state, manual pause, active queue/entry evidence,
+and replay state. A fresh queue or entry guard remains a veto. A stale
+matchmaking intent or screen latch is superseded only by positive current-game
+or verified-terminal proof. A pending mandatory-rank surrender is still a
+hard veto except for the narrow exact-current-session Mulligan case, where
+the 120-second restart may abandon the invalid rank-test game. Ordinary
+gameplay and rank gates are unchanged. Terminal proof is required before the
+terminal-settle branch can restart, and the clientless path never substitutes
+Power.log evidence for its own missing-process identity checks.
+
+The Beta path dispatches directly through the serialized Core restart seam and
+resets its baseline only after client termination is observed. Release
+Candidate and Stable retain the legacy optional watchdog behavior. Regression
+coverage must include 119999/120000 boundaries, byte/cursor progress, old or
+unbound logs, PID/HWND/session changes, terminal proof, stale-intent override,
+fresh queue veto, pause, active matchmaking, ordinary pending surrender, and
+the exact Mulligan-plus-pending-rank exception.
+
 ### Beta missing-game recovery and unresolved startup quest fences
 
 An unresolved startup quest overlay remains a hard fence for ordinary desktop

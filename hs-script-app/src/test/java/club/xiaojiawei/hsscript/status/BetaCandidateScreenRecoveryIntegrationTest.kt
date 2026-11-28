@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscript.core.IdleWatchdogRestartSequence
 import club.xiaojiawei.hsscript.bean.single.WarEx
+import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
 import club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier
@@ -198,6 +199,176 @@ class BetaCandidateScreenRecoveryIntegrationTest {
             ).action,
             "a current game fence remains stronger than queue-screen recovery",
         )
+    }
+
+    @Test
+    fun `stuck matchmaking search reaches bounded Beta restart while duplicate Start remains fenced`() {
+        val observation = ScreenStateRecovery.FreshScreenObservation(
+            screen = "MATCHMAKING",
+            mode = "TOURNAMENT",
+            confidence = 96,
+            evidence = "matchmaking-search-screen-visible",
+            pid = 38_552L,
+            hwnd = "native@0xqueue",
+            screenshot = null,
+            perceptualFingerprint = 0x1234L,
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = false,
+            hubModeChooserVisible = false,
+            modalVisible = false,
+            foregroundConfirmed = true,
+        )
+        val snapshot = BetaScreenRecoveryService.candidateSnapshotForTest(0L, observation)
+            .copy(working = true, paused = false, inWar = false, terminal = false)
+        val watchdog = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(snapshot).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT,
+            watchdog.observe(snapshot.copy(nowMs = 119_999L)).action,
+            "the queue episode must remain below the exact two-minute threshold",
+        )
+        val threshold = watchdog.observe(snapshot.copy(nowMs = 120_000L))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, threshold.action)
+
+        var restartCount = 0
+        assertTrue(
+            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
+                decision = threshold,
+                observation = observation,
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                entryGuard = true,
+                restartAction = { restartCount++ },
+            ),
+            "the production queue final fence must permit only the exact current Beta search identity",
+        )
+        assertEquals(1, restartCount)
+        assertFalse(
+            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
+                decision = threshold,
+                observation = observation,
+                currentPid = observation.pid + 1,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                restartAction = { restartCount++ },
+            ),
+            "a replaced game PID must veto the queued restart",
+        )
+        assertFalse(
+            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
+                decision = threshold,
+                observation = observation,
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                currentSessionReady = true,
+                restartAction = { restartCount++ },
+            ),
+            "current-session proof must veto the pre-session queue restart",
+        )
+        assertFalse(
+            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
+                decision = threshold,
+                observation = observation,
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                paused = true,
+                restartAction = { restartCount++ },
+            ),
+            "manual pause must remain a hard restart fence",
+        )
+        assertEquals(1, restartCount)
+
+        val changedIdentity = watchdog.observe(
+            snapshot.copy(
+                nowMs = 120_001L,
+                pid = observation.pid + 1,
+                hwnd = "native@changed-queue",
+                foregroundIdentity = "native@changed-queue",
+            ),
+        )
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.WAIT,
+            changedIdentity.action,
+            "a changed PID starts a new queue episode baseline",
+        )
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
+            watchdog.observe(
+                snapshot.copy(
+                    nowMs = 240_001L,
+                    pid = observation.pid + 1,
+                    hwnd = "native@changed-queue",
+                    foregroundIdentity = "native@changed-queue",
+                ),
+            ).action,
+            "the restart budget is scoped to the exact PID/HWND queue identity",
+        )
+        val service = Files.readString(sourceRootFrom(Path.of("")).resolve(
+            "src/main/java/club/xiaojiawei/hsscript/status/BetaScreenRecoveryService.kt",
+        ))
+        assertTrue(service.contains("RESTART_STUCK_MATCHMAKING"))
+        assertTrue(service.contains("dispatchStuckMatchmakingRestart"))
+    }
+
+    @Test
+    fun `verified queue close clears exact latches and real startup handoff gate is one use`() {
+        val previousPause = PauseStatus.isPause
+        val previousWorking = WorkTimeListener.working
+        PauseStatus.setAutomaticPause(false)
+        WorkTimeListener.working = true
+        StartupQuestOverlayRecoveryFence.begin()
+        LifecycleTrace.markActiveMatchmakingScreenObserved()
+        var acceptedCallbacks = 0
+        try {
+            val result = BetaScreenRecoveryService.completeStuckMatchmakingRestartForTest(
+                expectedGamePid = 38_552L,
+                restartGeneration = 17L,
+                onHandoffAccepted = { acceptedCallbacks++ },
+            )
+            assertTrue(result.first, "the verified close must arm the real Beta handoff capability")
+            assertTrue(result.second, "the first actual startup.handoff gate must be accepted")
+            assertFalse(result.third, "the same one-use capability must reject a duplicate handoff")
+            assertEquals(1, acceptedCallbacks)
+            assertFalse(LifecycleTrace.hasRecentActiveMatchmakingScreen())
+            assertFalse(LifecycleTrace.hasRecentMatchmakingInputIntent())
+
+            LifecycleTrace.markActiveMatchmakingScreenObserved()
+            StartupQuestOverlayRecoveryFence.begin()
+            val freshQueueVeto = ActionDispatchGate.withIdleWatchdogRestartHandoffTestRuntime(
+                betaChannel = true,
+                gameAlive = false,
+                paused = false,
+                working = true,
+                activeMatchmaking = true,
+                currentSessionReady = false,
+                guardianAuthorized = true,
+                expectedPidStillAbsent = true,
+                restartGenerationMatches = true,
+            ) {
+                ActionDispatchGate.armBetaIdleWatchdogRestartHandoff(
+                    expectedGamePid = 38_552L,
+                    restartGeneration = 18L,
+                    restartGenerationMatches = { true },
+                    expectedPidStillAbsent = { true },
+                    handoffStillAuthorized = { true },
+                )
+            }
+            assertFalse(freshQueueVeto, "fresh queue evidence must veto a new handoff arm")
+
+            val changedGenerationVeto = BetaScreenRecoveryService.completeStuckMatchmakingRestartForTest(
+                expectedGamePid = 38_552L,
+                restartGeneration = 19L,
+                restartGenerationMatches = false,
+            ).first
+            assertFalse(changedGenerationVeto, "a stale restart generation must not arm a new handoff")
+        } finally {
+            ActionDispatchGate.resetRecoveryHandoffCapabilitiesForTest()
+            PauseStatus.setAutomaticPause(previousPause)
+            WorkTimeListener.working = previousWorking
+        }
     }
 
     @Test

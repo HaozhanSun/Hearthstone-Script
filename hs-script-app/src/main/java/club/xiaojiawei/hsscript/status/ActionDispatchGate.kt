@@ -27,6 +27,7 @@ object ActionDispatchGate {
     private val missingGameRecoveryDispatchScope = ThreadLocal<Boolean>()
     private val missingGameRecoveryHandoffCapability = AtomicReference<MissingGameRecoveryHandoffCapability?>()
     private val idleWatchdogRestartHandoffCapability = AtomicReference<IdleWatchdogRestartHandoffCapability?>()
+    private val idleWatchdogRestartHandoffTestRuntime = ThreadLocal<IdleWatchdogRestartHandoffTestRuntime?>()
     private val seasonRankAwardDispatchScope = ThreadLocal<String>()
     private val seasonRankAwardDispatchScreenMode = ThreadLocal<String>()
     private const val MISSING_GAME_HANDOFF_CAPABILITY_TTL_MS = 120_000L
@@ -48,6 +49,52 @@ object ActionDispatchGate {
         val stillAuthorized: () -> Boolean,
         val onHandoffAccepted: () -> Unit,
     )
+
+    /**
+     * Test-only providers for the final gate.  The production callback still
+     * arms and consumes the real one-use capability; this seam only supplies
+     * deterministic process/session/guardian facts so the test never touches
+     * the shared desktop while a live game may exist in another session.
+     */
+    private data class IdleWatchdogRestartHandoffTestRuntime(
+        val betaChannel: Boolean,
+        val gameAlive: Boolean,
+        val paused: Boolean,
+        val working: Boolean,
+        val activeMatchmaking: Boolean,
+        val currentSessionReady: Boolean,
+        val guardianAuthorized: Boolean,
+        val expectedPidStillAbsent: Boolean,
+        val restartGenerationMatches: Boolean,
+    )
+
+    internal fun <T> withIdleWatchdogRestartHandoffTestRuntime(
+        betaChannel: Boolean,
+        gameAlive: Boolean,
+        paused: Boolean,
+        working: Boolean,
+        activeMatchmaking: Boolean,
+        currentSessionReady: Boolean,
+        guardianAuthorized: Boolean,
+        expectedPidStillAbsent: Boolean,
+        restartGenerationMatches: Boolean,
+        block: () -> T,
+    ): T {
+        val previous = idleWatchdogRestartHandoffTestRuntime.get()
+        idleWatchdogRestartHandoffTestRuntime.set(
+            IdleWatchdogRestartHandoffTestRuntime(
+                betaChannel, gameAlive, paused, working, activeMatchmaking,
+                currentSessionReady, guardianAuthorized, expectedPidStillAbsent,
+                restartGenerationMatches,
+            ),
+        )
+        return try {
+            block()
+        } finally {
+            if (previous == null) idleWatchdogRestartHandoffTestRuntime.remove()
+            else idleWatchdogRestartHandoffTestRuntime.set(previous)
+        }
+    }
 
     internal fun isSeasonRankAwardContinueDispatchScoped(): Boolean =
         seasonRankAwardDispatchScope.get() == SeasonRankAwardRecoveryPolicy.DISPATCH_ACTION
@@ -130,20 +177,28 @@ object ActionDispatchGate {
             }
             return false
         }
-        val betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
-        val gameAlive = runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true)
-        val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
-            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
-        val currentSessionReady = runCatching { ScreenStateRecovery.isCurrentGameSessionReadyForStart() }
-            .getOrDefault(true)
-        val expectedPidAbsent = runCatching { expectedPidStillAbsent() }.getOrDefault(false)
-        val generationMatches = runCatching { restartGenerationMatches() }.getOrDefault(false)
-        val guardianAuthorized = runCatching { handoffStillAuthorized() }.getOrDefault(false)
+        val testRuntime = idleWatchdogRestartHandoffTestRuntime.get()
+        val betaChannel = testRuntime?.betaChannel
+            ?: (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta")
+        val gameAlive = testRuntime?.gameAlive ?: runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true)
+        val activeMatchmaking = testRuntime?.activeMatchmaking ?: (
+            LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
+            )
+        val currentSessionReady = testRuntime?.currentSessionReady ?: runCatching {
+            ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+        }.getOrDefault(true)
+        val expectedPidAbsent = testRuntime?.expectedPidStillAbsent
+            ?: runCatching { expectedPidStillAbsent() }.getOrDefault(false)
+        val generationMatches = testRuntime?.restartGenerationMatches
+            ?: runCatching { restartGenerationMatches() }.getOrDefault(false)
+        val guardianAuthorized = testRuntime?.guardianAuthorized
+            ?: runCatching { handoffStillAuthorized() }.getOrDefault(false)
         if (!canAuthorizeBetaIdleWatchdogRestartHandoff(
                 betaChannel = betaChannel,
                 gameAlive = gameAlive,
-                paused = PauseStatus.isPause,
-                working = WorkTimeListener.working,
+                paused = testRuntime?.paused ?: PauseStatus.isPause,
+                working = testRuntime?.working ?: WorkTimeListener.working,
                 activeMatchmaking = activeMatchmaking,
                 currentSessionReady = currentSessionReady,
                 guardianAuthorized = guardianAuthorized,
@@ -264,20 +319,29 @@ object ActionDispatchGate {
     private fun hasValidIdleWatchdogRestartHandoffCapability(action: String): Boolean {
         if (action != "startup.handoff") return false
         val capability = idleWatchdogRestartHandoffCapability.get() ?: return false
+        val testRuntime = idleWatchdogRestartHandoffTestRuntime.get()
         val valid = capability.expectedGamePid != null && capability.expectedGamePid > 0L &&
             System.currentTimeMillis() <= capability.expiresAtMs &&
             canAuthorizeBetaIdleWatchdogRestartHandoff(
-                betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
-                gameAlive = runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true),
-                paused = PauseStatus.isPause,
-                working = WorkTimeListener.working,
-                activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
-                    LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard(),
-                currentSessionReady = runCatching { ScreenStateRecovery.isCurrentGameSessionReadyForStart() }
-                    .getOrDefault(true),
-                guardianAuthorized = runCatching { capability.stillAuthorized() }.getOrDefault(false),
-                expectedPidStillAbsent = runCatching { capability.expectedPidStillAbsent() }.getOrDefault(false),
-                restartGenerationMatches = runCatching { capability.restartGenerationMatches() }.getOrDefault(false),
+                betaChannel = testRuntime?.betaChannel
+                    ?: (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"),
+                gameAlive = testRuntime?.gameAlive
+                    ?: runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true),
+                paused = testRuntime?.paused ?: PauseStatus.isPause,
+                working = testRuntime?.working ?: WorkTimeListener.working,
+                activeMatchmaking = testRuntime?.activeMatchmaking ?: (
+                    LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                        LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
+                    ),
+                currentSessionReady = testRuntime?.currentSessionReady ?: runCatching {
+                    ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+                }.getOrDefault(true),
+                guardianAuthorized = testRuntime?.guardianAuthorized
+                    ?: runCatching { capability.stillAuthorized() }.getOrDefault(false),
+                expectedPidStillAbsent = testRuntime?.expectedPidStillAbsent
+                    ?: runCatching { capability.expectedPidStillAbsent() }.getOrDefault(false),
+                restartGenerationMatches = testRuntime?.restartGenerationMatches
+                    ?: runCatching { capability.restartGenerationMatches() }.getOrDefault(false),
             )
         if (!valid) idleWatchdogRestartHandoffCapability.compareAndSet(capability, null)
         return valid

@@ -399,6 +399,18 @@ object LifecycleTrace {
         mark("active-matchmaking-screen-cleared reason=$reason staleInputIntentRetained=${hasRecentMatchmakingInputIntent()}")
     }
 
+    /**
+     * Reconcile both queue latches only after the exact client that displayed
+     * the search screen has been verified closed by a bounded Beta restart.
+     * A fresh post-start search observation will establish new evidence; this
+     * must not be used as a generic queue-input escape hatch.
+     */
+    internal fun clearActiveMatchmakingEvidenceAfterVerifiedProcessClose(reason: String) {
+        activeMatchmakingScreenObservedAt = 0L
+        matchmakingInputIntentAt = 0L
+        mark("active-matchmaking-evidence-cleared-after-process-close reason=$reason")
+    }
+
     /** A current exact reconnect screen supersedes only the previous queue-screen observation. */
     fun supersedeActiveMatchmakingScreenForReconnect(
         reason: String = "exact-reconnect-screen",

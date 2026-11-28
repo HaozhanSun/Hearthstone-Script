@@ -115,6 +115,34 @@ class NoProgressWatchdogTest {
     }
 
     @Test
+    fun `beta bounds stagnant current-session menu or matching at the exact timeout`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverMenuOrMatchingNoProgress = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        val menu = { now: Long ->
+            snapshot(
+                now = now,
+                screen = NoProgressWatchdog.ScreenExpectation.MENU_OR_MATCHING,
+                screenConfirmed = true,
+                powerLogUsable = true,
+                powerLogLength = 4096L,
+                powerLogPosition = 4096L,
+            )
+        }
+
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, watchdog.observe(menu(0L)).action)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT_EXPECTED,
+            watchdog.observe(menu(119_999L)).action,
+        )
+        val atBoundary = watchdog.observe(menu(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, atBoundary.action)
+        assertEquals("menu-or-matchmaking-timeout", atBoundary.reason)
+    }
+
+    @Test
     fun `confirmed loading with readable stagnant log only recovers after three minutes`() {
         val watchdog = NoProgressWatchdog()
         val loading = { now: Long ->
@@ -341,6 +369,114 @@ class NoProgressWatchdogTest {
         val retryCycle = watchdog.observe(snapshot(now = 4_000L, screen = NoProgressWatchdog.ScreenExpectation.ACTIVE_GAMEPLAY))
         assertEquals(NoProgressWatchdog.RecoveryAction.RECOVERY_RETRY_BACKOFF, backoff.action)
         assertEquals(NoProgressWatchdog.RecoveryAction.REBIND, retryCycle.action)
+    }
+
+    @Test
+    fun `Beta current-session expected phase restarts exactly at the 120 second boundary`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverExpectedLivePhases = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        fun mulligan(now: Long, position: Long = 8_192L) = snapshot(
+            now = now,
+            screen = NoProgressWatchdog.ScreenExpectation.MULLIGAN,
+            authoritativeLiveMatch = true,
+            screenConfirmed = true,
+            powerLogPosition = position,
+            powerLogLength = position,
+        )
+
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, watchdog.observe(mulligan(0L)).action)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT_EXPECTED,
+            watchdog.observe(mulligan(119_999L)).action,
+        )
+        val atBoundary = watchdog.observe(mulligan(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, atBoundary.action)
+        assertEquals("expected-live-match-phase-timeout", atBoundary.reason)
+    }
+
+    @Test
+    fun `current-session Power log progress resets the Beta timer`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverExpectedLivePhases = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        fun active(now: Long, position: Long) = snapshot(
+            now = now,
+            screen = NoProgressWatchdog.ScreenExpectation.ACTIVE_GAMEPLAY,
+            authoritativeLiveMatch = true,
+            powerLogPosition = position,
+            powerLogLength = position,
+        )
+
+        watchdog.observe(active(0L, 8_192L))
+        assertEquals("authoritative-progress", watchdog.observe(active(90_000L, 8_448L)).reason)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT,
+            watchdog.observe(active(209_999L, 8_448L)).action,
+        )
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.RESTART,
+            watchdog.observe(active(210_000L, 8_448L)).action,
+        )
+    }
+
+    @Test
+    fun `verified terminal result gets a bounded timer while unverified result remains fenced`() {
+        val unverified = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverVerifiedTerminalNoProgress = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        val terminal = snapshot(
+            now = 0L,
+            screen = NoProgressWatchdog.ScreenExpectation.RESULT,
+            powerLogPosition = 12_000L,
+            powerLogLength = 12_000L,
+        )
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.NOOP_RESULT,
+            unverified.observe(terminal).action,
+        )
+
+        val verified = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverVerifiedTerminalNoProgress = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        val proof = terminal.copy(verifiedTerminalEvidence = true)
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, verified.observe(proof).action)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT,
+            verified.observe(proof.copy(nowMs = 119_999L)).action,
+        )
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.RESTART,
+            verified.observe(proof.copy(nowMs = 120_000L)).action,
+        )
+    }
+
+    @Test
+    fun `new process and Power log lineage starts a fresh Beta baseline`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverExpectedLivePhases = true,
+            resetOnLineageChange = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        watchdog.observe(snapshot(now = 0L, currentPid = 111L, boundPid = 111L))
+        val newSession = snapshot(
+            now = 120_000L,
+            currentPid = 222L,
+            boundPid = 111L,
+            powerLogPath = "new/Power.log",
+            boundPowerLogPath = "run/Power.log",
+        )
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, watchdog.observe(newSession).action)
+        assertEquals("process-replaced-new-session", watchdog.observe(newSession).reason)
     }
 
     private fun snapshot(

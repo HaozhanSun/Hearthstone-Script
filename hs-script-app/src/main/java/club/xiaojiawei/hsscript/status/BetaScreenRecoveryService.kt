@@ -47,11 +47,26 @@ internal object BetaScreenRecoveryService {
     private const val STARTUP_RECOVERY_GRACE_MS = 3_000L
     private const val STARTUP_HANDSHAKE_TIMEOUT_MS = 60_000L
     private const val STARTUP_FAILURE_MONITOR_INTERVAL_MS = 10_000L
-    private val noProgressWatchdog = NoProgressWatchdog()
+    /**
+     * Exact Beta gets a mandatory current-session Power.log watchdog.  The
+     * existing optional monitor remains the RC/legacy path; Beta must not
+     * depend on ScreenRecoveryRuntime's opt-in generation for this safety net.
+     */
+    private val betaNoProgressWatchdog = NoProgressWatchdog(
+        noProgressTimeoutMs = 120_000L,
+        recoverExpectedLivePhases = true,
+        recoverVerifiedTerminalNoProgress = true,
+        resetOnLineageChange = true,
+        restartImmediatelyOnNoProgressTimeout = true,
+        recoverMenuOrMatchingNoProgress = true,
+    )
+    /** RC and non-Beta channels retain the legacy optional watchdog policy. */
+    private val legacyNoProgressWatchdog = NoProgressWatchdog()
     private val candidateScreenWatchdog = BetaCandidateScreenWatchdog()
     private val startupHandoffActivity = StartupHandoffActivityTracker()
     private val startupFailurePolicy = BetaStartupFailureRecoveryPolicy()
     private val missingGameRecoveryDispatchInFlight = AtomicBoolean(false)
+    private val powerLogNoProgressRestartInFlight = AtomicBoolean(false)
     /**
      * The startup monitor is scheduled on EXTRA_THREAD_POOL, which also runs
      * OCR and screen-recovery work.  Keep the async final-gate/force-restart
@@ -81,6 +96,11 @@ internal object BetaScreenRecoveryService {
             Thread(runnable, "BetaMissingGameRecoveryDeadline").apply { isDaemon = true }
         }
     }
+    private val betaPowerLogNoProgressMonitorExecutor: ScheduledExecutorService by lazy {
+        Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "BetaPowerLogNoProgressMonitor").apply { isDaemon = true }
+        }
+    }
     private val betaMissingGameRecoveryDeadline: BetaMissingGameRecoveryDeadline by lazy {
         BetaMissingGameRecoveryDeadline(
             scheduler = betaMissingGameRecoveryDeadlineExecutor,
@@ -100,6 +120,7 @@ internal object BetaScreenRecoveryService {
     @Volatile private var monitor: ScheduledFuture<*>? = null
     @Volatile private var candidateScreenMonitor: ScheduledFuture<*>? = null
     @Volatile private var startupFailureMonitor: ScheduledFuture<*>? = null
+    @Volatile private var powerLogNoProgressMonitor: ScheduledFuture<*>? = null
     @Volatile private var startupFailureSinceMs = 0L
     @Volatile private var lastObservedGamePid: Long? = null
     private val startupFailureDispatchInFlight = AtomicBoolean(false)
@@ -209,6 +230,7 @@ internal object BetaScreenRecoveryService {
         startOptionalMonitor()
         startCandidateScreenMonitor()
         startStartupFailureMonitor()
+        startPowerLogNoProgressMonitor()
     }
 
     fun stop() {
@@ -223,6 +245,12 @@ internal object BetaScreenRecoveryService {
         startupFailureMonitor?.cancel(true)
         startupFailureMonitor?.let(ScreenRecoveryRuntime::forget)
         startupFailureMonitor = null
+        powerLogNoProgressMonitor?.cancel(true)
+        powerLogNoProgressMonitor = null
+        betaNoProgressWatchdog.reset()
+        legacyNoProgressWatchdog.reset()
+        noProgressBoundPid = null
+        noProgressBoundPowerLogPath = null
         betaMissingGameRecoveryDeadline.cancel()
         startupFailurePolicy.reset()
         startupFailureSinceMs = 0L
@@ -238,7 +266,15 @@ internal object BetaScreenRecoveryService {
             monitor?.cancel(true)
             monitor?.let(ScreenRecoveryRuntime::forget)
             monitor = null
-            noProgressWatchdog.reset()
+            if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+                // The mandatory Beta watchdog is independent of this toggle;
+                // disabling optional screen extensions must not erase its
+                // current-session Power.log baseline.
+                foregroundFailureCount.set(0)
+                foregroundRecoveryPending.set(false)
+                return
+            }
+            legacyNoProgressWatchdog.reset()
             noProgressBoundPid = null
             noProgressBoundPowerLogPath = null
             foregroundFailureCount.set(0)
@@ -249,6 +285,9 @@ internal object BetaScreenRecoveryService {
     }
 
     private fun startOptionalMonitor() {
+        // Exact Beta uses the mandatory monitor below.  RC keeps the legacy
+        // opt-in ScreenRecoveryRuntime path and its existing semantics.
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") return
         if (!lifecycleStarted || monitor?.isDone == false) return
         val token = ScreenRecoveryRuntime.tokenOrNull() ?: return
         val task = EXTRA_THREAD_POOL.scheduleWithFixedDelay({
@@ -259,6 +298,25 @@ internal object BetaScreenRecoveryService {
             }
         }, 10, 10, TimeUnit.SECONDS)
         if (ScreenRecoveryRuntime.track(token, task)) monitor = task
+    }
+
+    /** Exact-Beta current-session Power.log watchdog; independent of the optional feature gate. */
+    private fun startPowerLogNoProgressMonitor() {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" ||
+            !lifecycleStarted || powerLogNoProgressMonitor?.isDone == false
+        ) return
+        val task = betaPowerLogNoProgressMonitorExecutor.scheduleWithFixedDelay({
+            if (lifecycleStarted && BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+                runRetainedMonitorProbe("BETA_POWER_LOG_RECOVERY_OBSERVATION") {
+                    detectNoProgress(null)
+                }
+            }
+        }, STARTUP_FAILURE_MONITOR_INTERVAL_MS, STARTUP_FAILURE_MONITOR_INTERVAL_MS, TimeUnit.MILLISECONDS)
+        powerLogNoProgressMonitor = task
+        log.info {
+            "BETA_POWER_LOG_NO_PROGRESS_MONITOR_STARTED intervalMs=$STARTUP_FAILURE_MONITOR_INTERVAL_MS " +
+                "thresholdMs=120000 optionalExtensionsEnabled=${ScreenRecoveryRuntime.isEnabled()}"
+        }
     }
 
     /** Keep fixed-delay monitor tasks alive when a read-only observation faults. */
@@ -360,6 +418,22 @@ internal object BetaScreenRecoveryService {
             }
             return
         }
+        if (decision.action == BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING) {
+            val queueObservation = observation
+            if (queueObservation == null || !candidateMatchmakingRestartStillSafe(
+                    queueObservation,
+                    queueStableForMs = decision.stableForMs,
+                )) {
+                candidateScreenWatchdog.resetMatchmakingEpisodeForTest()
+                log.warn {
+                    "BETA_STUCK_MATCHMAKING_RESTART_DEFERRED reason=final-queue-fence " +
+                        "pid=${queueObservation?.pid ?: "none"} hwnd=${queueObservation?.hwnd ?: "none"} dispatch=false"
+                }
+                return
+            }
+            dispatchStuckMatchmakingRestart(queueObservation, decision)
+            return
+        }
         if (decision.action != BetaCandidateScreenWatchdog.Action.RESTART) return
         val restartObservation = observation ?: lastCandidateAuthorizedObservation
         if (observation == null && restartObservation != null) {
@@ -452,6 +526,196 @@ internal object BetaScreenRecoveryService {
             )) return false
         restartAction()
         return true
+    }
+
+    /** Production final-fence seam for the bounded, pre-session queue restart. */
+    internal fun dispatchStuckMatchmakingRestartForTest(
+        decision: BetaCandidateScreenWatchdog.Decision,
+        observation: ScreenStateRecovery.FreshScreenObservation,
+        currentPid: Long,
+        currentHwnd: String,
+        currentWindowVerified: Boolean,
+        gameAlive: Boolean = true,
+        currentSessionReady: Boolean = false,
+        entryGuard: Boolean = false,
+        betaChannel: Boolean = true,
+        working: Boolean = true,
+        paused: Boolean = false,
+        inWar: Boolean = false,
+        guardianAuthorized: Boolean = true,
+        restartAction: () -> Unit,
+    ): Boolean {
+        if (decision.action != BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING) return false
+        if (!candidateMatchmakingRestartStillSafe(
+                observation = observation,
+                currentPidOverride = currentPid,
+                currentHwndOverride = currentHwnd,
+                currentWindowVerifiedOverride = currentWindowVerified,
+                queueStableForMs = decision.stableForMs,
+                gameAliveOverride = gameAlive,
+                currentSessionReadyOverride = currentSessionReady,
+                entryGuardOverride = entryGuard,
+                betaChannelOverride = betaChannel,
+                workingOverride = working,
+                pausedOverride = paused,
+                inWarOverride = inWar,
+                guardianAuthorizedOverride = guardianAuthorized,
+            )
+        ) return false
+        restartAction()
+        return true
+    }
+
+    /**
+     * Exercises the same verified-close callback boundary used by the live
+     * queue restart without starting Core or touching the desktop.  The
+     * callback clears only the exact old queue episode, arms the real
+     * one-use ActionDispatchGate capability, and crosses the real
+     * startup.handoff consumer twice so duplicate acceptance is observable.
+     */
+    internal fun completeStuckMatchmakingRestartForTest(
+        expectedGamePid: Long,
+        restartGeneration: Long,
+        onHandoffAccepted: () -> Unit = {},
+        activeMatchmaking: Boolean = false,
+        restartGenerationMatches: Boolean = true,
+    ): Triple<Boolean, Boolean, Boolean> {
+        LifecycleTrace.clearActiveMatchmakingEvidenceAfterVerifiedProcessClose(
+            "stuck-matchmaking-restart-test-close",
+        )
+        return ActionDispatchGate.withIdleWatchdogRestartHandoffTestRuntime(
+            betaChannel = true,
+            gameAlive = false,
+            paused = false,
+            working = true,
+            activeMatchmaking = activeMatchmaking,
+            currentSessionReady = false,
+            guardianAuthorized = true,
+            expectedPidStillAbsent = true,
+            restartGenerationMatches = restartGenerationMatches,
+        ) {
+            val armed = onStuckMatchmakingClientTerminated(
+                expectedGamePid = expectedGamePid,
+                restartGeneration = restartGeneration,
+                onHandoffAccepted = onHandoffAccepted,
+            )
+            val accepted = if (armed) ActionDispatchGate.allow("startup.handoff") else false
+            val duplicateAccepted = if (armed) ActionDispatchGate.allow("startup.handoff") else false
+            Triple(armed, accepted, duplicateAccepted)
+        }
+    }
+
+    /** Shared by the real Core callback and the deterministic consumer seam. */
+    private fun onStuckMatchmakingClientTerminated(
+        expectedGamePid: Long,
+        restartGeneration: Long,
+        onHandoffAccepted: () -> Unit = {},
+    ): Boolean {
+        // The exact queue process has been closed. Its old visual and click
+        // latches are no longer current and must not block the new
+        // startup.handoff capability; a new queue capture will mint fresh
+        // evidence after the starter chain returns.
+        LifecycleTrace.clearActiveMatchmakingEvidenceAfterVerifiedProcessClose(
+            "stuck-matchmaking-restart-core-close",
+        )
+        val armed = ActionDispatchGate.armBetaIdleWatchdogRestartHandoff(
+            expectedGamePid = expectedGamePid,
+            restartGeneration = restartGeneration,
+            restartGenerationMatches = {
+                candidateRestartGeneration.get() == restartGeneration
+            },
+            expectedPidStillAbsent = {
+                !GameUtil.isAliveOfGame() &&
+                    GameUtil.findGameProcessIdForDiagnostics() == null
+            },
+            handoffStillAuthorized = {
+                val guardian = readCurrentGuardianRunState()
+                lifecycleStarted && BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+                    candidateRestartGeneration.get() == restartGeneration &&
+                    WorkTimeListener.working && !PauseStatus.isPause &&
+                    !GameUtil.isAliveOfGame() &&
+                    !ScreenStateRecovery.isCurrentGameSessionReadyForStart() &&
+                    !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+                    !LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() &&
+                    guardian?.identityMatches == true && guardian.intent == "RUNNING" &&
+                    guardian.working && !guardian.paused &&
+                    guardian.heartbeatAgeMs in 0..GuardianRunStateReader.MAX_HEARTBEAT_AGE_MS
+            },
+            onHandoffAccepted = onHandoffAccepted,
+        )
+        log.info {
+            "BETA_STUCK_MATCHMAKING_RESTART_HANDOFF_ARMED armed=$armed " +
+                "restartGeneration=$restartGeneration expectedGamePid=$expectedGamePid " +
+                "acceptance=actual-startup-handoff-gate"
+        }
+        return armed
+    }
+
+    private fun dispatchStuckMatchmakingRestart(
+        observation: ScreenStateRecovery.FreshScreenObservation,
+        decision: BetaCandidateScreenWatchdog.Decision,
+    ) {
+        if (!candidateMatchmakingRestartStillSafe(observation, queueStableForMs = decision.stableForMs)) return
+        val restartGeneration = candidateRestartGeneration.incrementAndGet()
+        val expectedGamePid = observation.pid
+        log.error {
+            "BETA_STUCK_MATCHMAKING_RESTART_AUTHORIZED " +
+                "stableForMs=${decision.stableForMs} positiveObservations=${decision.positiveObservations} " +
+                "restartCount=${decision.restartCount} restartGeneration=$restartGeneration " +
+                "expectedGamePid=$expectedGamePid action=CORE_IDLE_WATCHDOG_RESTART_NO_INPUT_NO_PAUSE"
+        }
+        Core.restartFromIdleWatchdog(
+            afterClientTerminated = {
+                onStuckMatchmakingClientTerminated(expectedGamePid, restartGeneration)
+            },
+        )
+    }
+
+    private fun candidateMatchmakingRestartStillSafe(
+        observation: ScreenStateRecovery.FreshScreenObservation,
+        queueStableForMs: Long = 0L,
+        currentPidOverride: Long? = null,
+        currentHwndOverride: String? = null,
+        currentWindowVerifiedOverride: Boolean? = null,
+        gameAliveOverride: Boolean? = null,
+        currentSessionReadyOverride: Boolean? = null,
+        entryGuardOverride: Boolean? = null,
+        betaChannelOverride: Boolean? = null,
+        workingOverride: Boolean? = null,
+        pausedOverride: Boolean? = null,
+        inWarOverride: Boolean? = null,
+        guardianAuthorizedOverride: Boolean? = null,
+    ): Boolean {
+        val currentPid = currentPidOverride ?: GameUtil.findGameProcessIdForDiagnostics()
+        val currentHwnd = currentHwndOverride ?: ScriptStatus.gameHWND?.toString()
+        val currentWindowVerified = currentWindowVerifiedOverride ?: runCatching {
+            GameUtil.isVerifiedCurrentGameWindow(ScriptStatus.gameHWND, observation.pid)
+        }.getOrDefault(false)
+        val paused = pausedOverride ?: PauseStatus.isPause
+        val working = workingOverride ?: WorkTimeListener.working
+        val inWar = inWarOverride ?: WarEx.inWar
+        val guardianAuthorized = guardianAuthorizedOverride ?: runCatching {
+            val guardian = readCurrentGuardianRunState()
+            guardian?.identityMatches == true && guardian.intent == "RUNNING" &&
+                guardian.working && !guardian.paused &&
+                guardian.heartbeatAgeMs in 0..GuardianRunStateReader.MAX_HEARTBEAT_AGE_MS
+        }.getOrDefault(false)
+        return BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+            betaChannelOverride != false && observation.screen.equals("MATCHMAKING", ignoreCase = true) &&
+            observation.foregroundConfirmed &&
+            observation.pid > 0L && observation.hwnd.isNotBlank() &&
+            observation.confidence >= BetaCandidateScreenWatchdog.MIN_POSITIVE_CONFIDENCE &&
+            !observation.currentSessionReady &&
+            currentSessionReadyOverride != true &&
+            (gameAliveOverride ?: runCatching { GameUtil.isAliveOfGame() }.getOrDefault(false)) &&
+            !paused && working &&
+            !inWar &&
+            !PowerLogListener.replayingExistingLog &&
+            !PowerLogListener.hasCurrentGameTerminalInputFence() &&
+            (!(entryGuardOverride ?: LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()) ||
+                queueStableForMs >= BetaCandidateScreenWatchdog.DEFAULT_STABLE_THRESHOLD_MS) &&
+            currentPid == observation.pid && currentHwnd == observation.hwnd &&
+            currentWindowVerified && guardianAuthorized
     }
 
     internal fun candidateRestartFenceReasonForDispatchTest(
@@ -798,6 +1062,12 @@ internal object BetaScreenRecoveryService {
 
     internal fun startupFailureMonitorScheduledForTest(): Boolean =
         startupFailureMonitor?.let { !it.isDone && !it.isCancelled } == true
+
+    internal fun powerLogNoProgressMonitorScheduledForTest(): Boolean =
+        powerLogNoProgressMonitor?.let { !it.isDone && !it.isCancelled } == true
+
+    internal fun powerLogNoProgressMonitorUsesDedicatedExecutorForTest(channel: String): Boolean =
+        BuildChannel.identityToken(channel) == "beta"
 
     private fun startupFailureMonitorExecutor(channel: String = BuildInfo.RELEASE_CHANNEL): ScheduledExecutorService =
         if (BuildChannel.identityToken(channel) == "beta") betaStartupFailureMonitorExecutor else EXTRA_THREAD_POOL
@@ -1891,10 +2161,20 @@ internal object BetaScreenRecoveryService {
         }
     }
 
-    private fun detectNoProgress(recoveryToken: Long) {
-        if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return
+    private fun isNoProgressMonitorCurrent(recoveryToken: Long?): Boolean =
+        if (recoveryToken == null) {
+            lifecycleStarted && BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
+        } else {
+            ScreenRecoveryRuntime.isCurrent(recoveryToken)
+        }
+
+    private fun noProgressWatchdogFor(recoveryToken: Long?): NoProgressWatchdog =
+        if (recoveryToken == null) betaNoProgressWatchdog else legacyNoProgressWatchdog
+
+    private fun detectNoProgress(recoveryToken: Long?) {
+        if (!isNoProgressMonitorCurrent(recoveryToken)) return
         if (recoveryCascadeGuard.suppressWhilePaused(PauseStatus.isPause)) {
-            noProgressWatchdog.reset()
+            noProgressWatchdogFor(recoveryToken).reset()
             noProgressBoundPid = null
             noProgressBoundPowerLogPath = null
             return
@@ -1908,7 +2188,7 @@ internal object BetaScreenRecoveryService {
                 recoveryPending = recoveryPending,
             )
         ) {
-            noProgressWatchdog.reset()
+            noProgressWatchdogFor(recoveryToken).reset()
             noProgressBoundPid = null
             noProgressBoundPowerLogPath = null
             return
@@ -1997,7 +2277,7 @@ internal object BetaScreenRecoveryService {
             // Discard any old startup baseline while normal handoff retries are
             // being initiated. Once dispatch activity expires, the existing
             // bounded watchdog starts a fresh observation window.
-            noProgressWatchdog.reset()
+            noProgressWatchdogFor(recoveryToken).reset()
             noProgressBoundPid = null
             noProgressBoundPowerLogPath = null
             log.debug {
@@ -2007,7 +2287,7 @@ internal object BetaScreenRecoveryService {
             }
             return
         }
-        val decision = noProgressWatchdog.observe(
+        val decision = noProgressWatchdogFor(recoveryToken).observe(
             NoProgressWatchdog.Snapshot(
                 nowMs = now,
                 mode = Mode.currMode?.name ?: "NONE",
@@ -2031,6 +2311,7 @@ internal object BetaScreenRecoveryService {
                 authoritativeLiveMatch = WarEx.inWar ||
                     WarEx.war.currentPhase == WarPhaseEnum.REPLACE_CARD,
                 screenConfirmed = screenConfirmed,
+                verifiedTerminalEvidence = PowerLogListener.hasVerifiedCurrentGameTerminalOutcome(),
                 paddlexInitializing = runCatching {
                     OcrRuntime.currentProvider() == OcrProviderKind.PADDLEX &&
                         !PowerLogListener.replayingExistingLog && powerLogLength == 0L
@@ -2038,7 +2319,7 @@ internal object BetaScreenRecoveryService {
             ),
         )
         if (decision.action != NoProgressWatchdog.RecoveryAction.WAIT) {
-            if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return
+            if (!isNoProgressMonitorCurrent(recoveryToken)) return
             log.warn {
                 "NO_PROGRESS_OBSERVED elapsedMs=${decision.elapsedNoProgressMs} " +
                     "expectedMode=${Mode.nextMode?.name ?: Mode.currMode?.name ?: "NONE"} " +
@@ -2048,7 +2329,7 @@ internal object BetaScreenRecoveryService {
                     "ageMs=$powerLogAge screen=$screen action=${decision.action} reason=${decision.reason}"
             }
         }
-        if (ScreenRecoveryRuntime.isCurrent(recoveryToken)) {
+        if (isNoProgressMonitorCurrent(recoveryToken)) {
             applyNoProgressDecision(decision, currentPid, powerLogPath, recoveryToken)
         }
     }
@@ -2057,9 +2338,9 @@ internal object BetaScreenRecoveryService {
         decision: NoProgressWatchdog.Decision,
         currentPid: Long?,
         powerLogPath: String?,
-        recoveryToken: Long,
+        recoveryToken: Long?,
     ) {
-        if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return
+        if (!isNoProgressMonitorCurrent(recoveryToken)) return
         if (startupFailureMonitor?.isDone == false && decision.reason.contains("process-missing")) {
             log.info {
                 "NO_PROGRESS_RECOVERY_DELEGATED reason=${decision.reason} " +
@@ -2090,7 +2371,7 @@ internal object BetaScreenRecoveryService {
                 }
             }
             NoProgressWatchdog.RecoveryAction.REBIND -> {
-                if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return
+                if (!isNoProgressMonitorCurrent(recoveryToken)) return
                 log.warn {
                     "NO_PROGRESS_RECOVERY attempt=${decision.recoveryAttempt} " +
                         "decision=REBIND reason=${decision.reason} dispatch=false"
@@ -2105,20 +2386,28 @@ internal object BetaScreenRecoveryService {
                 }
             }
             NoProgressWatchdog.RecoveryAction.RESTART -> {
-                if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return
-                log.error {
-                    "NO_PROGRESS_RECOVERY attempt=${decision.recoveryAttempt} " +
-                        "decision=RESTART reason=${decision.reason} dispatch=STARTER_CHAIN"
+                if (!isNoProgressMonitorCurrent(recoveryToken)) return
+                if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+                    dispatchBetaPowerLogNoProgressRecovery(
+                        decision = decision,
+                        expectedPid = currentPid,
+                        expectedPowerLogPath = powerLogPath,
+                    )
+                } else {
+                    log.error {
+                        "NO_PROGRESS_RECOVERY attempt=${decision.recoveryAttempt} " +
+                            "decision=RESTART reason=${decision.reason} dispatch=STARTER_CHAIN"
+                    }
+                    NoProgressRecoveryDispatch.restartToStartup(
+                        recoverModeToStartup = {
+                            Mode.recover(ModeEnum.STARTUP, "no-progress-${decision.reason}", enterStrategy = false)
+                        },
+                        startConfiguredStarterChain = {
+                            StarterConfig.starter.start()
+                            log.info { "NO_PROGRESS_STARTER_CHAIN_DISPATCHED reason=${decision.reason}" }
+                        },
+                    )
                 }
-                NoProgressRecoveryDispatch.restartToStartup(
-                    recoverModeToStartup = {
-                        Mode.recover(ModeEnum.STARTUP, "no-progress-${decision.reason}", enterStrategy = false)
-                    },
-                    startConfiguredStarterChain = {
-                        StarterConfig.starter.start()
-                        log.info { "NO_PROGRESS_STARTER_CHAIN_DISPATCHED reason=${decision.reason}" }
-                    },
-                )
             }
             NoProgressWatchdog.RecoveryAction.RECOVERY_RETRY_BACKOFF -> {
                 log.warn {
@@ -2129,5 +2418,153 @@ internal object BetaScreenRecoveryService {
             }
         }
     }
+
+    /**
+     * Exact-Beta Power.log recovery uses the serialized Core watchdog path.
+     * The policy is evaluated twice: once before entering the synchronous
+     * restart primitive and again immediately before it, so a queue, pause,
+     * PID/HWND, or current-session change cannot be converted into a kill.
+     */
+    private fun dispatchBetaPowerLogNoProgressRecovery(
+        decision: NoProgressWatchdog.Decision,
+        expectedPid: Long?,
+        expectedPowerLogPath: String?,
+    ) {
+        if (!powerLogNoProgressRestartInFlight.compareAndSet(false, true)) {
+            log.info {
+                "BETA_POWER_LOG_NO_PROGRESS_RESTART_SUPPRESSED reason=restart-in-flight dispatch=false"
+            }
+            return
+        }
+        try {
+            fun snapshot(): BetaPowerLogNoProgressRestartPolicy.Snapshot {
+                val currentPid = GameUtil.findGameProcessIdForDiagnostics()
+                val processStartedAt = currentPid?.let { pid ->
+                    runCatching { GameUtil.findProcessStartedAtForDiagnostics(pid) }.getOrNull()
+                }
+                val boundLog = PowerLogListener.logFile
+                val currentPath = boundLog?.path()
+                val currentWindow = ScriptStatus.gameHWND
+                val currentWindowVerified = currentPid != null && currentWindow != null &&
+                    runCatching {
+                        GameUtil.isVerifiedCurrentGameWindow(currentWindow, currentPid) &&
+                            ProcessHandle.of(currentPid).orElse(null)?.isAlive == true
+                    }.getOrDefault(false)
+                val currentSession = boundLog?.let { logFile ->
+                    val path = logFile.path()
+                    val file = File(path)
+                    file.isFile && file.canRead() &&
+                        PowerLogSessionBindingPolicy.isCurrentSession(
+                            powerLogPath = path,
+                            gameLogsRoot = file.parentFile?.parent,
+                            length = logFile.length(),
+                            lastModifiedMs = file.lastModified(),
+                            processStartedAtMs = processStartedAt,
+                        )
+                } == true
+                val terminalState = WarEx.war.currentPhase == WarPhaseEnum.GAME_OVER ||
+                    GameUtil.isTerminalGameState()
+                val verifiedTerminalEvidence = PowerLogListener.hasVerifiedCurrentGameTerminalOutcome()
+                return BetaPowerLogNoProgressRestartPolicy.Snapshot(
+                    betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
+                    working = WorkTimeListener.working,
+                    paused = PauseStatus.isPause,
+                    replaying = PowerLogListener.replayingExistingLog,
+                    activeMatchmaking = powerLogQueueVeto(
+                        currentSessionProof = WarEx.inWar || verifiedTerminalEvidence,
+                        recentMatchmakingScreen = LifecycleTrace.hasRecentActiveMatchmakingScreen(),
+                        activeMatchmakingEntryGuard = LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard(),
+                        recentMatchmakingIntent = LifecycleTrace.hasRecentMatchmakingInputIntent(),
+                    ),
+                    mandatoryRankSurrenderPending = MandatoryRankSurrenderGuard.isPending(),
+                    mulligan = WarEx.war.currentPhase == WarPhaseEnum.REPLACE_CARD,
+                    currentPid = currentPid,
+                    expectedPid = expectedPid,
+                    currentWindowVerified = currentWindowVerified,
+                    powerLogCurrentSession = currentSession,
+                    currentPowerLogPath = currentPath,
+                    expectedPowerLogPath = expectedPowerLogPath,
+                    inWar = WarEx.inWar,
+                    terminalState = terminalState,
+                    verifiedTerminalEvidence = verifiedTerminalEvidence,
+                )
+            }
+
+            val initial = snapshot()
+            val initialRejection = BetaPowerLogNoProgressRestartPolicy.rejectionReason(initial)
+            if (initialRejection != null) {
+                log.info {
+                    "BETA_POWER_LOG_NO_PROGRESS_RESTART_DEFERRED reason=$initialRejection " +
+                        "decisionReason=${decision.reason} dispatch=false"
+                }
+                return
+            }
+            val final = snapshot()
+            val finalRejection = BetaPowerLogNoProgressRestartPolicy.rejectionReason(final)
+            if (finalRejection != null) {
+                log.info {
+                    "BETA_POWER_LOG_NO_PROGRESS_RESTART_DEFERRED reason=$finalRejection " +
+                        "decisionReason=${decision.reason} dispatch=false"
+                }
+                return
+            }
+
+            val clientTerminationObserved = AtomicBoolean(false)
+            log.error {
+                "BETA_POWER_LOG_NO_PROGRESS_RESTART_AUTHORIZED " +
+                    "elapsedMs=${decision.elapsedNoProgressMs} reason=${decision.reason} " +
+                    "pid=${final.currentPid} powerLog=${final.currentPowerLogPath} " +
+                    "terminal=${final.terminalState} action=CORE_IDLE_WATCHDOG_RESTART_NO_INPUT_NO_PAUSE"
+            }
+            Core.restartFromIdleWatchdog(
+                sync = true,
+                afterClientTerminated = { clientTerminationObserved.set(true) },
+            )
+            if (clientTerminationObserved.get()) {
+                betaNoProgressWatchdog.reset()
+                noProgressBoundPid = null
+                noProgressBoundPowerLogPath = null
+                log.info {
+                    "BETA_POWER_LOG_NO_PROGRESS_RESTART_ACCEPTED " +
+                        "acceptance=core-force-close-completed pid=${final.currentPid}"
+                }
+            } else {
+                log.warn {
+                    "BETA_POWER_LOG_NO_PROGRESS_RESTART_SUPPRESSED " +
+                        "reason=core-restart-not-accepted dispatch=false"
+                }
+            }
+        } catch (error: Throwable) {
+            log.error(error) {
+                "BETA_POWER_LOG_NO_PROGRESS_RESTART_FAILED watchdog=RETAINED dispatch=false"
+            }
+        } finally {
+            powerLogNoProgressRestartInFlight.set(false)
+        }
+    }
+
+    internal fun powerLogNoProgressRestartRejectionForTest(
+        snapshot: BetaPowerLogNoProgressRestartPolicy.Snapshot,
+    ): String? = BetaPowerLogNoProgressRestartPolicy.rejectionReason(snapshot)
+
+    private fun powerLogQueueVeto(
+        currentSessionProof: Boolean,
+        recentMatchmakingScreen: Boolean,
+        activeMatchmakingEntryGuard: Boolean,
+        recentMatchmakingIntent: Boolean,
+    ): Boolean = !currentSessionProof &&
+        (recentMatchmakingScreen || activeMatchmakingEntryGuard || recentMatchmakingIntent)
+
+    internal fun powerLogQueueVetoForTest(
+        currentSessionProof: Boolean,
+        recentMatchmakingScreen: Boolean,
+        activeMatchmakingEntryGuard: Boolean,
+        recentMatchmakingIntent: Boolean,
+    ): Boolean = powerLogQueueVeto(
+        currentSessionProof = currentSessionProof,
+        recentMatchmakingScreen = recentMatchmakingScreen,
+        activeMatchmakingEntryGuard = activeMatchmakingEntryGuard,
+        recentMatchmakingIntent = recentMatchmakingIntent,
+    )
 }
 
