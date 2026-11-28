@@ -20,12 +20,12 @@ import kotlin.test.assertTrue
 
 class ElementalMageMctsStrategyTest {
     @Test
-    fun `elemental mage is visible only as a wild strategy`() {
+    fun `elemental mage remains wild-first and is also visible in casual`() {
         val strategy = HsElementalMageMctsDeckStrategy()
 
-        assertEquals("元素法 V1.4", strategy.name().substringBefore(" ·"))
-        assertTrue(strategy.name().startsWith("元素法 V1.4 · build "))
-        assertEquals(listOf(RunModeEnum.WILD), strategy.runModes.toList())
+        assertEquals("元素法 V1.5", strategy.name().substringBefore(" ·"))
+        assertTrue(strategy.name().startsWith("元素法 V1.5 · build "))
+        assertEquals(listOf(RunModeEnum.WILD, RunModeEnum.CASUAL), strategy.runModes.toList())
         assertFalse(strategy.runModes.contains(RunModeEnum.STANDARD))
         assertTrue(strategy.id().contains("elemental-mage-mcts-v1-2"))
         val entries = javaClass.classLoader

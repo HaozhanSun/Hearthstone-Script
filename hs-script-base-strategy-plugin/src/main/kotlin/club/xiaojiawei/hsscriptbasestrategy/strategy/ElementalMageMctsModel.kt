@@ -108,7 +108,7 @@ object ElementalMageMctsModel : MctsDecisionModel {
         // Elemental model remains responsible only for its chain bookkeeping.
         MctsLethalTelemetry.recordBeforeAttackDecision(
             war = war,
-            strategy = "元素法 V1.4",
+            strategy = "元素法 V1.5",
             step = turn,
             selectedAction = null,
         )

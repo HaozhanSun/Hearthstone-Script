@@ -25,7 +25,7 @@ class HsPirateWarriorMctsDeckStrategy : MCTSDeckStrategy() {
         "海盗战 MCTS ${PirateMctsStrategyVersion.REVISION}：Coin→船载火炮开局例外、船载火炮 P0、掌声雷动起手换掉；未知卡牌可识别、艾瑞达蛮兵硬限制、前锋战斧只打必杀"
 
     override fun getRunMode(): Array<RunModeEnum> =
-        arrayOf(RunModeEnum.WILD)
+        arrayOf(RunModeEnum.WILD, RunModeEnum.CASUAL)
 
     override fun deckCode(): String = ""
 

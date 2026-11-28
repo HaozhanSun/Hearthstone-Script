@@ -16,7 +16,7 @@ class HsElementalMageMctsDeckStrategy : MCTSDeckStrategy() {
         "元素法 MCTS V${ElementalMageMctsStrategyVersion.REVISION}：三费起每回合优先保持元素链，阳炎耀斑费用≤2且最后使用"
 
     override fun getRunMode(): Array<RunModeEnum> =
-        arrayOf(RunModeEnum.WILD)
+        arrayOf(RunModeEnum.WILD, RunModeEnum.CASUAL)
 
     override fun deckCode(): String = ""
 

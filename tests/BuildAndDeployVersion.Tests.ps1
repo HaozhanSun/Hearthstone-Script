@@ -133,6 +133,8 @@ $requiredFocusedRegressionTests = @(
     'BetaCandidateScreenRecoveryIntegrationTest',
     'BetaCandidateRestartFencePolicyTest',
     'ScreenRecoveryCaptureAuthorityTest',
+    'WildOnlyMctsStrategyModeTest',
+    'CasualStrategyCatalogRankPolicyTest',
     'StartupDeckModeNavigationIntegrationTest',
     'RuntimeSelectionSnapshotTest'
 )
