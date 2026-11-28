@@ -378,6 +378,201 @@ class LifecycleTraceTest {
     }
 
     @Test
+    fun firstNormalBetaDeadlineSurvivesTransientUnverifiedMonitorObservation() {
+        val now = System.currentTimeMillis()
+        val previousWorking = WorkTimeListener.working
+        val previousPause = PauseStatus.isPause
+        val previousOrigin = PauseStatus.pauseOrigin
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
+        BetaScreenRecoveryService.onFeatureChanged(false)
+        try {
+            WorkTimeListener.working = true
+            PauseStatus.setAutomaticPause(false)
+            BetaScreenRecoveryService.markStartupRequested("normal-startup-interleaving-test", now)
+            val initialPending = BetaScreenRecoveryService.missingGameRecoveryStateForTest()
+            val unverifiedBeforeTransport = LiveMissingGameRecoveryPolicy.evaluate(
+                initialPending,
+                LiveMissingGameRecoveryPolicy.Evidence(
+                    identityMatches = false,
+                    heartbeatAgeMs = Long.MAX_VALUE,
+                    runningIntent = false,
+                    working = true,
+                    paused = false,
+                    gameAlive = false,
+                    activeGame = false,
+                    activeMatchmaking = false,
+                    terminalState = false,
+                    startupChainActive = true,
+                    nowMs = now + 1L,
+                ),
+                maxStarterChainAttempts = LiveMissingGameRecoveryPolicy.BETA_MAX_STARTER_CHAIN_ATTEMPTS,
+                allowStartupChainRecoveryAfterMissingGrace = true,
+            )
+            assertEquals(
+                LiveMissingGameRecoveryPolicy.Decision.WAIT_UNVERIFIED,
+                unverifiedBeforeTransport.decision,
+            )
+            assertTrue(
+                BetaScreenRecoveryService.commitMissingGameRecoveryEvaluationForTest(
+                    previousState = initialPending,
+                    evaluation = unverifiedBeforeTransport,
+                    exactBetaChannel = true,
+                ).initialHandoffPending,
+                "a transient guardian veto must not erase the pending first-transport baseline",
+            )
+            assertTrue(
+                BetaScreenRecoveryService.markStartupHandoffTransportDispatched(
+                    nowMs = now + 1L,
+                    gameProcessAbsent = true,
+                ),
+            )
+            val armed = BetaScreenRecoveryService.missingGameRecoveryStateForTest()
+            val unverified = LiveMissingGameRecoveryPolicy.evaluate(
+                armed,
+                LiveMissingGameRecoveryPolicy.Evidence(
+                    identityMatches = false,
+                    heartbeatAgeMs = Long.MAX_VALUE,
+                    runningIntent = false,
+                    working = true,
+                    paused = false,
+                    gameAlive = false,
+                    activeGame = false,
+                    activeMatchmaking = false,
+                    terminalState = false,
+                    startupChainActive = true,
+                    nowMs = now + 30_000L,
+                ),
+                maxStarterChainAttempts = LiveMissingGameRecoveryPolicy.BETA_MAX_STARTER_CHAIN_ATTEMPTS,
+                allowStartupChainRecoveryAfterMissingGrace = true,
+            )
+            assertEquals(
+                LiveMissingGameRecoveryPolicy.Decision.WAIT_UNVERIFIED,
+                unverified.decision,
+            )
+            val retained = BetaScreenRecoveryService.commitMissingGameRecoveryEvaluationForTest(
+                previousState = armed,
+                evaluation = unverified,
+                exactBetaChannel = true,
+            )
+            assertEquals(
+                armed.missingSinceMs,
+                retained.missingSinceMs,
+                "a temporary guardian veto must not erase the armed first-transport deadline",
+            )
+            assertEquals(armed.attempts, retained.attempts)
+        } finally {
+            BetaScreenRecoveryService.markStartupRequested("normal-startup-interleaving-test-cleanup", now + 1L)
+            WorkTimeListener.working = previousWorking
+            when (previousOrigin) {
+                PauseStatus.Origin.MANUAL -> PauseStatus.setManualPause(previousPause)
+                PauseStatus.Origin.AUTOMATIC -> PauseStatus.setAutomaticPause(previousPause)
+                PauseStatus.Origin.NONE -> PauseStatus.setManualPause(false)
+            }
+        }
+    }
+
+    @Test
+    fun scheduledDeadlineCallbackReachesFinalDispatchAfterUnverifiedMonitorUpdate() {
+        val scheduler = Executors.newSingleThreadScheduledExecutor()
+        val deadline = BetaMissingGameRecoveryDeadline(
+            scheduler = scheduler,
+            graceMs = 0L,
+            retryMs = 1_000L,
+        )
+        val dispatchReached = CountDownLatch(1)
+        val dispatchCalls = AtomicInteger(0)
+        val dispatchResult = AtomicReference<MissingGameRestartDispatch.Result?>()
+        val handoffAtMs = 1_000L
+        var state = BetaMissingGameGenerationAccounting.markStartupRequested(exactBetaChannel = true)
+        state = BetaMissingGameGenerationAccounting.acceptHandoff(state, handoffAtMs)
+        try {
+            deadline.arm(handoffAtMs = handoffAtMs, nowMs = handoffAtMs) { deadlineToken ->
+                val unverified = LiveMissingGameRecoveryPolicy.evaluate(
+                    state,
+                    LiveMissingGameRecoveryPolicy.Evidence(
+                        identityMatches = false,
+                        heartbeatAgeMs = Long.MAX_VALUE,
+                        runningIntent = false,
+                        working = true,
+                        paused = false,
+                        gameAlive = false,
+                        activeGame = false,
+                        activeMatchmaking = false,
+                        terminalState = false,
+                        startupChainActive = true,
+                        nowMs = handoffAtMs + 30_000L,
+                    ),
+                    maxStarterChainAttempts = LiveMissingGameRecoveryPolicy.BETA_MAX_STARTER_CHAIN_ATTEMPTS,
+                    allowStartupChainRecoveryAfterMissingGrace = true,
+                )
+                state = BetaScreenRecoveryService.commitMissingGameRecoveryEvaluationForTest(
+                    previousState = state,
+                    evaluation = unverified,
+                    exactBetaChannel = true,
+                )
+                val result = BetaMissingGameRecoveryFinalDispatch.dispatch(
+                    deadline = deadline,
+                    deadlineToken = deadlineToken,
+                    channel = "beta",
+                    stillAuthorized = { true },
+                    gameAlive = { false },
+                    requestRestart = { _, _ ->
+                        dispatchCalls.incrementAndGet()
+                        true
+                    },
+                    onRestartCompleted = {},
+                    onRestartAccepted = { deadline.cancelIfCurrent(deadlineToken) },
+                )
+                dispatchResult.set(result)
+                dispatchReached.countDown()
+            }
+            assertTrue(
+                dispatchReached.await(1, TimeUnit.SECONDS),
+                "the scheduled deadline callback must reach the final restart seam after a transient monitor veto",
+            )
+            assertEquals(MissingGameRestartDispatch.Result.RESTART_REQUESTED, dispatchResult.get())
+            Thread.sleep(50L)
+            assertEquals(1, dispatchCalls.get(), "one deadline generation must request at most one restart")
+            assertEquals(handoffAtMs, state.missingSinceMs)
+
+            val vetoDeadline = BetaMissingGameRecoveryDeadline(
+                scheduler = scheduler,
+                graceMs = 0L,
+                retryMs = 1_000L,
+            )
+            val vetoResult = AtomicReference<MissingGameRestartDispatch.Result?>()
+            var vetoRequests = 0
+            vetoDeadline.arm(handoffAtMs = handoffAtMs, nowMs = handoffAtMs) { currentToken ->
+                vetoResult.set(
+                    BetaMissingGameRecoveryFinalDispatch.dispatch(
+                        deadline = vetoDeadline,
+                        deadlineToken = currentToken,
+                        channel = "beta",
+                        stillAuthorized = { false },
+                        gameAlive = { false },
+                        requestRestart = { _, _ ->
+                            vetoRequests++
+                            true
+                        },
+                        onRestartCompleted = {},
+                        onRestartAccepted = { vetoDeadline.cancelIfCurrent(currentToken) },
+                    ),
+                )
+            }
+            val vetoDeadlineAt = System.nanoTime() + TimeUnit.SECONDS.toNanos(1)
+            while (vetoResult.get() == null && System.nanoTime() < vetoDeadlineAt) {
+                Thread.yield()
+            }
+            assertEquals(MissingGameRestartDispatch.Result.BLOCKED, vetoResult.get())
+            assertEquals(0, vetoRequests, "an unverified guardian must remain a hard final-dispatch veto")
+            vetoDeadline.cancel()
+        } finally {
+            deadline.cancel()
+            scheduler.shutdownNow()
+        }
+    }
+
+    @Test
     fun missingGameDeadlineSurvivesAnIndependentBlockedObservationAndCanBeCancelled() {
         val scheduler = Executors.newSingleThreadScheduledExecutor()
         val observation = Executors.newSingleThreadExecutor()

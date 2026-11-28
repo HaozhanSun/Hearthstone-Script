@@ -1103,6 +1103,9 @@ process before that transport callback, the first transport timestamp replaces
 the provisional observation baseline; later failed transports do not move the
 deadline. This prevents a blocked native/process probe, or repeated starter
 retries, from silently stretching the 120000 ms no-client grace into minutes.
+An intermittent `WAIT_UNVERIFIED` monitor result must not erase an already
+armed Beta baseline; the deadline callback retains its token and retries, then
+rechecks guardian identity and heartbeat at the final dispatch boundary.
 The deadline only requests the existing serialized, identity-fenced Beta
 restart path; it does not bypass guardian, pause, queue/session, process,
 channel, or final-dispatch checks. Reservation remains under the same token

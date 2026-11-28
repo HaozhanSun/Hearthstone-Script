@@ -1087,7 +1087,12 @@ internal object BetaScreenRecoveryService {
             maxStarterChainAttempts = maxStarterChainAttempts,
             allowStartupChainRecoveryAfterMissingGrace = exactBetaChannel,
         )
-        missingGameRecoveryState = evaluation.state
+        val committedState = commitMissingGameRecoveryEvaluation(
+            previousState = state,
+            evaluation = evaluation,
+            exactBetaChannel = exactBetaChannel,
+        )
+        missingGameRecoveryState = committedState
         when (evaluation.decision) {
             LiveMissingGameRecoveryPolicy.Decision.START_CONFIGURED_STARTER_CHAIN ->
                 dispatchMissingGameRecovery(recoveryGeneration, evaluation.state)
@@ -1110,6 +1115,28 @@ internal object BetaScreenRecoveryService {
                     "startupChainActive=$startupChainActive"
             }
         }
+    }
+
+    /**
+     * A transient guardian-read veto must not erase an already armed Beta
+     * handoff deadline. The deadline callback performs the same guardian
+     * identity/heartbeat check immediately before restart, so retaining the
+     * accounting state is safe while the monitor remains fail-closed.
+     */
+    private fun commitMissingGameRecoveryEvaluation(
+        previousState: LiveMissingGameRecoveryPolicy.State,
+        evaluation: LiveMissingGameRecoveryPolicy.Evaluation,
+        exactBetaChannel: Boolean,
+    ): LiveMissingGameRecoveryPolicy.State = if (
+        exactBetaChannel &&
+        (previousState.initialHandoffPending ||
+            previousState.missingSinceMs > 0L ||
+            previousState.attempts > 0) &&
+        evaluation.decision == LiveMissingGameRecoveryPolicy.Decision.WAIT_UNVERIFIED
+    ) {
+        previousState
+    } else {
+        evaluation.state
     }
 
     /**
@@ -1244,6 +1271,13 @@ internal object BetaScreenRecoveryService {
                     recoverModeToStartup = {
                         Mode.recover(ModeEnum.STARTUP, "beta-missing-game-recovery", enterStrategy = false)
                     },
+                    // Core.restartFromIdleWatchdog() is the Beta serialized
+                    // close-and-restart primitive and resets Mode before its
+                    // final guardian/process gate. Calling Mode.recover here
+                    // first can mutate that gate, spend the one Beta attempt,
+                    // and then suppress the actual Core request. RC keeps the
+                    // legacy mode-reset-before-starter ordering below.
+                    recoverModeBeforeStarterChain = !exactBetaChannel,
                     startConfiguredStarterChain = {
                         chainAttempted = true
                         if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") {
@@ -1451,14 +1485,35 @@ internal object BetaScreenRecoveryService {
             handoffAtMs = handoffAtMs,
             nowMs = System.currentTimeMillis(),
         ) { deadlineToken ->
-            if (!betaMissingGameRecoveryDeadline.isCurrent(deadlineToken) ||
-                !isStartupFailureGenerationCurrent(recoveryGeneration)
-            ) return@arm
+            val tokenCurrent = betaMissingGameRecoveryDeadline.isCurrent(deadlineToken)
+            val generationCurrent = isStartupFailureGenerationCurrent(recoveryGeneration)
             val state = synchronized(missingGameRecoveryAccountingLock) {
                 missingGameRecoveryState
             }
-            if (state.missingSinceMs != handoffAtMs || state.attempts > 0) {
-                if (state.attempts > 0) betaMissingGameRecoveryDeadline.cancel()
+            if (!tokenCurrent || !generationCurrent) {
+                log.debug {
+                    "BETA_MISSING_GAME_RECOVERY_DEADLINE_DEFERRED " +
+                        "reason=${if (!tokenCurrent) "stale-deadline-token" else "stale-startup-generation"} " +
+                        "token=$deadlineToken tokenCurrent=$tokenCurrent generationCurrent=$generationCurrent " +
+                        "handoffAtMs=$handoffAtMs stateMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts}"
+                }
+                return@arm
+            }
+            if (state.missingSinceMs != handoffAtMs) {
+                log.warn {
+                    "BETA_MISSING_GAME_RECOVERY_DEADLINE_DEFERRED " +
+                        "reason=baseline-changed handoffAtMs=$handoffAtMs " +
+                        "stateMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts} token=$deadlineToken"
+                }
+                return@arm
+            }
+            if (state.attempts > 0) {
+                log.warn {
+                    "BETA_MISSING_GAME_RECOVERY_DEADLINE_DEFERRED " +
+                        "reason=restart-already-recorded handoffAtMs=$handoffAtMs " +
+                        "stateMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts} token=$deadlineToken"
+                }
+                betaMissingGameRecoveryDeadline.cancelIfCurrent(deadlineToken)
                 return@arm
             }
             log.warn {
@@ -1735,6 +1790,17 @@ internal object BetaScreenRecoveryService {
             )
         }
     }
+
+    /** Production-state seam for the monitor/guardian interleaving regression. */
+    internal fun commitMissingGameRecoveryEvaluationForTest(
+        previousState: LiveMissingGameRecoveryPolicy.State,
+        evaluation: LiveMissingGameRecoveryPolicy.Evaluation,
+        exactBetaChannel: Boolean,
+    ): LiveMissingGameRecoveryPolicy.State = commitMissingGameRecoveryEvaluation(
+        previousState = previousState,
+        evaluation = evaluation,
+        exactBetaChannel = exactBetaChannel,
+    )
 
     /** Production-consumer seam for verifying handoff deadline arming. */
     internal fun acceptMissingGameRecoveryHandoffForTest(nowMs: Long): Boolean =

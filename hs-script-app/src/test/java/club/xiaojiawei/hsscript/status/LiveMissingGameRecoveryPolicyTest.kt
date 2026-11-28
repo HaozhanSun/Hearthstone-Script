@@ -637,6 +637,26 @@ class LiveMissingGameRecoveryPolicyTest {
     }
 
     @Test
+    fun `Beta forced restart skips preflight mode mutation and reaches serialized starter boundary`() {
+        var modeRecoveryCalls = 0
+        var starterChainCalls = 0
+        var authorized = true
+        val result = LiveMissingGameRecoveryDispatch.restartToStartup(
+            decision = LiveMissingGameRecoveryPolicy.Decision.START_CONFIGURED_STARTER_CHAIN,
+            stillAuthorized = { authorized },
+            recoverModeToStartup = {
+                modeRecoveryCalls++
+                authorized = false
+            },
+            recoverModeBeforeStarterChain = false,
+            startConfiguredStarterChain = { starterChainCalls++ },
+        )
+        assertEquals(LiveMissingGameRecoveryDispatch.Result.STARTER_CHAIN_DISPATCHED, result)
+        assertEquals(0, modeRecoveryCalls, "Beta Core restart owns the serialized mode reset")
+        assertEquals(1, starterChainCalls, "the forced Beta path must reach the Core restart boundary once")
+    }
+
+    @Test
     fun `guardian state reader requires matching identity and fresh heartbeat`() {
         val path = Files.createTempFile("guardian-state-test", ".json")
         try {

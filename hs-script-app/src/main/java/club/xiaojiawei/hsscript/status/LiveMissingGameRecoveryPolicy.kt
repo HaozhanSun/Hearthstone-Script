@@ -237,13 +237,16 @@ internal object LiveMissingGameRecoveryDispatch {
         stillAuthorized: () -> Boolean,
         recoverModeToStartup: () -> Unit,
         startConfiguredStarterChain: () -> Unit,
+        recoverModeBeforeStarterChain: Boolean = true,
     ): Result {
         if (decision != LiveMissingGameRecoveryPolicy.Decision.START_CONFIGURED_STARTER_CHAIN) {
             return Result.NO_ACTION
         }
         if (!stillAuthorized()) return Result.BLOCKED
-        recoverModeToStartup()
-        if (!stillAuthorized()) return Result.BLOCKED
+        if (recoverModeBeforeStarterChain) {
+            recoverModeToStartup()
+            if (!stillAuthorized()) return Result.BLOCKED
+        }
         startConfiguredStarterChain()
         return Result.STARTER_CHAIN_DISPATCHED
     }
