@@ -80,6 +80,9 @@ abstract class MainView : Initializable {
     protected lateinit var exp: Text
 
     @FXML
+    protected lateinit var expPerMinute: Text
+
+    @FXML
     protected lateinit var logTotalGameCount: Text
 
     @FXML
@@ -93,6 +96,9 @@ abstract class MainView : Initializable {
 
     @FXML
     protected lateinit var logExp: Text
+
+    @FXML
+    protected lateinit var logExpPerMinute: Text
 
     @FXML
     protected lateinit var runModeBox: ComboBox<RunModeEnum>

@@ -161,6 +161,17 @@
                             </graphic>
                         </Label>
 
+                        <Label GridPane.rowIndex="2" GridPane.columnIndex="1"
+                               text="经验/分钟："
+                               contentDisplay="RIGHT">
+                            <tooltip>
+                                <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="—" fx:id="expPerMinute"/>
+                            </graphic>
+                        </Label>
+
                         <Group GridPane.rowIndex="0" GridPane.rowSpan="3" GridPane.columnIndex="2">
                             <ClearIco styleClass="resetDataIcon" onMouseClicked="#resetStatistics"/>
                         </Group>
@@ -278,6 +289,15 @@
                                text="经验：" contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="0" fx:id="logExp"/>
+                            </graphic>
+                        </Label>
+                        <Label GridPane.rowIndex="2" GridPane.columnIndex="1"
+                               text="经验/分钟：" contentDisplay="RIGHT">
+                            <tooltip>
+                                <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="—" fx:id="logExpPerMinute"/>
                             </graphic>
                         </Label>
                     </GridPane>

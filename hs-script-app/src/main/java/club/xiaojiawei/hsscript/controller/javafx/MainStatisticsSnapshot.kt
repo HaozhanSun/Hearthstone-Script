@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscript.controller.javafx
 
+import club.xiaojiawei.hsscript.statistics.GameExecutionTelemetry
 import java.util.Locale
 
 /** Shared display values for the compact Control and Log pane telemetry. */
@@ -9,6 +10,7 @@ data class MainStatisticsSnapshot(
     val winningPercentage: String,
     val gameTime: String,
     val experience: String,
+    val experiencePerMinute: String,
 ) {
     companion object {
         fun from(
@@ -17,6 +19,8 @@ data class MainStatisticsSnapshot(
             playedWinCount: Int,
             hangingTimeMinutes: Int,
             experience: Int,
+            playDurationSeconds: Long = hangingTimeMinutes.coerceAtLeast(0).toLong() * 60L,
+            timedExperience: Int = experience,
         ): MainStatisticsSnapshot = MainStatisticsSnapshot(
             totalGameCount = totalGameCount.toString(),
             playedGameCount = playedGameCount.toString(),
@@ -27,6 +31,9 @@ data class MainStatisticsSnapshot(
             },
             gameTime = formatTime(hangingTimeMinutes),
             experience = experience.toString(),
+            experiencePerMinute = GameExecutionTelemetry.experiencePerMinute(timedExperience, playDurationSeconds)
+                ?.let { String.format(Locale.ROOT, "%.2f", it) }
+                ?: "—",
         )
 
         private fun formatTime(time: Int): String {

@@ -21,10 +21,17 @@ data class DailySummary(
     val realGames: Int = 0,
     val wins: Int = 0,
     val playDurationMinutes: Int = 0,
+    /** Exact completed-game execution time used for the XP/minute rate. */
+    val playDurationSeconds: Long = 0L,
     val experience: Int = 0,
+    /** XP from games with a valid Mulligan-to-terminal execution interval. */
+    val timedExperience: Int = 0,
     internal val recordIds: Set<Int> = emptySet(),
     internal val resetAt: Instant? = null,
 )
+
+val DailySummary.experiencePerMinute: Double?
+    get() = GameExecutionTelemetry.experiencePerMinute(timedExperience, playDurationSeconds)
 
 /** A completed game contribution used by the persistent daily summary. */
 data class DailyGameSummaryEvent(
@@ -34,6 +41,8 @@ data class DailyGameSummaryEvent(
     val durationMinutes: Int,
     val experience: Int,
     val completedAt: Instant,
+    /** Defaults preserve compatibility for callers that only have whole minutes. */
+    val durationSeconds: Long = durationMinutes.coerceAtLeast(0).toLong() * 60L,
 )
 
 /**
@@ -121,8 +130,10 @@ class DailySummaryStore(
             totalGames = totalGames + 1,
             realGames = realGames + if (realGame) 1 else 0,
             wins = wins + if (realGame && event.result) 1 else 0,
-            playDurationMinutes = playDurationMinutes + event.durationMinutes.coerceAtLeast(0),
+            playDurationMinutes = playDurationMinutes + GameExecutionTelemetry.displayDurationMinutes(event.durationSeconds),
+            playDurationSeconds = playDurationSeconds + event.durationSeconds.coerceAtLeast(0L),
             experience = experience + event.experience.coerceAtLeast(0),
+            timedExperience = timedExperience + if (event.durationSeconds > 0L) event.experience.coerceAtLeast(0) else 0,
             recordIds = if (event.recordId == null) recordIds else recordIds + event.recordId,
         )
     }
@@ -145,7 +156,11 @@ class DailySummaryStore(
                     realGames = properties.intValue(date, "realGames"),
                     wins = properties.intValue(date, "wins"),
                     playDurationMinutes = properties.intValue(date, "playDurationMinutes"),
+                    playDurationSeconds = properties.longValue(date, "playDurationSeconds")
+                        ?: properties.intValue(date, "playDurationMinutes").toLong() * 60L,
                     experience = properties.intValue(date, "experience"),
+                    timedExperience = properties.intValueOrNull(date, "timedExperience")
+                        ?: properties.intValue(date, "experience"),
                     recordIds = properties.stringPropertyNames()
                         .firstOrNull { it == "$DATE_PREFIX$date.recordIds" }
                         ?.let { properties.getProperty(it).split(',').mapNotNull(String::toIntOrNull).toSet() }
@@ -163,18 +178,26 @@ class DailySummaryStore(
     private fun Properties.intValue(date: LocalDate, field: String): Int =
         getProperty("$DATE_PREFIX$date.$field")?.toIntOrNull()?.coerceAtLeast(0) ?: 0
 
+    private fun Properties.intValueOrNull(date: LocalDate, field: String): Int? =
+        getProperty("$DATE_PREFIX$date.$field")?.toIntOrNull()?.coerceAtLeast(0)
+
+    private fun Properties.longValue(date: LocalDate, field: String): Long? =
+        getProperty("$DATE_PREFIX$date.$field")?.toLongOrNull()?.coerceAtLeast(0L)
+
     private fun persist() {
         runCatching {
             path.parent?.let(Files::createDirectories)
             val temporary = path.resolveSibling("${path.fileName}.tmp-${ProcessHandle.current().pid()}")
             val properties = Properties()
-            properties.setProperty("schema", "1")
+            properties.setProperty("schema", "3")
             summaries.forEach { (date, summary) ->
                 properties.setProperty("$DATE_PREFIX$date.totalGames", summary.totalGames.toString())
                 properties.setProperty("$DATE_PREFIX$date.realGames", summary.realGames.toString())
                 properties.setProperty("$DATE_PREFIX$date.wins", summary.wins.toString())
                 properties.setProperty("$DATE_PREFIX$date.playDurationMinutes", summary.playDurationMinutes.toString())
+                properties.setProperty("$DATE_PREFIX$date.playDurationSeconds", summary.playDurationSeconds.toString())
                 properties.setProperty("$DATE_PREFIX$date.experience", summary.experience.toString())
+                properties.setProperty("$DATE_PREFIX$date.timedExperience", summary.timedExperience.toString())
                 if (summary.recordIds.isNotEmpty()) {
                     properties.setProperty("$DATE_PREFIX$date.recordIds", summary.recordIds.sorted().joinToString(","))
                 }

@@ -106,6 +106,7 @@ class MainController : MainView() {
     private val displayedWinningPercentage = SimpleStringProperty("?")
     private val displayedGameTime = SimpleStringProperty("0")
     private val displayedExperience = SimpleStringProperty("0")
+    private val displayedExperiencePerMinute = SimpleStringProperty("—")
 
     private val runModeMap: MutableMap<RunModeEnum, MutableList<DeckStrategy>> = EnumMap(RunModeEnum::class.java)
 
@@ -155,11 +156,13 @@ class MainController : MainView() {
         winningPercentage.textProperty().bind(displayedWinningPercentage)
         gameTime.textProperty().bind(displayedGameTime)
         exp.textProperty().bind(displayedExperience)
+        expPerMinute.textProperty().bind(displayedExperiencePerMinute)
         logTotalGameCount.textProperty().bind(displayedTotalGameCount)
         logPlayedGameCount.textProperty().bind(displayedPlayedGameCount)
         logWinningPercentage.textProperty().bind(displayedWinningPercentage)
         logGameTime.textProperty().bind(displayedGameTime)
         logExp.textProperty().bind(displayedExperience)
+        logExpPerMinute.textProperty().bind(displayedExperiencePerMinute)
     }
 
     private fun refreshStatisticsViews() {
@@ -170,12 +173,15 @@ class MainController : MainView() {
             playedWinCount = daily.wins,
             hangingTimeMinutes = daily.playDurationMinutes,
             experience = daily.experience,
+            playDurationSeconds = daily.playDurationSeconds,
+            timedExperience = daily.timedExperience,
         )
         displayedTotalGameCount.set(snapshot.totalGameCount)
         displayedPlayedGameCount.set(snapshot.playedGameCount)
         displayedWinningPercentage.set(snapshot.winningPercentage)
         displayedGameTime.set(snapshot.gameTime)
         displayedExperience.set(snapshot.experience)
+        displayedExperiencePerMinute.set(snapshot.experiencePerMinute)
     }
 
     @FXML

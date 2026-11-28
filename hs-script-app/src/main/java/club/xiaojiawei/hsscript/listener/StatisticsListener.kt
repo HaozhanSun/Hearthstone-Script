@@ -8,9 +8,9 @@ import club.xiaojiawei.hsscript.statistics.SurrenderClassifier
 import club.xiaojiawei.hsscript.statistics.DailyGameSummaryEvent
 import club.xiaojiawei.hsscript.statistics.DailySummaryService
 import club.xiaojiawei.hsscript.statistics.DailySummaryStore
+import club.xiaojiawei.hsscript.statistics.GameExecutionTelemetry
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscriptbase.config.log
-import java.time.Duration
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -25,13 +25,15 @@ object StatisticsListener {
         DailySummaryService.bootstrap(
             RecordDaoEx.RECORD_DAO.findAll().mapNotNull { record ->
                 val endTime = record.endTime ?: return@mapNotNull null
+                val durationSeconds = GameExecutionTelemetry.executionDurationSeconds(record.startTime, endTime) ?: 0L
                 DailyGameSummaryEvent(
                     recordId = record.id,
                     result = record.result == true,
                     surrendered = record.surrendered,
-                    durationMinutes = durationMinutes(record.startTime, endTime),
+                    durationMinutes = GameExecutionTelemetry.displayDurationMinutes(durationSeconds),
                     experience = record.experience ?: 0,
                     completedAt = endTime.atZone(DailySummaryStore.PACIFIC_ZONE).toInstant(),
+                    durationSeconds = durationSeconds,
                 )
             },
         )
@@ -39,6 +41,7 @@ object StatisticsListener {
             WarEx.war.run {
                 val startDateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(startTime), ZoneId.systemDefault())
                 val endDateTime = LocalDateTime.ofInstant(Instant.ofEpochMilli(endTime), ZoneId.systemDefault())
+                val durationSeconds = GameExecutionTelemetry.executionDurationSeconds(startTime, endTime) ?: 0L
                 val recordDao = RecordDaoEx.RECORD_DAO
                 val deckStrategy = DeckStrategyManager.currentDeckStrategy ?: return@run
                 val runModeEnum = currentRunMode ?: return@run
@@ -79,19 +82,18 @@ object StatisticsListener {
                         recordId = inserted.id,
                         result = inserted.result == true,
                         surrendered = inserted.surrendered,
-                        durationMinutes = durationMinutes(inserted.startTime, inserted.endTime),
+                        durationMinutes = GameExecutionTelemetry.displayDurationMinutes(durationSeconds),
                         experience = inserted.experience ?: 0,
                         completedAt = if (endTime > 0L) {
                             Instant.ofEpochMilli(endTime)
                         } else {
                             Instant.now()
                         },
+                        durationSeconds = durationSeconds,
                     ),
                 )
             }
         }
     }
 
-    private fun durationMinutes(start: LocalDateTime?, end: LocalDateTime?): Int =
-        if (start == null || end == null) 0 else Duration.between(start, end).toMinutes().toInt().coerceAtLeast(0)
 }

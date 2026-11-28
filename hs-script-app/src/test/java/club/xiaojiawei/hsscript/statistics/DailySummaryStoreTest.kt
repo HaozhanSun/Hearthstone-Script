@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.statistics
 
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Test
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.time.Clock
 import java.time.LocalDate
@@ -33,6 +34,7 @@ class DailySummaryStoreTest {
             assertEquals(2, restarted.current(date).realGames)
             assertEquals(1, restarted.current(date).wins)
             assertEquals(19, restarted.current(date).playDurationMinutes)
+            assertEquals(1_140L, restarted.current(date).playDurationSeconds)
             assertEquals(14, restarted.current(date).experience)
         } finally {
             directory.toFile().deleteRecursively()
@@ -166,6 +168,81 @@ class DailySummaryStoreTest {
         }
     }
 
+    @Test
+    fun `xp per minute aggregates completed game deltas including wins and losses`() {
+        val directory = Files.createTempDirectory("daily-summary-xp-rate")
+        try {
+            val date = LocalDate.of(2026, 10, 23)
+            val instant = date.atTime(11, 0).atZone(pacific).toInstant()
+            val store = DailySummaryStore(
+                directory.resolve("daily-summary.properties"),
+                pacific,
+                Clock.fixed(instant, pacific),
+            )
+            store.record(event(id = 601, completedAt = instant, result = true, duration = 12, experience = 600, durationSeconds = 750L))
+            store.record(event(id = 602, completedAt = instant, result = false, duration = 7, experience = 300, durationSeconds = 435L))
+
+            val summary = store.current()
+            assertEquals(2, summary.totalGames)
+            assertEquals(1_185L, summary.playDurationSeconds)
+            assertEquals(900, summary.experience)
+            assertEquals(900, summary.timedExperience)
+            assertEquals(900.0 * 60.0 / 1_185.0, summary.experiencePerMinute)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `invalid execution interval keeps total XP but is excluded from XP per minute`() {
+        val directory = Files.createTempDirectory("daily-summary-xp-rate-invalid")
+        try {
+            val date = LocalDate.of(2026, 10, 24)
+            val instant = date.atTime(11, 0).atZone(pacific).toInstant()
+            val store = DailySummaryStore(directory.resolve("daily-summary.properties"), pacific, Clock.fixed(instant, pacific))
+
+            store.record(event(id = 603, completedAt = instant, result = true, duration = 0, experience = 500, durationSeconds = 0L))
+            store.record(event(id = 604, completedAt = instant, result = false, duration = 5, experience = 300, durationSeconds = 300L))
+
+            val summary = store.current()
+            assertEquals(2, summary.totalGames)
+            assertEquals(800, summary.experience)
+            assertEquals(300, summary.timedExperience)
+            assertEquals(300.0 * 60.0 / 300.0, summary.experiencePerMinute)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `legacy minute summaries migrate to exact seconds without inventing sub-minute precision`() {
+        val directory = Files.createTempDirectory("daily-summary-legacy")
+        try {
+            val date = LocalDate.of(2026, 10, 25)
+            val instant = date.atTime(11, 0).atZone(pacific).toInstant()
+            val path = directory.resolve("daily-summary.properties")
+            Files.writeString(
+                path,
+                """
+                    schema=1
+                    date.$date.totalGames=1
+                    date.$date.realGames=1
+                    date.$date.wins=1
+                    date.$date.playDurationMinutes=5
+                    date.$date.experience=100
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+
+            val summary = DailySummaryStore(path, pacific, Clock.fixed(instant, pacific)).current(date)
+            assertEquals(300L, summary.playDurationSeconds)
+            assertEquals(100, summary.timedExperience)
+            assertEquals(20.0, summary.experiencePerMinute)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
     private fun event(
         id: Int,
         completedAt: java.time.Instant,
@@ -173,5 +250,6 @@ class DailySummaryStoreTest {
         surrendered: Boolean? = false,
         duration: Int,
         experience: Int,
-    ) = DailyGameSummaryEvent(id, result, surrendered, duration, experience, completedAt)
+        durationSeconds: Long = duration.toLong() * 60L,
+    ) = DailyGameSummaryEvent(id, result, surrendered, duration, experience, completedAt, durationSeconds)
 }

@@ -137,7 +137,10 @@ $requiredFocusedRegressionTests = @(
     'CasualStrategyCatalogRankPolicyTest',
     'StartupDeckModeNavigationIntegrationTest',
     'RuntimeSelectionSnapshotTest',
-    'InstanceIdentityIsolationTest'
+    'InstanceIdentityIsolationTest',
+    'DailySummaryStoreTest',
+    'GameExecutionTelemetryTest',
+    'MainStatisticsSnapshotTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
     if ($deployScript -notmatch "-Dtest=.*$requiredTest") {

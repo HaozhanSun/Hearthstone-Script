@@ -9,7 +9,7 @@ class MainStatisticsSnapshotTest {
     @Test
     fun `initial values are shared and do not produce NaN`() {
         assertEquals(
-            MainStatisticsSnapshot("0", "0", "?", "0", "0"),
+            MainStatisticsSnapshot("0", "0", "?", "0", "0", "—"),
             MainStatisticsSnapshot.from(0, 0, 0, 0, 0),
         )
     }
@@ -17,11 +17,11 @@ class MainStatisticsSnapshotTest {
     @Test
     fun `played game values format the same values for both panes`() {
         assertEquals(
-            MainStatisticsSnapshot("32", "30", "70.0%", "7h12m", "2868"),
+            MainStatisticsSnapshot("32", "30", "70.0%", "7h12m", "2868", "6.64"),
             MainStatisticsSnapshot.from(32, 30, 21, 432, 2868),
         )
         assertEquals(
-            MainStatisticsSnapshot("33", "31", "71.0%", "7h30m", "3000"),
+            MainStatisticsSnapshot("33", "31", "71.0%", "7h30m", "3000", "6.67"),
             MainStatisticsSnapshot.from(33, 31, 22, 450, 3000),
         )
     }
@@ -30,6 +30,36 @@ class MainStatisticsSnapshotTest {
     fun `long durations remain compact in the narrow pane`() {
         assertEquals("2d3h", MainStatisticsSnapshot.from(1, 1, 1, 3060, 10).gameTime)
         assertEquals("59m", MainStatisticsSnapshot.from(1, 1, 1, 59, 10).gameTime)
+    }
+
+    @Test
+    fun `xp per minute uses exact completed-game seconds instead of rounded display minutes`() {
+        val snapshot = MainStatisticsSnapshot.from(
+            totalGameCount = 2,
+            playedGameCount = 2,
+            playedWinCount = 1,
+            hangingTimeMinutes = 12,
+            experience = 600,
+            playDurationSeconds = 750,
+            timedExperience = 600,
+        )
+
+        assertEquals("48.00", snapshot.experiencePerMinute)
+    }
+
+    @Test
+    fun `XP per minute uses only games with valid execution duration`() {
+        val snapshot = MainStatisticsSnapshot.from(
+            totalGameCount = 2,
+            playedGameCount = 2,
+            playedWinCount = 1,
+            hangingTimeMinutes = 5,
+            experience = 800,
+            playDurationSeconds = 300,
+            timedExperience = 300,
+        )
+
+        assertEquals("60.00", snapshot.experiencePerMinute)
     }
 
     @Test
