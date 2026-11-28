@@ -466,6 +466,12 @@ this deletion boundary.
   `STARTUP_MODE_ENTRY_WAITING_FOR_PROOF ... mode=HUB` after a chooser observation
   means the proof was either recorded as the wrong kind or never minted; do not
   loosen the ordinary `mouse.left` gate.
+  The read-only chooser reprobe must use the Beta candidate observation path:
+  its structural four-button classifier runs before OCR and its fallback is the
+  single-flight bounded OCR probe. Do not route this startup reprobe through the
+  generic observer, whose legacy Tesseract fallback can block the mode-entry
+  consumer long enough to expire the fresh proof. Keep the generic observer
+  unchanged for ordinary matchmaking-input guards and non-Beta channels.
   UNKNOWN/modal captures stay input-free; preserve rank and terminal gates, do
   not block matchmaking on rank, and never synthesize a pause.
 - An exact RECONNECT screen is classified from the fresh foreground capture,

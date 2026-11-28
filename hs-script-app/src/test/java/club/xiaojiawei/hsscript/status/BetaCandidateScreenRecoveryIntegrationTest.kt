@@ -121,6 +121,47 @@ class BetaCandidateScreenRecoveryIntegrationTest {
     }
 
     @Test
+    fun `HUB chooser reprobe uses structural candidate classification and bounded OCR fallback`() {
+        val source = Files.readString(sourceRootFrom(Path.of("")).resolve(
+            "src/main/java/club/xiaojiawei/hsscript/status/ScreenStateRecovery.kt",
+        ))
+        val methodStart = source.indexOf("fun scheduleReadOnlyHubModeChooserReprobe()")
+        val methodEnd = source.indexOf("private const val STARTUP_MODE_ENTRY_REPROBE_DELAY_MS", methodStart)
+        assertTrue(methodStart >= 0 && methodEnd > methodStart, "the startup chooser reprobe callsite must remain present")
+        val reprobeMethod = source.substring(methodStart, methodEnd)
+        assertTrue(
+            reprobeMethod.contains("observeFreshScreenForBetaCandidateWatchdog()"),
+            "the Beta chooser reprobe must use the structural candidate observation path",
+        )
+        assertFalse(
+            reprobeMethod.contains("observeFreshScreenForWatchdog()"),
+            "the chooser reprobe must not re-enter the unbounded generic OCR path",
+        )
+
+        val chooser = requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/screen-recovery/hub-mode-chooser-live-20261029-035630.png",
+        )).use(ImageIO::read)
+        assertTrue(HubModeChooserVisualPolicy.isVisible(chooser))
+        val structural = requireNotNull(
+            ScreenStateRecovery.classifyBetaCandidateVisualForTest(chooser, currentSessionReady = false),
+        )
+        assertEquals("TOURNAMENT", structural.screen)
+        assertEquals("HUB", structural.mode)
+        assertEquals("hub-mode-chooser-visual", structural.evidence)
+
+        val started = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        assertEquals("TIMEOUT", ScreenStateRecovery.runCandidateOcrBoundedForTest(50L) {
+            started.countDown()
+            while (!release.await(10L, TimeUnit.MILLISECONDS)) {
+                // Simulate the native Tesseract call that ignores interruption.
+            }
+        })
+        assertTrue(started.await(1L, TimeUnit.SECONDS))
+        release.countDown()
+    }
+
+    @Test
     fun `current session active game or fresh queue evidence skips candidate OCR`() {
         assertTrue(ScreenStateRecovery.betaCandidateOcrShouldSkipForTest(
             currentSessionReady = true,

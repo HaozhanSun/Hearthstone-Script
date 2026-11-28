@@ -1043,7 +1043,13 @@ object ScreenStateRecovery {
                     log.info { "STARTUP_MODE_ENTRY_REPROBE_SKIPPED reason=runtime-fence action=NO_INPUT" }
                     return@schedule
                 }
-                val observation = observeFreshScreenForWatchdog() ?: run {
+                // HUB chooser reprobes are part of the Beta startup handoff,
+                // not the generic matchmaking-input probe.  The generic path
+                // keeps its legacy OCR fallback, which is unbounded when
+                // Tesseract stalls on a launcher frame.  The candidate path
+                // uses the structural chooser classifier first and contains
+                // its OCR fallback to the single-flight 12-second budget.
+                val observation = observeFreshScreenForBetaCandidateWatchdog() ?: run {
                     log.info { "STARTUP_MODE_ENTRY_REPROBE_RESULT proof=NOT_RECORDED reason=fresh-capture-unavailable action=NO_INPUT" }
                     return@schedule
                 }
