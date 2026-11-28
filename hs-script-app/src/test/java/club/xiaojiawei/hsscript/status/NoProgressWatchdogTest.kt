@@ -143,6 +143,31 @@ class NoProgressWatchdogTest {
     }
 
     @Test
+    fun `beta current-session log reaches timeout when visual capture is unconfirmed`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            recoverUnconfirmedCurrentSessionNoProgress = true,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        fun unreadable(now: Long) = snapshot(
+            now = now,
+            screen = NoProgressWatchdog.ScreenExpectation.UNKNOWN,
+            screenConfirmed = false,
+            powerLogPosition = 8_192L,
+            powerLogLength = 8_192L,
+        )
+
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, watchdog.observe(unreadable(0L)).action)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT,
+            watchdog.observe(unreadable(119_999L)).action,
+        )
+        val atBoundary = watchdog.observe(unreadable(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, atBoundary.action)
+        assertEquals("authoritative-progress-stalled", atBoundary.reason)
+    }
+
+    @Test
     fun `confirmed loading with readable stagnant log only recovers after three minutes`() {
         val watchdog = NoProgressWatchdog()
         val loading = { now: Long ->
@@ -303,6 +328,31 @@ class NoProgressWatchdogTest {
         assertEquals(NoProgressWatchdog.RecoveryAction.DISMISS_EXTERNAL_MODAL, dismiss.action)
         assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, restart.action)
         assertEquals(NoProgressWatchdog.RecoveryAction.RECOVERY_RETRY_BACKOFF, backoff.action)
+    }
+
+    @Test
+    fun `beta external modal restarts immediately at the no-progress boundary`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            restartImmediatelyOnNoProgressTimeout = true,
+        )
+        val modal = { now: Long ->
+            snapshot(
+                now = now,
+                screen = NoProgressWatchdog.ScreenExpectation.EXTERNAL_MODAL,
+                powerLogPosition = 16_384L,
+                powerLogLength = 16_384L,
+            )
+        }
+
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT, watchdog.observe(modal(0L)).action)
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT,
+            watchdog.observe(modal(119_999L)).action,
+        )
+        val atBoundary = watchdog.observe(modal(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, atBoundary.action)
+        assertEquals("external-modal", atBoundary.reason)
     }
 
     @Test

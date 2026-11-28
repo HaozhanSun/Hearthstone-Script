@@ -58,6 +58,7 @@ internal object BetaScreenRecoveryService {
         recoverVerifiedTerminalNoProgress = true,
         resetOnLineageChange = true,
         restartImmediatelyOnNoProgressTimeout = true,
+        recoverUnconfirmedCurrentSessionNoProgress = true,
         recoverMenuOrMatchingNoProgress = true,
     )
     /** RC and non-Beta channels retain the legacy optional watchdog policy. */

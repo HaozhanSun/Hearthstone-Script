@@ -212,6 +212,14 @@ this deletion boundary.
   the 10-second cadence is logged as
   `BETA_STARTUP_RECOVERY_OBSERVATION_SLOW` so probe latency is distinguishable
   from scheduler starvation. RC retains its prior shared-pool behavior.
+- Beta's current-session Power.log watchdog is independent of visual
+  classification: when the exact live PID/HWND, current-session log lineage,
+  and window are still verified, an unreadable or UNKNOWN frame must not reset
+  or indefinitely defer the 120-second no-progress clock. Active matchmaking,
+  pause, identity, guardian, terminal-proof, and session fences remain final
+  vetoes. At the same boundary, a verified external modal dispatches the
+  serialized restart immediately; legacy/RC modal behavior remains the
+  prior dismiss-then-retry policy. Cover both rules at 119999/120000ms.
 - `Mode.currMode == HUB` does not prove the HUB strategy is active. Recovery
   must request strategy re-entry when the visible screen is HOME.
 - A throttled screenshot is an explicit diagnostic outcome, not evidence that

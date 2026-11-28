@@ -26,6 +26,8 @@ internal class NoProgressWatchdog(
     private val resetOnLineageChange: Boolean = false,
     /** Beta must dispatch at the 120s boundary, not spend a rebind tick first. */
     private val restartImmediatelyOnNoProgressTimeout: Boolean = false,
+    /** Beta may trust a current-session log/window even when visual capture is unreadable. */
+    private val recoverUnconfirmedCurrentSessionNoProgress: Boolean = false,
     /** Beta bounds a verified current-session menu/search classification too. */
     private val recoverMenuOrMatchingNoProgress: Boolean = false,
 ) {
@@ -151,7 +153,10 @@ internal class NoProgressWatchdog(
         if (!snapshot.powerLogUsable) {
             return decision(RecoveryAction.WAIT_EXPECTED, "power-log-unbound-or-unusable", snapshot.nowMs)
         }
-        if (!snapshot.screenConfirmed) {
+        val currentSessionWindowEvidence = recoverUnconfirmedCurrentSessionNoProgress &&
+            snapshot.processAlive && snapshot.currentPid != null && snapshot.windowPresent &&
+            snapshot.powerLogUsable
+        if (!snapshot.screenConfirmed && !currentSessionWindowEvidence) {
             return decision(RecoveryAction.WAIT_EXPECTED, "screen-evidence-unconfirmed", snapshot.nowMs)
         }
         val firstObservation = baselineFingerprint == null
@@ -246,7 +251,11 @@ internal class NoProgressWatchdog(
         }
 
         return when (snapshot.screen) {
-            ScreenExpectation.EXTERNAL_MODAL -> recoverOrBackoff("external-modal", snapshot.nowMs)
+            ScreenExpectation.EXTERNAL_MODAL -> recoverOrBackoff(
+                "external-modal",
+                snapshot.nowMs,
+                immediate = restartImmediatelyOnNoProgressTimeout,
+            )
             ScreenExpectation.RESULT -> recoverOrBackoff(
                 "terminal-result-no-progress",
                 snapshot.nowMs,
