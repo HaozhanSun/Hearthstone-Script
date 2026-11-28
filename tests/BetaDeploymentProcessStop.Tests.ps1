@@ -141,6 +141,33 @@ try {
     Assert-Equal 77011 $restarted.ProcessId 'restart PID is independently verified against its identity'
     Assert-Equal $newDeploymentId $restarted.DeploymentId 'restart verifies exact manifest deployment ID'
 
+    # Exercise the production canonical launcher argument builder without
+    # launching wscript/JVM. A transient pause must be one flat argument, and
+    # the ordinary shortcut path must remain argument-free.
+    $capturedLauncherCalls = [System.Collections.Generic.List[object]]::new()
+    $captureStartProcess = {
+        param($FilePath, $ArgumentList, $WorkingDirectory)
+        $capturedLauncherCalls.Add([pscustomobject]@{
+            FilePath = $FilePath
+            ArgumentList = [string[]]$ArgumentList
+            WorkingDirectory = $WorkingDirectory
+        }) | Out-Null
+    }.GetNewClosure()
+    Start-HsScriptCanonicalBetaLauncher -LauncherPath $launcherPath -WorkingDirectory $runtimeRoot `
+        -Arguments ([string[]]@('--pause=true')) -StartProcess $captureStartProcess
+    Start-HsScriptCanonicalBetaLauncher -LauncherPath $launcherPath -WorkingDirectory $runtimeRoot `
+        -Arguments ([string[]]@()) -StartProcess $captureStartProcess
+    Assert-Equal 2 $capturedLauncherCalls.Count 'canonical launcher capture seam records both launch forms'
+    Assert-Equal 3 $capturedLauncherCalls[0].ArgumentList.Count 'paused launcher has wscript, launcher, and one transient argument'
+    Assert-Equal '--pause=true' $capturedLauncherCalls[0].ArgumentList[2] 'paused launcher reaches the elevated helper as one flat argument'
+    Assert-Equal 2 $capturedLauncherCalls[1].ArgumentList.Count 'ordinary shortcut remains argument-free'
+    Assert-Equal '//B' $capturedLauncherCalls[1].ArgumentList[0] 'ordinary shortcut keeps hidden wscript mode'
+    Assert-Equal (('"{0}"' -f $launcherPath)) $capturedLauncherCalls[1].ArgumentList[1] 'ordinary shortcut targets the canonical VBS'
+    $nestedArguments = Get-HsScriptCanonicalLauncherArgumentList -LauncherPath $launcherPath `
+        -Arguments (,([string[]]@('--pause=true')))
+    Assert-Equal 3 $nestedArguments.Count 'nested callback input is normalized to a flat launcher argument list'
+    Assert-Equal '--pause=true' $nestedArguments[2] 'nested transient argument remains intact after normalization'
+
     # Elevated process executable-path reads may be denied. The fallback still
     # requires exact marker PID/start time, javaw basename, and a hash-verified
     # current Beta manifest/deployment ID.
@@ -432,6 +459,13 @@ foreach ($required in @(
     'throw $originalError.Exception'
 )) {
     if (-not $deployScript.Contains($required)) { throw "Beta deployment process-stop hook is missing: $required" }
+}
+$betaUtilsSource = [System.IO.File]::ReadAllText((Join-Path $root 'beta-deployment-process-utils.ps1'))
+if (-not $betaUtilsSource.Contains('Get-HsScriptCanonicalLauncherArgumentList')) {
+    throw 'Beta deployment must use the canonical flat launcher argument builder'
+}
+if (-not $betaUtilsSource.Contains('Start-HsScriptCanonicalBetaLauncher')) {
+    throw 'Beta deployment must use the production canonical launcher transport seam'
 }
 if (-not $deployScript.Contains('$betaDeploymentProcessUtilsSource = Join-Path $projectRoot ''beta-deployment-process-utils.ps1''')) {
     throw 'Beta process-stop helper must be loaded from the Beta source root'

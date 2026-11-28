@@ -59,6 +59,46 @@ function Get-HsScriptRuntimeChannelFromCommandLine(
     return $null
 }
 
+function Get-HsScriptCanonicalLauncherArgumentList(
+    [Parameter(Mandatory)][string]$LauncherPath,
+    [AllowNull()][object]$Arguments = @()
+) {
+    # Keep this as a flat String[]: PowerShell's unary-comma array transport
+    # creates an Object[] containing a nested String[], which Start-Process
+    # rejects with "Specified method is not supported." on Windows.
+    $argumentList = [System.Collections.Generic.List[string]]::new()
+    [void]$argumentList.Add('//B')
+    [void]$argumentList.Add(('"{0}"' -f $LauncherPath))
+    foreach ($argument in @($Arguments)) {
+        if ($null -eq $argument) { continue }
+        if ($argument -is [System.Array]) {
+            foreach ($nestedArgument in $argument) {
+                if ($null -ne $nestedArgument) { [void]$argumentList.Add([string]$nestedArgument) }
+            }
+        } else {
+            [void]$argumentList.Add([string]$argument)
+        }
+    }
+    return [string[]]$argumentList.ToArray()
+}
+
+function Start-HsScriptCanonicalBetaLauncher(
+    [Parameter(Mandatory)][string]$LauncherPath,
+    [Parameter(Mandatory)][string]$WorkingDirectory,
+    [AllowNull()][object]$Arguments = @(),
+    [scriptblock]$StartProcess = $null
+) {
+    $wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw "wscript.exe was not found: $wscript" }
+    $argumentList = Get-HsScriptCanonicalLauncherArgumentList -LauncherPath $LauncherPath -Arguments $Arguments
+    if ($null -eq $StartProcess) {
+        Start-Process -FilePath $wscript -ArgumentList $argumentList `
+            -WorkingDirectory $WorkingDirectory -WindowStyle Hidden | Out-Null
+    } else {
+        & $StartProcess $wscript $argumentList $WorkingDirectory
+    }
+}
+
 function Start-HsScriptBetaRuntimeAfterDeploy(
     [string]$RuntimeRoot,
     [string]$DeploymentId,
@@ -81,14 +121,11 @@ function Start-HsScriptBetaRuntimeAfterDeploy(
     if ($null -eq $StartCanonicalLauncher) {
         $StartCanonicalLauncher = {
             param($LauncherPath, $WorkingDirectory, $Arguments)
-            $wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
-            if (-not (Test-Path -LiteralPath $wscript -PathType Leaf)) { throw "wscript.exe was not found: $wscript" }
-            $wscriptArguments = @('//B', "`"$LauncherPath`"") + @($Arguments)
-            Start-Process -FilePath $wscript -ArgumentList $wscriptArguments `
-                -WorkingDirectory $WorkingDirectory -WindowStyle Hidden | Out-Null
+            Start-HsScriptCanonicalBetaLauncher -LauncherPath $LauncherPath `
+                -WorkingDirectory $WorkingDirectory -Arguments $Arguments
         }
     }
-    & $StartCanonicalLauncher $launcher $root (,([string[]]$LaunchArguments))
+    & $StartCanonicalLauncher $launcher $root ([string[]]$LaunchArguments)
 
     $markerPath = Join-Path $root 'hs-script.pid.json'
     $deadline = [DateTimeOffset]::UtcNow.AddSeconds([Math]::Max(1, $TimeoutSeconds))
