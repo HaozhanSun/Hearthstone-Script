@@ -5,6 +5,20 @@
 
 ## Required evidence
 
+- Capture authority is stronger than a matching Hearthstone PID/HWND. When a
+  target client fills a display, enumerate visible top-level surfaces before
+  classification and input. A visible foreign full-screen surface covering the
+  target is a hard veto for pre-session or empty/unbound-Power.log captures;
+  `WindowFromPoint` ownership and target metadata alone cannot authorize the
+  pixels. If enumeration fails, fail closed and keep the frame UNKNOWN. During
+  an authoritative current-session Power.log capture, a foreign process that is
+  genuinely behind the target is allowed, but a foreign surface above the
+  target remains a veto. Never treat a compositor/foreground mismatch as a
+  Hearthstone observation or send input from that frame. Regression coverage
+  must retain the v833 Delta Force fixture
+  `foreign-fullscreen-delta-force-20261127-235457.png`, plus the background-
+  process/current-session allow case and the enumeration-failure veto.
+
 - The Beta upstream stale-screen probe must populate its visual signature with
   `StartupQuestOverlayVisualClassifier` and let that exact event-quest match
   outrank OCR and background deck/menu labels. Regression-test both the captured

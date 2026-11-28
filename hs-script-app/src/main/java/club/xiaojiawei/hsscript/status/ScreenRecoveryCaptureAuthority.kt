@@ -8,6 +8,16 @@ internal data class CapturedWindowIdentity(
     val processId: Int,
 )
 
+/** A visible top-level surface observed while a game client is being captured. */
+internal data class VisibleWindowSurface(
+    val rootWindow: Long,
+    val processId: Int,
+    val processName: String?,
+    val visible: Boolean,
+    val bounds: Rectangle,
+    val enumerationOrder: Int,
+)
+
 /** Pre-session capture is permitted only for a named, narrow probe purpose. */
 internal enum class ScreenRecoveryCapturePurpose {
     SCREEN_STATE_RECOVERY,
@@ -358,6 +368,52 @@ internal object ScreenRecoveryCaptureAuthority {
     private const val GRID_ROWS = 7
     private const val MIN_WIDTH = 400
     private const val MIN_HEIGHT = 300
+
+    /**
+     * A screen-sized foreign surface is a hard capture veto.  HWND/PID and
+     * WindowFromPoint metadata can remain pointed at Hearthstone while an
+     * exclusive/full-screen compositor surface supplies the pixels (the
+     * Delta Force incident).  When the target fills a display, accepting any
+     * other visible top-level surface that covers the same client rectangle is
+     * unsafe; fail closed before classification or input.
+     */
+    fun foreignFullscreenSurfaceReason(
+        target: CapturedWindowIdentity,
+        clientBounds: Rectangle,
+        surfaces: List<VisibleWindowSurface>,
+    ): String? {
+        if (clientBounds.width < MIN_WIDTH || clientBounds.height < MIN_HEIGHT) return null
+        val targetSurface = surfaces.firstOrNull { it.rootWindow == target.rootWindow }
+            ?: return "target-surface-not-enumerated"
+        val foreign = surfaces.asSequence()
+            .filter { it.visible && it.rootWindow != target.rootWindow }
+            .filter { it.processId > 0 && it.bounds.contains(clientBounds) }
+            .filterNot { isDesktopCompositionSurface(it.processName) }
+            // EnumWindows is top-to-bottom. A foreign surface below the
+            // target is merely a background process and must not freeze a
+            // pre-session/queue probe; only a surface above the target can be
+            // the compositor/window that supplied the captured pixels.
+            .filter { it.enumerationOrder < targetSurface.enumerationOrder }
+            .sortedWith(compareBy<VisibleWindowSurface> { it.enumerationOrder }.thenBy { it.rootWindow })
+            .firstOrNull()
+            ?: return null
+        return "foreign-surface=${foreign.processName ?: "pid-${foreign.processId}"} " +
+            "pid=${foreign.processId} hwnd=0x${foreign.rootWindow.toString(16)} " +
+            "targetOrder=${targetSurface.enumerationOrder} foreignOrder=${foreign.enumerationOrder}"
+    }
+
+    private fun isDesktopCompositionSurface(processName: String?): Boolean {
+        val executable = processName.orEmpty().substringAfterLast('\\').substringAfterLast('/').lowercase()
+        return executable in setOf(
+            "dwm.exe",
+            "explorer.exe",
+            "sihost.exe",
+            "searchhost.exe",
+            "shellexperiencehost.exe",
+            "startmenuexperiencehost.exe",
+            "textinputhost.exe",
+        )
+    }
 
     fun samplePoints(bounds: Rectangle): List<Point> {
         if (bounds.width < MIN_WIDTH || bounds.height < MIN_HEIGHT) return emptyList()

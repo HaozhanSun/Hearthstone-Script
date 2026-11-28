@@ -6,7 +6,10 @@ import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.awt.Rectangle
+import java.io.ByteArrayInputStream
+import java.security.MessageDigest
 import java.util.concurrent.atomic.AtomicInteger
+import javax.imageio.ImageIO
 
 class ScreenRecoveryCaptureAuthorityTest {
     private val game = CapturedWindowIdentity(rootWindow = 0x22408b4, processId = 93628)
@@ -163,6 +166,104 @@ class ScreenRecoveryCaptureAuthorityTest {
             },
         )
         assertEquals(1, actions.get())
+    }
+
+    @Test
+    fun `foreign fullscreen incident fixture fails closed despite Hearthstone metadata`() {
+        val fixtureBytes = requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/screen-recovery/foreign-fullscreen-delta-force-20261127-235457.png",
+        )).use { it.readBytes() }
+        val fixtureSha256 = MessageDigest.getInstance("SHA-256")
+            .digest(fixtureBytes)
+            .joinToString("") { "%02X".format(it) }
+        assertEquals(
+            "1C356561E65710111EF4743B048499BB85BF364E8085BC9E5B6999F504DA2A6F",
+            fixtureSha256,
+            "the regression must remain tied to the captured 23:54:57 incident",
+        )
+        val incident = ByteArrayInputStream(fixtureBytes).use(ImageIO::read)
+        assertEquals(1920, incident.width)
+        assertEquals(1080, incident.height)
+
+        // This is the exact v833 incident: the target HWND/PID and all sampled
+        // owners looked like Hearthstone, but the captured 1920x1080 pixels
+        // were supplied by a full-screen Delta Force surface.
+        val surfaces = listOf(
+            VisibleWindowSurface(
+                rootWindow = game.rootWindow,
+                processId = game.processId,
+                processName = "Hearthstone.exe",
+                visible = true,
+                bounds = client,
+                enumerationOrder = 1,
+            ),
+            VisibleWindowSurface(
+                rootWindow = codex.rootWindow,
+                processId = codex.processId,
+                processName = "DeltaForceClient-Win64-Shipping.exe",
+                visible = true,
+                bounds = client,
+                enumerationOrder = 0,
+            ),
+        )
+        val foreignSurface = ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
+            target = game,
+            clientBounds = client,
+            surfaces = surfaces,
+        )
+        assertTrue(foreignSurface?.contains("DeltaForceClient-Win64-Shipping.exe") == true)
+
+        // The previous metadata-only evidence would have authorized this
+        // frame; the new surface veto must be evaluated before classification
+        // and therefore before any input consumer can run.
+        assertNull(ScreenRecoveryCaptureAuthority.failureReason(evidence(owners = List(63) { game })))
+        assertFalse(foreignSurface == null, "foreign fullscreen pixels must fail closed")
+
+        assertNull(
+            ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
+                target = game,
+                clientBounds = client,
+                surfaces = surfaces.map { it.copy(enumerationOrder = if (it.rootWindow == game.rootWindow) 0 else 1) },
+            ),
+            "a background foreign game must not invalidate an authoritative current Power.log session",
+        )
+        assertTrue(
+            ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
+                target = game,
+                clientBounds = client,
+                surfaces = surfaces,
+            )?.contains("DeltaForceClient-Win64-Shipping.exe") == true,
+            "a foreign surface above the target remains unsafe even during a current session",
+        )
+        assertTrue(
+            ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
+                target = game,
+                clientBounds = client,
+                surfaces = listOf(surfaces.last()),
+            )?.contains("target-surface-not-enumerated") == true,
+            "failed target enumeration must fail closed",
+        )
+        assertNull(
+            ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
+                target = game,
+                clientBounds = client,
+                surfaces = surfaces.map { it.copy(enumerationOrder = if (it.rootWindow == game.rootWindow) 0 else 1) },
+            ),
+            "a background fullscreen process must not freeze a pre-session probe",
+        )
+
+        val classifierCalls = AtomicInteger()
+        val inputCalls = AtomicInteger()
+        val classifiedFrame = if (foreignSurface == null) {
+            classifierCalls.incrementAndGet()
+            inputCalls.incrementAndGet()
+            "foreign-frame"
+        } else {
+            null
+        }
+        assertNull(classifiedFrame, "capture rejection must prevent classification and input consumers")
+        assertEquals(0, classifierCalls.get())
+        assertEquals(0, inputCalls.get())
     }
 
     @Test

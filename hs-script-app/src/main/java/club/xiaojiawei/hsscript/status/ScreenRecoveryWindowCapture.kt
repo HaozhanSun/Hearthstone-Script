@@ -17,6 +17,7 @@ import com.sun.jna.win32.StdCallLibrary
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Robot
+import java.io.File
 
 internal data class AuthorizedGameWindowFrame(
     val image: java.awt.image.BufferedImage,
@@ -110,6 +111,14 @@ internal object ScreenRecoveryWindowCapture {
             .screenDevices.map { it.defaultConfiguration.bounds }
         if (deviceBounds.none { it.contains(clientBounds) }) {
             return reject("client-bounds-not-contained-by-one-display", hwnd, "clientBounds=$clientBounds")
+        }
+        val foreignSurfaceReason = detectForeignFullscreenSurface(
+            target = target,
+            clientBounds = clientBounds,
+            displays = deviceBounds,
+        )
+        if (foreignSurfaceReason != null) {
+            return reject("foreign-fullscreen-surface", hwnd, foreignSurfaceReason)
         }
 
         val foregroundBefore = identity(User32.INSTANCE.GetForegroundWindow())
@@ -239,6 +248,74 @@ internal object ScreenRecoveryWindowCapture {
             }.getOrNull()
             identity(hit)
         }
+
+    private fun detectForeignFullscreenSurface(
+        target: CapturedWindowIdentity,
+        clientBounds: Rectangle,
+        displays: List<Rectangle>,
+    ): String? {
+        val fillsDisplay = displays.any { display ->
+            clientBounds.contains(display) &&
+                clientBounds.width >= (display.width * 0.95).toInt() &&
+                clientBounds.height >= (display.height * 0.95).toInt()
+        }
+        if (!fillsDisplay) return null
+
+        val surfaces = mutableListOf<VisibleWindowSurface>()
+        var order = 0
+        val enumerated = runCatching {
+            User32.INSTANCE.EnumWindows(WinUser.WNDENUMPROC { candidate, _ ->
+                val currentOrder = order++
+                val root = User32.INSTANCE.GetAncestor(candidate, GA_ROOT) ?: candidate
+                val candidateIdentity = identity(root) ?: return@WNDENUMPROC true
+                val rect = WinDef.RECT()
+                if (!User32.INSTANCE.IsWindowVisible(root) || !User32.INSTANCE.GetWindowRect(root, rect)) {
+                    return@WNDENUMPROC true
+                }
+                val processName = runCatching {
+                    ProcessHandle.of(candidateIdentity.processId.toLong())
+                        .filter { it.isAlive }
+                        .flatMap { it.info().command() }
+                        .map { File(it).name }
+                        .orElse(null)
+                }.getOrNull()
+                surfaces += VisibleWindowSurface(
+                    rootWindow = candidateIdentity.rootWindow,
+                    processId = candidateIdentity.processId,
+                    processName = processName,
+                    visible = true,
+                    bounds = Rectangle(
+                        rect.left,
+                        rect.top,
+                        rect.right - rect.left,
+                        rect.bottom - rect.top,
+                    ),
+                    enumerationOrder = currentOrder,
+                )
+                true
+            }, null)
+        }.getOrDefault(false)
+        if (!enumerated) return "top-level-surface-enumeration-failed"
+        return foreignFullscreenSurfaceReason(
+            target = target,
+            clientBounds = clientBounds,
+            surfaces = surfaces,
+        )
+    }
+
+    /** Shared production decision seam for deterministic capture-authority tests. */
+    internal fun foreignFullscreenSurfaceReason(
+        target: CapturedWindowIdentity,
+        clientBounds: Rectangle,
+        surfaces: List<VisibleWindowSurface>,
+    ): String? {
+        if (clientBounds.width < 400 || clientBounds.height < 300) return null
+        return ScreenRecoveryCaptureAuthority.foreignFullscreenSurfaceReason(
+            target = target,
+            clientBounds = clientBounds,
+            surfaces = surfaces,
+        )
+    }
 
     private fun identity(hwnd: WinDef.HWND?): CapturedWindowIdentity? = runCatching {
         if (hwnd == null || !User32.INSTANCE.IsWindow(hwnd)) return null
