@@ -219,6 +219,31 @@ class ScreenRecoveryCaptureAuthorityTest {
         assertNull(ScreenRecoveryCaptureAuthority.failureReason(evidence(owners = List(63) { game })))
         assertFalse(foreignSurface == null, "foreign fullscreen pixels must fail closed")
 
+        val captureCalls = AtomicInteger()
+        assertNull(
+            ScreenRecoveryWindowCapture.runCaptureIfForeignSurfaceClear(
+                hwnd = null,
+                foreignSurfaceReason = foreignSurface,
+            ) {
+                captureCalls.incrementAndGet()
+                "foreign-frame"
+            },
+            "the production capture callsite must reject before Robot/classification receives a frame",
+        )
+        assertEquals(0, captureCalls.get(), "foreign pixels must not reach the capture consumer")
+
+        assertEquals(
+            "trusted-frame",
+            ScreenRecoveryWindowCapture.runCaptureIfForeignSurfaceClear(
+                hwnd = null,
+                foreignSurfaceReason = null,
+            ) {
+                captureCalls.incrementAndGet()
+                "trusted-frame"
+            },
+        )
+        assertEquals(1, captureCalls.get(), "a clear surface gate must invoke the real capture lambda")
+
         assertNull(
             ScreenRecoveryWindowCapture.foreignFullscreenSurfaceReason(
                 target = game,

@@ -117,19 +117,20 @@ internal object ScreenRecoveryWindowCapture {
             clientBounds = clientBounds,
             displays = deviceBounds,
         )
-        if (foreignSurfaceReason != null) {
-            return reject("foreign-fullscreen-surface", hwnd, foreignSurfaceReason)
-        }
 
         val foregroundBefore = identity(User32.INSTANCE.GetForegroundWindow())
         val ownersBefore = sampleVisibleOwners(clientBounds)
-        val image = runCatching { Robot().createScreenCapture(clientBounds) }.getOrElse { error ->
+        val image = runCatching {
+            runCaptureIfForeignSurfaceClear(hwnd, foreignSurfaceReason) {
+                Robot().createScreenCapture(clientBounds)
+            }
+        }.getOrElse { error ->
             log.warn(error) {
                 "SCREEN_RECOVERY_CAPTURE_REJECTED reason=robot-capture-failed hwnd=$hwnd " +
                     "clientBounds=$clientBounds"
             }
             return null
-        }
+        } ?: return null
         val ownersAfter = sampleVisibleOwners(clientBounds)
         val foregroundAfter = identity(User32.INSTANCE.GetForegroundWindow())
         val currentPidAfter = GameUtil.findGameProcessIdForDiagnostics()
@@ -315,6 +316,22 @@ internal object ScreenRecoveryWindowCapture {
             clientBounds = clientBounds,
             surfaces = surfaces,
         )
+    }
+
+    /**
+     * Production capture must pass this gate before Robot can produce pixels.
+     * Keeping the check around the capture lambda gives tests a deterministic
+     * consumer boundary without opening a real game window.
+     */
+    internal fun <T> runCaptureIfForeignSurfaceClear(
+        hwnd: WinDef.HWND?,
+        foreignSurfaceReason: String?,
+        capture: () -> T,
+    ): T? {
+        if (foreignSurfaceReason != null) {
+            return reject("foreign-fullscreen-surface", hwnd, foreignSurfaceReason)
+        }
+        return capture()
     }
 
     private fun identity(hwnd: WinDef.HWND?): CapturedWindowIdentity? = runCatching {
