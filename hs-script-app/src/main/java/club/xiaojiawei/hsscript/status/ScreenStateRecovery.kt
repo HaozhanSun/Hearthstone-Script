@@ -361,6 +361,7 @@ object ScreenStateRecovery {
             observedRunMode = observedMode,
             enabledStartButtonVisible = startVisible,
             modalVisible = false,
+            foregroundVerified = captureResult.foregroundConfirmed,
         )
         log.info {
             "MATCHMAKING_START_PROOF_REFRESH decision=${if (recorded) "RECORDED" else "BLOCKED"} " +
@@ -1315,6 +1316,7 @@ object ScreenStateRecovery {
                     enabledStartButtonVisible = detection.kind == ScreenKind.DECK_SELECTION &&
                         ScreenWatchdog.hasEnabledDeckSelectionStartButton(capture.image),
                     modalVisible = false,
+                    foregroundVerified = ScreenRecoveryCaptureAuthority.isAuthorized(capture.evidence),
                 )
                 log.warn {
                     "STARTUP_INPUT_READINESS_CONFIRMED screen=${detection.kind.code} " +

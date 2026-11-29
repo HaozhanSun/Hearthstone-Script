@@ -12,6 +12,7 @@ import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscript.strategy.mode.TournamentModeStrategy
 import java.util.concurrent.atomic.AtomicReference
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -433,6 +434,10 @@ object ActionDispatchGate {
             StartupInputReadiness.hasSelectedTournamentModeStartPermit(
                 processId, gameWindow.toString(), DeckStrategyManager.currentRunMode?.name,
             )
+        val manualDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid(
+            action, processId, gameWindow, exactGameWindowVerified, currentSessionReady,
+            PauseStatus.isPause, WorkTimeListener.working,
+        )
         val startupDeckSelectionModeNavigationReady = startupDeckSelectionModeNavigationReady(
             action, processId, gameWindow?.toString(), exactGameWindowVerified, currentSessionReady,
         )
@@ -454,6 +459,7 @@ object ActionDispatchGate {
             freshOnlineMenuReady = freshOnlineMenuReady,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
             selectedModeStartPermitValid = selectedModeStartPermitValid,
+            betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             startupDeckSelectionModeNavigationReady = startupDeckSelectionModeNavigationReady,
             seasonRankAwardContinuePermitValid = seasonRankAwardContinuePermitValid,
             seasonRankAwardChestOpenPermitValid = seasonRankAwardChestOpenPermitValid,
@@ -515,6 +521,63 @@ object ActionDispatchGate {
                 terminal = terminal,
             )
     }
+
+    private fun betaManualTestDeckSelectionPermitValid(
+        action: String,
+        processId: Int?,
+        gameWindow: com.sun.jna.platform.win32.WinDef.HWND?,
+        exactWindowVerified: Boolean,
+        currentSessionReady: Boolean,
+        paused: Boolean,
+        working: Boolean,
+    ): Boolean {
+        if (!BetaManualTestDeckSelectionPermit.isSelectionAction(action)) return false
+        val now = System.currentTimeMillis()
+        val strategy = DeckStrategyManager.currentDeckStrategy
+        val hwnd = gameWindow?.toString()
+        val expectedSlot = strategy?.let {
+            runCatching { TournamentModeStrategy.expectedDeckSlot(it) }.getOrNull()
+        } ?: 0
+        val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() ||
+            LifecycleTrace.hasRecentMatchmakingInputIntent() &&
+            !BetaManualTestDeckSelectionPermit.hasAcceptedDeckPageClick()
+        val rankBarrierPending = MandatoryRankSurrenderGuard.isPending() ||
+            MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
+        return allowsBetaManualTestDeckSelectionAction(
+            BetaManualTestDeckSelectionPermit.Context(
+                action = action,
+                betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
+                permitRequestId = BetaManualTestDeckSelectionPermit.currentRequestId(),
+                activeLease = DeckStrategyManager.betaManualTestDeckSelectionLease(now),
+                strategyId = strategy?.id(),
+                configuredMode = DeckStrategyManager.currentRunMode?.name,
+                deckSlot = BetaManualTestDeckSelectionPermit.currentDeckSlot() ?: 0,
+                expectedDeckSlot = expectedSlot,
+                pid = processId,
+                hwnd = hwnd,
+                exactWindowVerified = exactWindowVerified && processId != null && gameWindow != null &&
+                    runCatching { GameUtil.isVerifiedCurrentGameWindow(gameWindow, processId.toLong()) }
+                        .getOrDefault(false),
+                freshForegroundSelector = processId != null && !hwnd.isNullOrBlank() &&
+                    StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(processId, hwnd),
+                paused = paused,
+                working = working,
+                currentSessionReady = currentSessionReady,
+                inWar = WarEx.inWar || Mode.currMode == ModeEnum.GAMEPLAY || Mode.nextMode == ModeEnum.GAMEPLAY,
+                activeMatchmaking = activeMatchmaking,
+                terminal = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) ||
+                    MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                rankBarrierPending = rankBarrierPending,
+                nowEpochMs = now,
+                issuedAtEpochMs = BetaManualTestDeckSelectionPermit.currentIssuedAtEpochMs() ?: Long.MIN_VALUE,
+            ),
+        )
+    }
+
+    internal fun allowsBetaManualTestDeckSelectionAction(
+        context: BetaManualTestDeckSelectionPermit.Context,
+    ): Boolean = BetaManualTestDeckSelectionPermit.allowsDispatch(context)
 
     fun allow(
         action: String,
@@ -612,6 +675,9 @@ object ActionDispatchGate {
             StartupInputReadiness.hasSelectedTournamentModeStartPermit(
                 processId, gameWindow.toString(), DeckStrategyManager.currentRunMode?.name,
             )
+        val manualDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid(
+            action, processId, gameWindow, exactGameWindowVerified, currentSessionReady, paused, working,
+        )
         val startupGateAllowed = StartupInputAuthorizationPolicy.allows(
             action = action,
             currentSessionReady = currentSessionReady,
@@ -640,6 +706,7 @@ object ActionDispatchGate {
                 startupQuestOverlayDispatchScope.get() == true,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
             selectedModeStartPermitValid = selectedModeStartPermitValid,
+            betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             startupDeckSelectionModeNavigationReady = startupDeckSelectionModeNavigationReady,
             seasonRankAwardContinuePermitValid = seasonRankAwardContinuePermitValid,
             seasonRankAwardChestOpenPermitValid = seasonRankAwardChestOpenPermitValid,
@@ -685,6 +752,7 @@ object ActionDispatchGate {
             startupQuestOverlayDismissPermitValid = StartupQuestOverlayDismissPolicy.allowedDispatchAction(action) &&
                 startupQuestOverlayDispatchScope.get() == true,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
+            betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             startupDeckSelectionModeNavigationPermitValid = startupDeckSelectionModeNavigationReady,
             seasonRankAwardContinuePermitValid = seasonRankAwardContinuePermitValid,
             seasonRankAwardChestOpenPermitValid = seasonRankAwardChestOpenPermitValid,
@@ -844,6 +912,7 @@ object ActionDispatchGate {
         startupQuestOverlayDismissPermitValid: Boolean = false,
         freshDeckSelectionStartReady: Boolean = false,
         selectedModeStartPermitValid: Boolean = false,
+        betaManualTestDeckSelectionPermitValid: Boolean = false,
         startupDeckSelectionModeNavigationPermitValid: Boolean = false,
         seasonRankAwardContinuePermitValid: Boolean = false,
         seasonRankAwardChestOpenPermitValid: Boolean = false,
@@ -869,6 +938,7 @@ object ActionDispatchGate {
                 startupQuestOverlayDismissPermitValid = startupQuestOverlayDismissPermitValid,
                 freshDeckSelectionStartReady = freshDeckSelectionStartReady,
                 selectedModeStartPermitValid = selectedModeStartPermitValid,
+                betaManualTestDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid,
                 startupDeckSelectionModeNavigationReady = startupDeckSelectionModeNavigationPermitValid,
                 seasonRankAwardContinuePermitValid = seasonRankAwardContinuePermitValid,
                 seasonRankAwardChestOpenPermitValid = seasonRankAwardChestOpenPermitValid,
@@ -925,7 +995,9 @@ object ActionDispatchGate {
 
     /** Rank authorization is a gameplay gate; it never controls startup or queue dispatch. */
     private fun isRankIndependentAction(action: String): Boolean =
-        action.startsWith("startup.") || action.startsWith("matchmaking.") || action.startsWith("queue.") ||
+        action.startsWith("startup.") ||
+            (!BetaManualTestDeckSelectionPermit.isSelectionAction(action) && action.startsWith("matchmaking.")) ||
+            action.startsWith("queue.") ||
             action == "recovery.reconnect" ||
             action == StartupInputReadiness.HUB_TRADITIONAL_BATTLE_ACTION ||
             action in SEASON_RANK_AWARD_ACTIONS

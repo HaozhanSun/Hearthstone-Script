@@ -15,6 +15,7 @@ internal object StartupInputReadiness {
         val observedAt: Long,
         val expectedMode: String? = null,
         val observedMode: String? = null,
+        val foregroundVerified: Boolean = false,
     )
     private data class SelectedModePermit(val pid: Int, val hwnd: String, val mode: String, val observedAt: Long)
     private data class ReconnectPermit(
@@ -113,6 +114,7 @@ internal object StartupInputReadiness {
         observedRunMode: String?,
         enabledStartButtonVisible: Boolean,
         modalVisible: Boolean,
+        foregroundVerified: Boolean = false,
         now: Long = System.currentTimeMillis(),
     ): Boolean {
         val modeIdentityReady = expectedRunMode in CONFIRMABLE_TOURNAMENT_MODES &&
@@ -134,7 +136,7 @@ internal object StartupInputReadiness {
         reconnectPermit.set(null)
         noticeDismissPermit.set(null)
         betaResultConfirmationPermit.set(null)
-        proof.set(Proof(pid, hwnd, DECK_SELECTION_START_SCREEN, now))
+        proof.set(Proof(pid, hwnd, DECK_SELECTION_START_SCREEN, now, foregroundVerified = foregroundVerified))
         return true
     }
 
@@ -242,6 +244,7 @@ internal object StartupInputReadiness {
         observedRunMode: String? = null,
         enabledStartButtonVisible: Boolean,
         modalVisible: Boolean,
+        foregroundVerified: Boolean = false,
         now: Long = System.currentTimeMillis(),
     ): Boolean = if (screen == "DECK_SELECTION") {
         recordDeckSelectionStart(
@@ -253,6 +256,7 @@ internal object StartupInputReadiness {
             observedRunMode = observedRunMode,
             enabledStartButtonVisible = enabledStartButtonVisible,
             modalVisible = modalVisible,
+            foregroundVerified = foregroundVerified,
             now = now,
         )
     } else {
@@ -268,6 +272,17 @@ internal object StartupInputReadiness {
     ): Boolean = proof.get()?.let {
         it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_START_SCREEN &&
             now >= it.observedAt && now - it.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
+    } == true
+
+    /** Fresh deck-page proof that was captured while the exact game window was foreground verified. */
+    fun isForegroundVerifiedDeckSelectionReady(
+        pid: Int,
+        hwnd: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean = proof.get()?.let {
+        it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_START_SCREEN &&
+            it.foregroundVerified && now >= it.observedAt &&
+            now - it.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
     } == true
 
     fun isDeckSelectionModeNavigationReady(
@@ -516,6 +531,7 @@ internal object StartupInputAuthorizationPolicy {
         seasonRankAwardRewardsContinuePermitValid: Boolean = false,
         freshDeckSelectionStartReady: Boolean = false,
         selectedModeStartPermitValid: Boolean = false,
+        betaManualTestDeckSelectionPermitValid: Boolean = false,
         startupDeckSelectionModeNavigationReady: Boolean = false,
     ): Boolean = if (action == StartupNoticeRecoveryPolicy.DISPATCH_ACTION) {
         // A non-empty Power.log can make the session model ready while the
@@ -543,6 +559,8 @@ internal object StartupInputAuthorizationPolicy {
         seasonRankAwardChestOpenPermitValid
     } else if (action == SeasonRankAwardRecoveryPolicy.REWARDS_CONTINUE_ACTION) {
         seasonRankAwardRewardsContinuePermitValid
+        } else if (BetaManualTestDeckSelectionPermit.isSelectionAction(action)) {
+        betaManualTestDeckSelectionPermitValid
     } else if (action == "matchmaking.start") {
         // Mode-selection proof alone is not enough: the only button this path
         // authorizes is on the freshly captured, enabled deck-selection screen.

@@ -84,6 +84,40 @@ class StartupInputReadinessTest {
     }
 
     @Test
+    fun `manual selector authorization requires a fresh foreground verified deck capture`() {
+        StartupInputReadiness.recordDeckSelectionStart(
+            pid = 901,
+            hwnd = "game-901",
+            confidence = 100,
+            evidence = "deck-selection-title-roi",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            now = 30_000L,
+        )
+        assertFalse(StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(901, "game-901", 30_001L))
+        StartupInputReadiness.recordDeckSelectionStart(
+            pid = 901,
+            hwnd = "game-901",
+            confidence = 100,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            foregroundVerified = true,
+            now = 30_002L,
+        )
+        assertTrue(StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(901, "game-901", 30_003L))
+        assertFalse(StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(902, "game-901", 30_003L))
+        assertFalse(StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(901, "other", 30_003L))
+        assertFalse(StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(
+            901, "game-901", 30_002L + StartupInputReadiness.DECK_SELECTION_START_PROOF_MAX_AGE_MS + 1,
+        ))
+    }
+
+    @Test
     fun `recent confirmed selector mode alone cannot authorize matchmaking start`() {
         StartupInputReadiness.recordSelectedTournamentMode(101, "hwnd-a", "WILD", now = 20_000L)
         val permit = StartupInputReadiness.hasSelectedTournamentModeStartPermit(

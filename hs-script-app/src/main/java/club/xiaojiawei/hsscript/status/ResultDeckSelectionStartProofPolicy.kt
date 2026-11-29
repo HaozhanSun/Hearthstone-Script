@@ -55,6 +55,7 @@ internal object ResultDeckSelectionStartProofPolicy {
             observedRunMode = observedMode,
             enabledStartButtonVisible = enabledStartVisible,
             modalVisible = modalVisible,
+            foregroundVerified = captureAuthorized,
             now = now,
         )
     }

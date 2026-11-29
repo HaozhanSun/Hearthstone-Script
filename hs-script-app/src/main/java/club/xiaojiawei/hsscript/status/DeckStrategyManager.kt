@@ -292,6 +292,22 @@ object DeckStrategyManager {
             !lease.startConsumed && nowEpochMs < lease.expiresAtEpochMs
         }
 
+    /** Exact active lease identity for the one reserved manual deck-selection transaction. */
+    internal fun betaManualTestDeckSelectionLease(
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): BetaManualTestDeckSelectionPermit.Lease? = synchronized(scheduleSelectionLock) {
+        val lease = betaManualTestSelectionLease ?: return@synchronized null
+        if (!lease.startConsumed || betaManualTestSelectionRestorePending || nowEpochMs >= lease.expiresAtEpochMs) {
+            return@synchronized null
+        }
+        BetaManualTestDeckSelectionPermit.Lease(
+            requestId = lease.requestId,
+            strategyId = lease.targetDeckStrategy.id(),
+            expiresAtEpochMs = lease.expiresAtEpochMs,
+            startReserved = true,
+        )
+    }
+
     internal fun reserveBetaManualTestStart(
         runMode: String,
         strategyId: String,

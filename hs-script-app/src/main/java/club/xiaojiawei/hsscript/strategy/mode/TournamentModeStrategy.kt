@@ -6,6 +6,7 @@ import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.ActionDispatchGate
+import club.xiaojiawei.hsscript.status.BetaManualTestDeckSelectionPermit
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.Mode
@@ -23,6 +24,7 @@ import club.xiaojiawei.hsscript.status.TerminalCleanupQueueResumePolicy
 import club.xiaojiawei.hsscript.status.UnknownStateScreenshot
 import club.xiaojiawei.hsscript.strategy.mode.MatchmakingDialogRecoveryTaskGate
 import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
+import club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier
 import club.xiaojiawei.hsscript.strategy.AbstractModeStrategy
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.utils.ConfigExUtil
@@ -378,6 +380,88 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
         // strategy/slot attempt on the same exact client.
         DeckSelectionInputPermit.invalidate()
         log.info { "选择套牌" }
+
+        val manualLease = DeckStrategyManager.betaManualTestDeckSelectionLease()
+        if (manualLease != null) {
+            val now = System.currentTimeMillis()
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+            val hwnd = ScriptStatus.gameHWND
+            val exactWindow = pid != null && hwnd != null &&
+                GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong())
+            val currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+            val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                LifecycleTrace.hasRecentMatchmakingInputIntent() ||
+                LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
+            val rankBarrierPending = MandatoryRankSurrenderGuard.isPending() ||
+                MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
+            val permitContext = BetaManualTestDeckSelectionPermit.Context(
+                action = BetaManualTestDeckSelectionPermit.PAGE_ACTION,
+                betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
+                permitRequestId = manualLease.requestId,
+                activeLease = manualLease,
+                strategyId = deckStrategy.id(),
+                configuredMode = DeckStrategyManager.currentRunMode?.name,
+                deckSlot = deckSlot,
+                expectedDeckSlot = expectedDeckSlot(deckStrategy),
+                pid = pid,
+                hwnd = hwnd?.toString(),
+                exactWindowVerified = exactWindow,
+                freshForegroundSelector = pid != null && hwnd != null &&
+                    StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(pid, hwnd.toString(), now),
+                paused = PauseStatus.isPause,
+                working = WorkTimeListener.working,
+                currentSessionReady = currentSessionReady,
+                inWar = WarEx.inWar || Mode.currMode == ModeEnum.GAMEPLAY || Mode.nextMode == ModeEnum.GAMEPLAY,
+                activeMatchmaking = activeMatchmaking,
+                terminal = GameUtil.isTerminalGameState() || MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                rankBarrierPending = rankBarrierPending,
+                nowEpochMs = now,
+                issuedAtEpochMs = now,
+            )
+            if (DeckStrategyManager.currentDeckStrategy?.id() != deckStrategy.id() ||
+                !BetaManualTestDeckSelectionPermit.allows(permitContext) || pid == null || hwnd == null
+            ) {
+                log.warn {
+                    "BETA_MANUAL_TEST_DECK_SELECTION_BLOCKED requestId=${manualLease.requestId} " +
+                        "reason=selector-or-runtime-proof-missing strategy=${deckStrategy.id()} slot=$deckSlot"
+                }
+                return false
+            }
+            return BetaManualTestDeckSelectionPermit.withPermit(
+                requestId = manualLease.requestId,
+                strategyId = deckStrategy.id(),
+                deckSlot = deckSlot,
+                pid = pid,
+                hwnd = hwnd.toString(),
+                nowEpochMs = now,
+            ) {
+                val selectionClicks = BetaManualTestDeckSelectionPermit.dispatchPageThenSlot(
+                    clickPage = { action -> PREV_DECK_PAGE.lClick(isCancel = false, dispatchAction = action) },
+                    clickSlot = { action ->
+                        SystemUtil.delayTiny()
+                        GameUtil.lClickDeckSlot(deckSlot, dispatchAction = action)
+                    },
+                )
+                val pageAccepted = selectionClicks.pageAccepted
+                val slotAccepted = selectionClicks.slotAccepted
+                val decision = DeckSelectionDispatchPolicy.decide(pageAccepted, slotAccepted)
+                val permitIssued = decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START &&
+                    DeckSelectionInputPermit.issue(
+                        strategyId = deckStrategy.id(),
+                        deckSlot = deckSlot,
+                        pid = pid,
+                        hwnd = hwnd.toString(),
+                        exactWindowVerified = GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()),
+                        now = System.currentTimeMillis(),
+                    )
+                log.info {
+                    "BETA_MANUAL_TEST_DECK_SELECTION requestId=${manualLease.requestId} " +
+                        "strategy=${deckStrategy.id()} slot=$deckSlot pageAccepted=$pageAccepted " +
+                        "slotAccepted=$slotAccepted permitIssued=$permitIssued"
+                }
+                decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START && permitIssued
+            }
+        }
 
         val deckPageAccepted = PREV_DECK_PAGE.lClick(
             isCancel = false,

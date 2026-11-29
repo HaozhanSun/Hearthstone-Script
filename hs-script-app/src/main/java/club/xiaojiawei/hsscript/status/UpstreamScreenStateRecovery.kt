@@ -786,6 +786,7 @@ object UpstreamScreenStateRecovery {
                     enabledStartButtonVisible = currentDetection.kind == ScreenKind.DECK_SELECTION &&
                         ScreenWatchdog.hasEnabledDeckSelectionStartButton(capture.image),
                     modalVisible = false,
+                    foregroundVerified = authorizedCapture.foregroundVerified,
                 )
                 val selectedModePermitValid = pid != null && expectedDeckMode != null &&
                     StartupInputReadiness.hasSelectedTournamentModeStartPermit(pid, hwnd, expectedDeckMode)
@@ -2104,6 +2105,7 @@ object UpstreamScreenStateRecovery {
                         enabledStartButtonVisible = postcheck.kind == ScreenKind.DECK_SELECTION &&
                             ScreenWatchdog.hasEnabledDeckSelectionStartButton(after.capture.image),
                         modalVisible = ScreenStateRecovery.hasCenteredModalPanel(after.capture.image),
+                        foregroundVerified = after.foregroundVerified,
                     )
                     log.warn {
                         "STARTUP_NOTICE_DISMISS_POSTCHECK result=CLOSED screen=${afterDetection.kind.code} " +
