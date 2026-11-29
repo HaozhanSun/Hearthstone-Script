@@ -136,6 +136,7 @@ $requiredFocusedRegressionTests = @(
     'WildOnlyMctsStrategyModeTest',
     'CasualStrategyCatalogRankPolicyTest',
     'StartupDeckModeNavigationIntegrationTest',
+    'TournamentModeConfirmationTest',
     'RuntimeSelectionSnapshotTest',
     'InstanceIdentityIsolationTest',
     'DailySummaryStoreTest',

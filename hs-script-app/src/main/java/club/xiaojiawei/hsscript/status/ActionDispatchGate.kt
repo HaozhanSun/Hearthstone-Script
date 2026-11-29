@@ -489,11 +489,16 @@ object ActionDispatchGate {
         val expectedCorrectionMode = if (action in setOf(
                 StartupDeckModeNavigationPolicy.OPEN_SELECTOR_ACTION,
                 StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION,
+                StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
             )
-        ) "WILD" else null
+        ) DeckStrategyManager.currentRunMode?.name else null
         val modeNavigationProofFresh = when (action) {
             StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION -> processId != null && !hwnd.isNullOrBlank() &&
                 StartupInputReadiness.isWildModeSelectorControlReady(processId, hwnd)
+            StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION -> processId != null && !hwnd.isNullOrBlank() &&
+                expectedCorrectionMode != null && StartupInputReadiness.isConfiguredModeSelectorControlReady(
+                    processId, hwnd, expectedCorrectionMode,
+                )
             else -> processId != null && !hwnd.isNullOrBlank() &&
                 StartupInputReadiness.isDeckSelectionModeNavigationReady(
                     processId, hwnd, expectedMode = expectedCorrectionMode,

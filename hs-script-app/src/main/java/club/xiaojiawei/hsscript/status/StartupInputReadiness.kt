@@ -156,7 +156,7 @@ internal object StartupInputReadiness {
         if (pid <= 0 || hwnd.isBlank() || confidence < 90 ||
             evidence !in DECK_SELECTION_START_EVIDENCE ||
             (!enabledStartButtonVisible && !exactWildMismatchTooltip) || modalVisible ||
-            expectedRunMode !in setOf("STANDARD", "WILD") || observedRunMode == expectedRunMode
+            expectedRunMode !in CONFIRMABLE_TOURNAMENT_MODES || observedRunMode == expectedRunMode
         ) {
             invalidate(pid, hwnd)
             return false
@@ -175,7 +175,41 @@ internal object StartupInputReadiness {
         return true
     }
 
-    /** Fresh same-window proof that the Wild option was visible on the mode-selector modal. */
+    /** Fresh same-window proof that the configured option was visible on the mode-selector modal. */
+    fun recordConfiguredModeSelectorControl(
+        pid: Int,
+        hwnd: String,
+        confidence: Int,
+        modalVisible: Boolean,
+        configuredMode: String,
+        configuredModeOptionVisible: Boolean,
+        structuralSelectorVisualVisible: Boolean = false,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val previous = proof.get()
+        val hasFreshMismatchAuthority = previous?.let {
+            it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_MODE_NAV_SCREEN &&
+                it.expectedMode == configuredMode && it.observedMode != configuredMode &&
+                now >= it.observedAt && now - it.observedAt <= DECK_MODE_NAVIGATION_PROOF_MAX_AGE_MS
+        } == true
+        val supportedMode = configuredMode in CONFIRMABLE_TOURNAMENT_MODES
+        val targetProofRequired = configuredMode != "WILD"
+        if (pid <= 0 || hwnd.isBlank() || confidence < 90 || !modalVisible || !supportedMode ||
+            !configuredModeOptionVisible && (targetProofRequired || !structuralSelectorVisualVisible) ||
+            !hasFreshMismatchAuthority && !structuralSelectorVisualVisible
+        ) return false
+        proof.set(Proof(
+            pid = pid,
+            hwnd = hwnd,
+            screen = WILD_MODE_SELECTOR_SCREEN,
+            observedAt = now,
+            expectedMode = configuredMode,
+            observedMode = "SELECTOR",
+        ))
+        return true
+    }
+
+    /** Backward-compatible Wild-specific wrapper used by existing call sites/tests. */
     fun recordWildModeSelectorControl(
         pid: Int,
         hwnd: String,
@@ -184,26 +218,16 @@ internal object StartupInputReadiness {
         wildAndStandardOptionsVisible: Boolean,
         structuralSelectorVisualVisible: Boolean = false,
         now: Long = System.currentTimeMillis(),
-    ): Boolean {
-        val previous = proof.get()
-        val hasFreshMismatchAuthority = previous?.let {
-            it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_MODE_NAV_SCREEN &&
-                it.expectedMode == "WILD" && it.observedMode == "STANDARD" &&
-                now >= it.observedAt && now - it.observedAt <= DECK_MODE_NAVIGATION_PROOF_MAX_AGE_MS
-        } == true
-        if (pid <= 0 || hwnd.isBlank() || confidence < 90 || !modalVisible ||
-            !wildAndStandardOptionsVisible || (!hasFreshMismatchAuthority && !structuralSelectorVisualVisible)
-        ) return false
-        proof.set(Proof(
-            pid = pid,
-            hwnd = hwnd,
-            screen = WILD_MODE_SELECTOR_SCREEN,
-            observedAt = now,
-            expectedMode = "WILD",
-            observedMode = "STANDARD",
-        ))
-        return true
-    }
+    ): Boolean = recordConfiguredModeSelectorControl(
+        pid = pid,
+        hwnd = hwnd,
+        confidence = confidence,
+        modalVisible = modalVisible,
+        configuredMode = "WILD",
+        configuredModeOptionVisible = wildAndStandardOptionsVisible,
+        structuralSelectorVisualVisible = structuralSelectorVisualVisible,
+        now = now,
+    )
 
     fun recordStartupOnlineScreen(
         pid: Int,
@@ -260,7 +284,18 @@ internal object StartupInputReadiness {
         now: Long = System.currentTimeMillis(),
     ): Boolean = proof.get()?.let {
         it.pid == pid && it.hwnd == hwnd && it.screen == WILD_MODE_SELECTOR_SCREEN &&
-            it.expectedMode == "WILD" && it.observedMode == "STANDARD" &&
+            it.expectedMode == "WILD" && it.observedMode != "WILD" &&
+            now >= it.observedAt && now - it.observedAt <= WILD_MODE_SELECTOR_CONTROL_PROOF_MAX_AGE_MS
+    } == true
+
+    fun isConfiguredModeSelectorControlReady(
+        pid: Int,
+        hwnd: String,
+        expectedMode: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean = proof.get()?.let {
+        it.pid == pid && it.hwnd == hwnd && it.screen == WILD_MODE_SELECTOR_SCREEN &&
+            it.expectedMode == expectedMode && it.observedMode != expectedMode &&
             now >= it.observedAt && now - it.observedAt <= WILD_MODE_SELECTOR_CONTROL_PROOF_MAX_AGE_MS
     } == true
 
@@ -407,7 +442,7 @@ internal object StartupInputReadiness {
     private const val DECK_SELECTION_START_SCREEN = "DECK_SELECTION_START"
     private const val DECK_SELECTION_MODE_NAV_SCREEN = "DECK_SELECTION_MODE_NAV"
     private const val WILD_MODE_SELECTOR_SCREEN = "WILD_MODE_SELECTOR_CONTROL"
-    private val CONFIRMABLE_TOURNAMENT_MODES = setOf("STANDARD", "WILD")
+    internal val CONFIRMABLE_TOURNAMENT_MODES = setOf("STANDARD", "WILD", "CASUAL")
     private val DECK_SELECTION_START_EVIDENCE = setOf(
         "deck-selection-title", "deck-selection-title-roi", "deck-selection-start-control-visual",
     )
@@ -490,6 +525,7 @@ internal object StartupInputAuthorizationPolicy {
             StartupDeckModeNavigationPolicy.ACTION,
             StartupDeckModeNavigationPolicy.OPEN_SELECTOR_ACTION,
             StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION,
+            StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
         )
     ) {
         startupDeckSelectionModeNavigationReady

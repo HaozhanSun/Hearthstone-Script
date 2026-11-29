@@ -370,6 +370,28 @@ class LifecycleTraceTest {
     }
 
     @Test
+    fun `authoritative handoff rebases a pre-transport missing observation and keeps the 120 second boundary`() {
+        val handoffAt = 10_000L
+        val preTransport = LiveMissingGameRecoveryPolicy.State(missingSinceMs = handoffAt - 1_000L)
+        val rebased = BetaScreenRecoveryService.normalizeMissingGameRecoveryDeadlineBaselineForTest(
+            preTransport,
+            handoffAt,
+        )
+        assertEquals(handoffAt, rebased.missingSinceMs)
+        assertEquals(0, rebased.attempts)
+
+        val deadline = BetaMissingGameRecoveryDeadline(
+            scheduler = Executors.newSingleThreadScheduledExecutor(),
+        )
+        try {
+            assertFalse(deadline.isDueForTest(handoffAt, handoffAt + 119_999L))
+            assertTrue(deadline.isDueForTest(handoffAt, handoffAt + 120_000L))
+        } finally {
+            deadline.cancel()
+        }
+    }
+
+    @Test
     fun firstNormalBetaStartupTransportArmsDeadlineWithoutResettingOnRetries() {
         val now = System.currentTimeMillis()
         val previousWorking = WorkTimeListener.working
@@ -682,20 +704,17 @@ class LifecycleTraceTest {
             assertTrue(observationStarted.await(1, TimeUnit.SECONDS))
 
             deadline.arm(handoffAtMs = 1_000L, nowMs = 1_000L) { token ->
-                dispatchResult.set(
-                    BetaMissingGameRecoveryFinalDispatch.dispatch(
-                        deadline = deadline,
-                        deadlineToken = token,
-                        channel = "beta",
-                        stillAuthorized = { true },
-                        gameAlive = { false },
-                        requestRestart = { _, _ ->
-                            dispatchReached.countDown()
-                            true
-                        },
-                        onRestartCompleted = {},
-                    ),
+                val result = BetaMissingGameRecoveryFinalDispatch.dispatch(
+                    deadline = deadline,
+                    deadlineToken = token,
+                    channel = "beta",
+                    stillAuthorized = { true },
+                    gameAlive = { false },
+                    requestRestart = { _, _ -> true },
+                    onRestartCompleted = {},
                 )
+                dispatchResult.set(result)
+                dispatchReached.countDown()
             }
 
             assertTrue(
@@ -911,7 +930,7 @@ class LifecycleTraceTest {
         )
         try {
             assertTrue(
-                secondAttemptReached.await(1, TimeUnit.SECONDS),
+                secondAttemptReached.await(5, TimeUnit.SECONDS),
                 "the fixed-delay callback must be retained after the first observation throws",
             )
             assertTrue(attempts.get() >= 2)

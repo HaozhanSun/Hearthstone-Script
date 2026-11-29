@@ -24,6 +24,7 @@ import net.sourceforge.tess4j.Tesseract
 enum class ObservedTournamentMode {
     STANDARD,
     WILD,
+    CASUAL,
     SWITCHING,
     UNKNOWN,
 }
@@ -90,9 +91,11 @@ object TournamentModeConfirmation {
 
         val wild = text.contains("狂野对战") || text.contains("狂野模式")
         val standard = text.contains("标准对战") || text.contains("标准模式")
-        if (wild && standard) return ObservedTournamentMode.UNKNOWN
+        val casual = text.contains("休闲对战") || text.contains("休闲模式")
+        if (listOf(wild, standard, casual).count { it } > 1) return ObservedTournamentMode.UNKNOWN
         if (wild) return ObservedTournamentMode.WILD
         if (standard) return ObservedTournamentMode.STANDARD
+        if (casual) return ObservedTournamentMode.CASUAL
         if (text.contains("选择模式") || text.contains("模式选择") || text.contains("传统对战")) {
             return ObservedTournamentMode.SWITCHING
         }
@@ -335,20 +338,39 @@ object TournamentModeConfirmation {
         return matchesModeTitleTemplate(image, template, WILD_TITLE_MAX_MEAN_RGB_DELTA)
     }
 
-    /** OCR only the configured Wild button rectangle on a fresh selector capture. */
-    internal fun hasWildSelectorControlAtConfiguredTarget(image: BufferedImage): Boolean = runCatching {
-        val target = TournamentModeStrategy.WILD_MODE_RECT.getRelativeRect()
+    /** OCR only the configured mode button rectangle on a fresh selector capture. */
+    internal fun hasConfiguredModeSelectorControlAtConfiguredTarget(
+        image: BufferedImage,
+        expectedMode: String?,
+    ): Boolean = runCatching {
+        val target = when (expectedMode) {
+            RunModeEnum.STANDARD.name -> TournamentModeStrategy.STANDARD_MODE_RECT.getRelativeRect()
+            RunModeEnum.WILD.name -> TournamentModeStrategy.WILD_MODE_RECT.getRelativeRect()
+            RunModeEnum.CASUAL.name -> TournamentModeStrategy.CASUAL_MODE_RECT.getRelativeRect()
+            else -> return false
+        }
         val left = kotlin.math.floor(target.x).toInt().coerceIn(0, image.width - 1)
         val top = kotlin.math.floor(target.y).toInt().coerceIn(0, image.height - 1)
         val right = kotlin.math.ceil(target.x + target.width).toInt().coerceIn(left + 1, image.width)
         val bottom = kotlin.math.ceil(target.y + target.height).toInt().coerceIn(top + 1, image.height)
         val roi = image.getSubimage(left, top, right - left, bottom - top)
-        val text = runOCR(roi, "tournament-mode-selector-wild-target")
-        text.contains("狂野") && !text.contains("标准")
+        val text = runOCR(roi, "tournament-mode-selector-${expectedMode?.lowercase(Locale.ROOT) ?: "unknown"}-target")
+        when (expectedMode) {
+            RunModeEnum.STANDARD.name -> text.contains("标准") && !text.contains("狂野") && !text.contains("休闲")
+            RunModeEnum.WILD.name -> text.contains("狂野") && !text.contains("标准") && !text.contains("休闲")
+            RunModeEnum.CASUAL.name -> text.contains("休闲") && !text.contains("标准") && !text.contains("狂野")
+            else -> false
+        }
     }.getOrElse { error ->
-        log.warn(error) { "TOURNAMENT_MODE_SELECTOR_TARGET_OCR_FAILED action=NO_WILD_INPUT" }
+        log.warn(error) {
+            "TOURNAMENT_MODE_SELECTOR_TARGET_OCR_FAILED expectedMode=${expectedMode ?: "UNKNOWN"} action=NO_MODE_INPUT"
+        }
         false
     }
+
+    /** Backward-compatible Wild-specific name used by existing recovery tests. */
+    internal fun hasWildSelectorControlAtConfiguredTarget(image: BufferedImage): Boolean =
+        hasConfiguredModeSelectorControlAtConfiguredTarget(image, RunModeEnum.WILD.name)
 
     private fun matchesModeTitleTemplate(
         image: BufferedImage,
@@ -376,8 +398,18 @@ object TournamentModeConfirmation {
         return totalDelta.toDouble() / channelCount <= maxMeanRgbDelta
     }
 
-    internal fun isConfirmedModeMismatch(image: BufferedImage, expectedMode: String?): Boolean =
-        expectedMode == RunModeEnum.WILD.name && classifyStandardTitleVisual(image)
+    internal fun isConfirmedModeMismatch(image: BufferedImage, expectedMode: String?): Boolean {
+        val observed = observeImage(image).observedMode.name
+        return expectedMode in setOf(
+            RunModeEnum.STANDARD.name,
+            RunModeEnum.WILD.name,
+            RunModeEnum.CASUAL.name,
+        ) && observed in setOf(
+            ObservedTournamentMode.STANDARD.name,
+            ObservedTournamentMode.WILD.name,
+            ObservedTournamentMode.CASUAL.name,
+        ) && observed != expectedMode
+    }
 
     private fun recordConfirmedModeSelection(expectedMode: RunModeEnum): Boolean {
         val (pid, hwnd) = currentModeSelectionIdentity() ?: return false
@@ -458,6 +490,7 @@ object TournamentModeConfirmation {
         when (this) {
             RunModeEnum.STANDARD -> ObservedTournamentMode.STANDARD
             RunModeEnum.WILD -> ObservedTournamentMode.WILD
+            RunModeEnum.CASUAL -> ObservedTournamentMode.CASUAL
             else -> null
         }
 

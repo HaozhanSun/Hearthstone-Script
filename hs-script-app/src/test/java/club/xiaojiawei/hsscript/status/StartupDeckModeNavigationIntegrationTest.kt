@@ -1537,9 +1537,66 @@ class StartupDeckModeNavigationIntegrationTest {
             activeMatchmaking = false,
             terminal = false,
         ), "only the fresh selector capture permits the Wild coordinate")
+        assertTrue(StartupInputReadiness.recordConfiguredModeSelectorControl(
+            pid = 16992,
+            hwnd = "live-standard-window",
+            confidence = 96,
+            modalVisible = true,
+            configuredMode = RunModeEnum.CASUAL.name,
+            configuredModeOptionVisible = true,
+            structuralSelectorVisualVisible = true,
+            now = now + 4,
+        ))
+        assertTrue(StartupDeckModeNavigationPolicy.allowsDispatch(
+            action = StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
+            proofFresh = StartupInputReadiness.isConfiguredModeSelectorControlReady(
+                16992, "live-standard-window", RunModeEnum.CASUAL.name, now + 5,
+            ),
+            exactWindowVerified = true,
+            currentSessionReady = false,
+            activeGame = false,
+            activeMatchmaking = false,
+            terminal = false,
+        ), "the configured action permits a fresh exact CASUAL selector target")
+        assertFalse(StartupDeckModeNavigationPolicy.allowsDispatch(
+            action = StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
+            proofFresh = true,
+            exactWindowVerified = true,
+            currentSessionReady = false,
+            activeGame = false,
+            activeMatchmaking = true,
+            terminal = false,
+        ), "active queue evidence vetoes configured CASUAL selection")
+        StartupInputReadiness.recordSelectedTournamentMode(
+            pid = 16992,
+            hwnd = "live-standard-window",
+            mode = RunModeEnum.CASUAL.name,
+            now = now + 6,
+        )
+        assertTrue(StartupInputReadiness.recordDeckSelectionStart(
+            pid = 16992,
+            hwnd = "live-standard-window",
+            confidence = 96,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = RunModeEnum.CASUAL.name,
+            observedRunMode = RunModeEnum.CASUAL.name,
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            now = now + 7,
+        ), "a fresh post-click CASUAL title proof records the configured start screen")
+        assertTrue(StartupInputAuthorizationPolicy.allowsDeckSelectionStart(
+            action = "matchmaking.start",
+            processId = 16992,
+            hwnd = "live-standard-window",
+            exactWindowVerified = true,
+            freshDeckSelectionStartReady = StartupInputReadiness.isDeckSelectionStartReady(
+                16992, "live-standard-window", now + 8,
+            ),
+        ))
         listOf(
             StartupDeckModeNavigationPolicy.OPEN_SELECTOR_ACTION,
             StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION,
+            StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
         ).forEach { action ->
             assertTrue(StartupInputAuthorizationPolicy.allows(
                 action = action,
@@ -1741,7 +1798,7 @@ class StartupDeckModeNavigationIntegrationTest {
     }
 
     @Test
-    fun `recovery source opens selector then requires fresh selector proof before Wild and Start`() {
+    fun `recovery source opens selector then requires fresh configured selector proof before Start`() {
         val upstream = upstreamScreenStateRecoverySource()
         assertTrue(upstream.contains("dispatchOpenSelectorForVerifiedDeckMismatch("))
         assertEquals(
@@ -1751,23 +1808,26 @@ class StartupDeckModeNavigationIntegrationTest {
         )
         assertTrue(upstream.contains("openModeSelectorAfterVerifiedDeckMismatch("))
         assertTrue(upstream.contains("next=FRESH_SELECTOR_CAPTURE"))
-        assertTrue(upstream.contains("hasFreshWildSelectorEvidence("))
-        assertTrue(upstream.contains("recordWildModeSelectorControl("))
-        assertTrue(upstream.contains("selectWildFromVerifiedModeSelector()"))
+        assertTrue(upstream.contains("hasFreshConfiguredSelectorEvidence("))
+        assertTrue(upstream.contains("recordConfiguredModeSelectorControl("))
+        assertTrue(upstream.contains("selectConfiguredModeFromVerifiedModeSelector()"))
         assertTrue(upstream.contains("FRESH_MODE_REPROBE_NO_START"))
         assertTrue(upstream.contains("FRESH_DECK_SELECTION_START_CONTROL_UNKNOWN_MODE"))
         val strategy = sourceText("src/main/java/club/xiaojiawei/hsscript/strategy/mode/TournamentModeStrategy.kt")
         assertTrue(strategy.contains("CHANGE_MODE_RECT.lClick(isCancel = false"))
         assertTrue(strategy.contains("WILD_MODE_RECT.lClick("))
-        assertTrue(strategy.contains("dispatchAction = StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION"))
-        val wildSelection = strategy.substringAfter("internal fun selectWildFromVerifiedModeSelector()")
+        assertTrue(strategy.contains("dispatchAction = StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION"))
+        val navigationPolicy = sourceText("src/main/java/club/xiaojiawei/hsscript/status/StartupDeckModeNavigationPolicy.kt")
+        assertTrue(navigationPolicy.contains("SELECT_WILD_ACTION"), "legacy Wild selector compatibility remains explicit")
+        assertTrue(navigationPolicy.contains("SELECT_CONFIGURED_MODE_ACTION"), "configured-mode selector action is explicit")
+        val wildSelection = strategy.substringAfter("internal fun selectConfiguredModeFromVerifiedModeSelector()")
             .substringBefore("fun startMatching()")
         assertTrue(wildSelection.contains("selectedModeProofRecorded") &&
             wildSelection.contains("recordSelectedTournamentMode(") &&
-            wildSelection.contains("RunModeEnum.WILD.name"),
+            wildSelection.contains("configuredMode.name"),
             "only a dispatched selection from the exact verified selector may mint the short-lived mode identity " +
                 "used when the later deck title OCR is UNKNOWN")
-        assertTrue(strategy.indexOf("selectWildFromVerifiedModeSelector()") <
+        assertTrue(strategy.indexOf("selectConfiguredModeFromVerifiedModeSelector()") <
             strategy.indexOf("fun startMatching()"))
     }
 

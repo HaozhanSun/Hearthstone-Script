@@ -365,6 +365,51 @@ class LiveMissingGameRecoveryPolicyTest {
     }
 
     @Test
+    fun `armed Beta pre-session deadline survives live process before first Power log bytes but not active fences`() {
+        val state = LiveMissingGameRecoveryPolicy.State(missingSinceMs = now)
+        fun retain(
+            currentSessionPowerLog: Boolean = true,
+            powerLogLength: Long = 0L,
+            activeGame: Boolean = false,
+            activeMatchmaking: Boolean = false,
+            terminalState: Boolean = false,
+            terminalProof: Boolean = false,
+        ) = LiveMissingGameRecoveryPolicy.shouldRetainArmedPreSessionDeadline(
+            exactBetaChannel = true,
+            state = state,
+            gameProcessAlive = true,
+            currentSessionPowerLog = currentSessionPowerLog,
+            powerLogLength = powerLogLength,
+            activeGame = activeGame,
+            activeMatchmaking = activeMatchmaking,
+            terminalState = terminalState,
+            authoritativeTerminalProof = terminalProof,
+        )
+
+        assertTrue(retain(), "the exact Beta process may be alive before its first Power.log bytes")
+        assertTrue(retain(currentSessionPowerLog = false, powerLogLength = 0L))
+        assertFalse(retain(powerLogLength = 1L), "non-empty current-session evidence supersedes startup deadline")
+        assertFalse(retain(activeGame = true))
+        assertFalse(retain(activeMatchmaking = true))
+        assertFalse(retain(terminalState = true))
+        assertFalse(retain(terminalProof = true))
+        assertFalse(
+            LiveMissingGameRecoveryPolicy.shouldRetainArmedPreSessionDeadline(
+                exactBetaChannel = false,
+                state = state,
+                gameProcessAlive = true,
+                currentSessionPowerLog = true,
+                powerLogLength = 0L,
+                activeGame = false,
+                activeMatchmaking = false,
+                terminalState = false,
+                authoritativeTerminalProof = false,
+            ),
+            "RC must retain its legacy state semantics",
+        )
+    }
+
+    @Test
     fun `stale matchmaking latch cannot hold recovery after absent client grace`() {
         val first = LiveMissingGameRecoveryPolicy.evaluate(
             LiveMissingGameRecoveryPolicy.State(),

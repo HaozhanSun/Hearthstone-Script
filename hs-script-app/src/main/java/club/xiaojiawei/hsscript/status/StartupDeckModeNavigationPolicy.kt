@@ -5,6 +5,7 @@ internal object StartupDeckModeNavigationPolicy {
     const val ACTION = "startup.mode-return-to-selector"
     const val OPEN_SELECTOR_ACTION = "startup.mode-open-selector"
     const val SELECT_WILD_ACTION = "startup.mode-select-wild"
+    const val SELECT_CONFIGURED_MODE_ACTION = "startup.mode-select-configured"
     const val MODE_SELECTOR_SCREEN = "TOURNAMENT_MODE_SELECTOR"
 
     fun isModeProofProbe(purpose: ScreenRecoveryCapturePurpose): Boolean =
@@ -74,7 +75,7 @@ internal object StartupDeckModeNavigationPolicy {
                 Denial.WEAK_SCREEN_PROOF
             !enabledStartButtonVisible && !exactWildMismatchTooltip -> Denial.NO_ENABLED_START_CONTROL
             modalVisible -> Denial.MODAL_VISIBLE
-            expectedRunMode !in setOf("STANDARD", "WILD") -> Denial.UNSUPPORTED_TARGET
+            expectedRunMode !in SUPPORTED_TOURNAMENT_MODES -> Denial.UNSUPPORTED_TARGET
             observedRunMode == expectedRunMode -> Denial.MODE_ALREADY_CONFIRMED
             currentSessionReady -> Denial.SESSION_READY
             activeGame -> Denial.ACTIVE_GAME
@@ -95,7 +96,7 @@ internal object StartupDeckModeNavigationPolicy {
         activeGame: Boolean,
         activeMatchmaking: Boolean,
         terminal: Boolean,
-    ): Boolean = action in setOf(ACTION, OPEN_SELECTOR_ACTION, SELECT_WILD_ACTION) &&
+    ): Boolean = action in setOf(ACTION, OPEN_SELECTOR_ACTION, SELECT_WILD_ACTION, SELECT_CONFIGURED_MODE_ACTION) &&
         proofFresh && exactWindowVerified &&
         !currentSessionReady && !activeGame && !activeMatchmaking && !terminal
 
@@ -129,10 +130,12 @@ internal object StartupDeckModeNavigationPolicy {
         dispatchOpenSelector: () -> Boolean,
         requestFreshSelectorProbe: () -> Unit,
     ): Boolean {
-        val exactOppositeMode = expectedMode == "WILD" && (
-            TournamentModeConfirmation.isConfirmedModeMismatch(image, expectedMode) ||
+        val exactOppositeMode = when (expectedMode) {
+            "WILD" -> TournamentModeConfirmation.isConfirmedModeMismatch(image, expectedMode) ||
                 ScreenStateRecovery.isWrongModeDeckTooltip(image)
-            )
+            "STANDARD", "CASUAL" -> TournamentModeConfirmation.isConfirmedModeMismatch(image, expectedMode)
+            else -> false
+        }
         if (!exactOppositeMode || !decision.allowed) return false
         val accepted = dispatchOpenSelector()
         if (accepted) requestFreshSelectorProbe()
@@ -160,7 +163,7 @@ internal object StartupDeckModeNavigationPolicy {
             ObservedTournamentMode.UNKNOWN
         val exactStartControl = enabledStartButtonVisible &&
             ScreenWatchdog.hasEnabledDeckSelectionStartButton(image)
-        val exactUnknownDeck = expectedMode == "WILD" && observedMode == "UNKNOWN" &&
+        val exactUnknownDeck = expectedMode in SUPPORTED_TOURNAMENT_MODES && observedMode == "UNKNOWN" &&
             decision.allowed && exactStartControl && !modalVisible && visuallyUnknown
         if (!exactUnknownDeck) return false
         val accepted = dispatchOpenSelector()
@@ -175,10 +178,28 @@ internal object StartupDeckModeNavigationPolicy {
         wildTargetLabelVisible: Boolean,
         ocrText: String,
     ): Boolean {
-        val text = ocrText.lowercase(java.util.Locale.ROOT).replace(Regex("\\s+"), "")
-        val hasStandard = text.contains("标准对战") || text.contains("标准模式")
-        return screenKind == MODE_SELECTOR_SCREEN && modalVisible && wildTargetLabelVisible && hasStandard
+        return hasFreshConfiguredSelectorEvidence(
+            screenKind = screenKind,
+            modalVisible = modalVisible,
+            configuredTargetLabelVisible = wildTargetLabelVisible,
+            expectedMode = "WILD",
+            ocrText = ocrText,
+        )
     }
+
+    fun hasFreshConfiguredSelectorEvidence(
+        screenKind: String?,
+        modalVisible: Boolean,
+        configuredTargetLabelVisible: Boolean,
+        expectedMode: String?,
+        ocrText: String,
+    ): Boolean {
+        return screenKind == MODE_SELECTOR_SCREEN && modalVisible &&
+            expectedMode in SUPPORTED_TOURNAMENT_MODES &&
+            configuredTargetLabelVisible
+    }
+
+    internal val SUPPORTED_TOURNAMENT_MODES = setOf("STANDARD", "WILD", "CASUAL")
 
 }
 

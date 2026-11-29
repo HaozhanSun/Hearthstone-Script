@@ -35,6 +35,8 @@ import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.util.RandomUtil
 import club.xiaojiawei.hsscriptstrategysdk.DeckStrategy
 import java.util.concurrent.ScheduledFuture
@@ -190,11 +192,18 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                     PauseStatus.isPause = false
                     return
                 }
-                if (!PowerLogListener.checkPowerLogSize()) {
+                val preSessionModeCorrectionReady = isBetaPreSessionModeCorrectionReady(runMode)
+                if (!PowerLogListener.checkPowerLogSize() && !preSessionModeCorrectionReady) {
+                    log.info {
+                        "TOURNAMENT_MODE_ENTRY_BLOCKED reason=power-log-unbound " +
+                            "expectedMode=${runMode.name} action=NO_MODE_INPUT_NO_START " +
+                            "preSessionModeCorrectionReady=false"
+                    }
                     return
                 }
                 val dispatchReadiness = modeEntryDispatchGuard.decide(
-                    screenConfirmed = ActionDispatchGate.isStartupScreenConfirmedForAction("mouse.left"),
+                    screenConfirmed = ActionDispatchGate.isStartupScreenConfirmedForAction("mouse.left") ||
+                        preSessionModeCorrectionReady,
                     nowMs = System.currentTimeMillis(),
                 )
                 if (!dispatchReadiness.allowed) {
@@ -390,36 +399,63 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             dispatchAction = StartupDeckModeNavigationPolicy.OPEN_SELECTOR_ACTION,
         )
         if (!opened) {
-            log.warn { "STARTUP_MODE_CORRECTION action=OPEN_SELECTOR accepted=false target=WILD" }
+            log.warn { "STARTUP_MODE_CORRECTION action=OPEN_SELECTOR accepted=false target=${DeckStrategyManager.currentRunMode?.name ?: "UNKNOWN"}" }
             return false
         }
         log.warn {
-            "STARTUP_MODE_CORRECTION action=OPEN_SELECTOR accepted=true target=WILD " +
+            "STARTUP_MODE_CORRECTION action=OPEN_SELECTOR accepted=true target=${DeckStrategyManager.currentRunMode?.name ?: "UNKNOWN"} " +
                 "proof=$proofContext next=FRESH_SELECTOR_CAPTURE action=NO_MODE_SELECTION_NO_START"
         }
         return true
     }
 
-    /** Select Wild only when a fresh selector-modal capture visibly contains both mode options. */
-    internal fun selectWildFromVerifiedModeSelector(): Boolean {
-        val selected = WILD_MODE_RECT.lClick(
+    /** Select the configured mode only after a fresh selector-modal capture and final gate proof. */
+    internal fun selectConfiguredModeFromVerifiedModeSelector(): Boolean {
+        val configuredMode = DeckStrategyManager.currentRunMode ?: return false
+        val target = when (configuredMode) {
+            RunModeEnum.STANDARD -> STANDARD_MODE_RECT
+            RunModeEnum.WILD -> WILD_MODE_RECT
+            RunModeEnum.CASUAL -> CASUAL_MODE_RECT
+            else -> return false
+        }
+        val selected = target.lClick(
             isCancel = false,
-            dispatchAction = StartupDeckModeNavigationPolicy.SELECT_WILD_ACTION,
+            dispatchAction = StartupDeckModeNavigationPolicy.SELECT_CONFIGURED_MODE_ACTION,
         )
         val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
         val hwnd = ScriptStatus.gameHWND
         val selectedModeProofRecorded = selected && pid != null && hwnd != null &&
             GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()).also { verified ->
                 if (verified) StartupInputReadiness.recordSelectedTournamentMode(
-                    pid, hwnd.toString(), RunModeEnum.WILD.name,
+                    pid, hwnd.toString(), configuredMode.name,
                 )
             }
         log.warn {
-            "STARTUP_MODE_CORRECTION action=SELECT_CONFIGURED_MODE accepted=$selected target=WILD " +
-                "selectedModeProofRecorded=$selectedModeProofRecorded proof=FRESH_SELECTOR_MODAL_WITH_WILD_OPTION " +
+            "STARTUP_MODE_CORRECTION action=SELECT_CONFIGURED_MODE accepted=$selected target=${configuredMode.name} " +
+                "selectedModeProofRecorded=$selectedModeProofRecorded proof=FRESH_SELECTOR_MODAL_WITH_CONFIGURED_OPTION " +
                 "next=FRESH_MODE_PROBE_NO_START"
         }
         return selected
+    }
+
+    /** Compatibility wrapper for existing Wild-only recovery tests/callers. */
+    internal fun selectWildFromVerifiedModeSelector(): Boolean =
+        selectConfiguredModeFromVerifiedModeSelector()
+
+    private fun isBetaPreSessionModeCorrectionReady(runMode: RunModeEnum): Boolean {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" || runMode != RunModeEnum.CASUAL ||
+            PauseStatus.isPause || !WorkTimeListener.working || WarEx.inWar ||
+            ScreenStateRecovery.isCurrentGameSessionReadyForStart() ||
+            GameUtil.isTerminalGameState() ||
+            LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
+        ) return false
+        val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt() ?: return false
+        val hwnd = ScriptStatus.gameHWND ?: return false
+        return GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()) &&
+            StartupInputReadiness.isDeckSelectionModeNavigationReady(
+                pid, hwnd.toString(), expectedMode = runMode.name,
+            )
     }
 
     fun startMatching() {

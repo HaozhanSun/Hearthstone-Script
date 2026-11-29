@@ -30,6 +30,8 @@ internal class NoProgressWatchdog(
     private val recoverUnconfirmedCurrentSessionNoProgress: Boolean = false,
     /** Beta bounds a verified current-session menu/search classification too. */
     private val recoverMenuOrMatchingNoProgress: Boolean = false,
+    /** Beta may bound a verified pre-session client with an empty Power.log. */
+    private val recoverUnboundCurrentSessionNoProgress: Boolean = false,
 ) {
 
     enum class ScreenExpectation {
@@ -78,6 +80,8 @@ internal class NoProgressWatchdog(
         val screenConfirmed: Boolean = false,
         /** A terminal timer is valid only after current-session result proof. */
         val verifiedTerminalEvidence: Boolean = false,
+        /** Fresh queue evidence is a hard veto for the pre-session watchdog. */
+        val activeMatchmakingEvidence: Boolean = false,
     )
 
     data class Decision(
@@ -98,6 +102,8 @@ internal class NoProgressWatchdog(
     private var recoveryAttempts = 0
     private var unboundMissingProcessSinceMs: Long? = null
     private var unboundMissingProcessRecoveryAtMs: Long? = null
+    private var unboundCurrentSessionFingerprint: String? = null
+    private var unboundCurrentSessionSinceMs: Long? = null
 
     fun reset() {
         baselineFingerprint = null
@@ -105,6 +111,8 @@ internal class NoProgressWatchdog(
         recoveryAttempts = 0
         unboundMissingProcessSinceMs = null
         unboundMissingProcessRecoveryAtMs = null
+        unboundCurrentSessionFingerprint = null
+        unboundCurrentSessionSinceMs = null
     }
 
     fun observe(snapshot: Snapshot): Decision {
@@ -128,6 +136,13 @@ internal class NoProgressWatchdog(
             }
             return decision(RecoveryAction.WAIT_EXPECTED, "live-match-preserved", snapshot.nowMs)
         }
+        if (snapshot.activeMatchmakingEvidence && !snapshot.authoritativeLiveMatch &&
+            !terminalRecoveryEligible
+        ) {
+            unboundCurrentSessionFingerprint = null
+            unboundCurrentSessionSinceMs = null
+            return decision(RecoveryAction.WAIT_EXPECTED, "active-matchmaking-fenced", snapshot.nowMs)
+        }
         // With no live-match evidence and no game process, an absent Power.log
         // must not hold recovery in WAIT_EXPECTED forever. Still require a full
         // bounded observation window, and space each retry by the same window.
@@ -147,9 +162,50 @@ internal class NoProgressWatchdog(
             if (recovery.action != RecoveryAction.WAIT) unboundMissingProcessRecoveryAtMs = snapshot.nowMs
             return recovery
         }
+        if (!snapshot.powerLogUsable && recoverUnboundCurrentSessionNoProgress &&
+            snapshot.processAlive && snapshot.currentPid != null &&
+            !snapshot.authoritativeLiveMatch && !snapshot.verifiedTerminalEvidence
+        ) {
+            // A transient capture or focus gap preserves the same session
+            // baseline but cannot itself authorize a restart. The caller's
+            // final Beta fence still revalidates the exact process and window.
+            if (!snapshot.windowPresent || !snapshot.foregroundMatches) {
+                return decision(
+                    RecoveryAction.WAIT_EXPECTED,
+                    "unbound-current-session-authority-gap",
+                    snapshot.nowMs,
+                )
+            }
+            val fingerprint = "${snapshot.currentPid}|${snapshot.boundPid}|${snapshot.windowPresent}"
+            val changed = unboundCurrentSessionFingerprint != null &&
+                unboundCurrentSessionFingerprint != fingerprint
+            if (unboundCurrentSessionFingerprint == null || changed || snapshot.authoritativeTransition) {
+                unboundCurrentSessionFingerprint = fingerprint
+                unboundCurrentSessionSinceMs = snapshot.nowMs
+                return decision(
+                    RecoveryAction.WAIT_EXPECTED,
+                    if (changed) "unbound-current-session-new-lineage" else "unbound-current-session-baseline",
+                    snapshot.nowMs,
+                )
+            }
+            val since = unboundCurrentSessionSinceMs ?: snapshot.nowMs.also {
+                unboundCurrentSessionSinceMs = it
+            }
+            val elapsed = (snapshot.nowMs - since).coerceAtLeast(0L)
+            if (elapsed < noProgressTimeoutMs) {
+                return decision(RecoveryAction.WAIT_EXPECTED, "unbound-current-session-grace", snapshot.nowMs)
+            }
+            return recoverOrBackoff(
+                "unbound-current-session-timeout",
+                snapshot.nowMs,
+                immediate = restartImmediatelyOnNoProgressTimeout,
+            )
+        }
+        unboundCurrentSessionFingerprint = null
+        unboundCurrentSessionSinceMs = null
         // An absent/unbound/unreadable Power.log is UNKNOWN, not evidence that
-        // a live process is stuck. Keep the bounded observation window armed,
-        // but do not rebind/restart based on mode text or sentinel positions.
+        // a live process is stuck unless the exact Beta pre-session policy
+        // above has established the bounded current-process observation.
         if (!snapshot.powerLogUsable) {
             return decision(RecoveryAction.WAIT_EXPECTED, "power-log-unbound-or-unusable", snapshot.nowMs)
         }

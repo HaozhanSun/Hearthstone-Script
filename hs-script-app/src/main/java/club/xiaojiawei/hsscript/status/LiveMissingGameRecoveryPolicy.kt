@@ -99,6 +99,27 @@ internal object LiveMissingGameRecoveryPolicy {
     fun mayRecoverPastReplaceCard(phaseIsReplaceCard: Boolean, authoritativeTerminalProof: Boolean): Boolean =
         !phaseIsReplaceCard || authoritativeTerminalProof
 
+    /**
+     * A normal startup transport may create the Hearthstone process before the
+     * client has produced its first current-session Power.log bytes. Keep the
+     * Beta deadline baseline during that pre-session interval, but never retain
+     * it once active-game, queue, terminal, or non-empty current-session proof
+     * exists.
+     */
+    fun shouldRetainArmedPreSessionDeadline(
+        exactBetaChannel: Boolean,
+        state: State,
+        gameProcessAlive: Boolean,
+        currentSessionPowerLog: Boolean,
+        powerLogLength: Long,
+        activeGame: Boolean,
+        activeMatchmaking: Boolean,
+        terminalState: Boolean,
+        authoritativeTerminalProof: Boolean,
+    ): Boolean = exactBetaChannel && gameProcessAlive && state.missingSinceMs > 0L &&
+        !activeGame && !activeMatchmaking && !terminalState && !authoritativeTerminalProof &&
+        (!currentSessionPowerLog || powerLogLength <= 0L)
+
     data class State(
         val missingSinceMs: Long = 0L,
         val attempts: Int = 0,

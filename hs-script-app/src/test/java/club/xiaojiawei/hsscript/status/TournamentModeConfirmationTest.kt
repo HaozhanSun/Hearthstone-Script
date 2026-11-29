@@ -14,6 +14,32 @@ import kotlin.test.assertTrue
 
 class TournamentModeConfirmationTest {
     @Test
+    fun `Casual title is distinct from Wild and ambiguous selector text is unknown`() {
+        assertEquals(
+            ObservedTournamentMode.CASUAL,
+            TournamentModeConfirmation.classifyModeTitle("休闲对战 选择套牌"),
+        )
+        assertEquals(
+            ObservedTournamentMode.WILD,
+            TournamentModeConfirmation.classifyModeTitle("狂野对战 选择套牌"),
+        )
+        assertEquals(
+            ObservedTournamentMode.UNKNOWN,
+            TournamentModeConfirmation.classifyModeTitle("狂野对战 休闲对战"),
+        )
+        assertEquals(
+            TournamentModeConfirmationState.MISMATCH,
+            TournamentModeConfirmation.evaluate(
+                expectedMode = RunModeEnum.CASUAL,
+                observation = observation("狂野对战 选择套牌"),
+                strategyId = PIRATE_WARRIOR,
+                strategyName = "海盗战 V2.5",
+                deckSlot = 2,
+            ).state,
+        )
+    }
+
+    @Test
     fun `configured format selector clicks do not send a cancel right click first`() {
         val source = Files.readString(moduleRoot().resolve(Path.of(
             "src", "main", "java", "club", "xiaojiawei", "hsscript", "strategy", "mode", "TournamentModeStrategy.kt",

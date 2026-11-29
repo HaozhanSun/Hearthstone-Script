@@ -168,6 +168,60 @@ class NoProgressWatchdogTest {
     }
 
     @Test
+    fun `beta bounds an exact pre-session client with empty Power log and preserves capture gaps`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            restartImmediatelyOnNoProgressTimeout = true,
+            recoverUnboundCurrentSessionNoProgress = true,
+        )
+        fun empty(now: Long, windowPresent: Boolean = true) = snapshot(
+            now = now,
+            screen = NoProgressWatchdog.ScreenExpectation.UNKNOWN,
+            powerLogUsable = false,
+            powerLogPath = "run/Power.log",
+            powerLogLength = 0L,
+            powerLogPosition = 0L,
+            windowPresent = windowPresent,
+        )
+
+        assertEquals(
+            "unbound-current-session-baseline",
+            watchdog.observe(empty(0L)).reason,
+        )
+        assertEquals(
+            NoProgressWatchdog.RecoveryAction.WAIT_EXPECTED,
+            watchdog.observe(empty(119_999L)).action,
+        )
+        assertEquals(
+            "unbound-current-session-authority-gap",
+            watchdog.observe(empty(120_000L, windowPresent = false)).reason,
+        )
+        val atBoundary = watchdog.observe(empty(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.RESTART, atBoundary.action)
+        assertEquals("unbound-current-session-timeout", atBoundary.reason)
+    }
+
+    @Test
+    fun `beta empty-log pre-session watchdog never overrides fresh matchmaking evidence`() {
+        val watchdog = NoProgressWatchdog(
+            noProgressTimeoutMs = 120_000L,
+            restartImmediatelyOnNoProgressTimeout = true,
+            recoverUnboundCurrentSessionNoProgress = true,
+        )
+        fun queue(now: Long) = snapshot(
+            now = now,
+            screen = NoProgressWatchdog.ScreenExpectation.MENU_OR_MATCHING,
+            powerLogUsable = false,
+            activeMatchmakingEvidence = true,
+        )
+
+        assertEquals("active-matchmaking-fenced", watchdog.observe(queue(0L)).reason)
+        val afterGrace = watchdog.observe(queue(120_000L))
+        assertEquals(NoProgressWatchdog.RecoveryAction.WAIT_EXPECTED, afterGrace.action)
+        assertEquals("active-matchmaking-fenced", afterGrace.reason)
+    }
+
+    @Test
     fun `confirmed loading with readable stagnant log only recovers after three minutes`() {
         val watchdog = NoProgressWatchdog()
         val loading = { now: Long ->
@@ -544,6 +598,8 @@ class NoProgressWatchdogTest {
         screenConfirmed: Boolean = false,
         powerLogPosition: Long = 0L,
         powerLogLength: Long = 0L,
+        windowPresent: Boolean = true,
+        activeMatchmakingEvidence: Boolean = false,
     ) = NoProgressWatchdog.Snapshot(
         nowMs = now,
         mode = "GAMEPLAY",
@@ -552,7 +608,7 @@ class NoProgressWatchdogTest {
         processAlive = processAlive,
         currentPid = currentPid,
         boundPid = boundPid,
-        windowPresent = true,
+        windowPresent = windowPresent,
         foregroundMatches = foregroundMatches,
         foregroundFailureCount = foregroundFailureCount,
         powerLogPath = powerLogPath,
@@ -562,6 +618,7 @@ class NoProgressWatchdogTest {
         powerLogAgeMs = now,
         powerLogUsable = powerLogUsable,
         authoritativeLiveMatch = authoritativeLiveMatch,
+        activeMatchmakingEvidence = activeMatchmakingEvidence,
         screenConfirmed = screenConfirmed || screen == NoProgressWatchdog.ScreenExpectation.ACTIVE_GAMEPLAY ||
             screen == NoProgressWatchdog.ScreenExpectation.OPPONENT_TURN ||
             screen == NoProgressWatchdog.ScreenExpectation.ANIMATION ||

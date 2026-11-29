@@ -681,41 +681,49 @@ object UpstreamScreenStateRecovery {
                     PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence()
                 val exactWindow = pid != null && currentHwnd == hwnd &&
                     GameUtil.isVerifiedCurrentGameWindow(authorizedCapture.gameWindow)
-                val hasSelectorOptions = selectorModalVisible ||
-                    StartupDeckModeNavigationPolicy.hasFreshWildSelectorEvidence(
+                val expectedMode = DeckStrategyManager.currentRunMode?.name
+                val configuredTargetVisible = expectedMode?.let {
+                    TournamentModeConfirmation.hasConfiguredModeSelectorControlAtConfiguredTarget(
+                        capture.image, it,
+                    )
+                } == true
+                val hasSelectorOptions = selectorModalVisible && expectedMode == "WILD" ||
+                    StartupDeckModeNavigationPolicy.hasFreshConfiguredSelectorEvidence(
                         screenKind = detection.kind.code,
                         modalVisible = blockingModalVisible,
-                        wildTargetLabelVisible = detection.evidence ==
+                        configuredTargetLabelVisible = configuredTargetVisible || detection.evidence ==
                             "mode-selector-centered-modal-with-standard-and-wild-target-label",
+                        expectedMode = expectedMode,
                         ocrText = ocrText,
                     )
                 val priorMismatchProof = pid != null && StartupInputReadiness.isDeckSelectionModeNavigationReady(
-                    pid, hwnd, expectedMode = "WILD",
+                    pid, hwnd, expectedMode = expectedMode,
                 )
                 val selectorProofRecorded = pid != null && exactWindow &&
                     (priorMismatchProof || selectorModalVisible) &&
                     !currentSessionReady && !activeGame && !activeQueueEvidence && !terminal &&
                     stateStillCurrent() && WorkTimeListener.working && !PauseStatus.isPause &&
-                    StartupInputReadiness.recordWildModeSelectorControl(
+                    expectedMode != null && StartupInputReadiness.recordConfiguredModeSelectorControl(
                         pid = pid,
                         hwnd = hwnd,
                         confidence = detection.confidence,
                         modalVisible = blockingModalVisible || selectorModalVisible,
-                        wildAndStandardOptionsVisible = hasSelectorOptions,
+                        configuredMode = expectedMode,
+                        configuredModeOptionVisible = hasSelectorOptions,
                         structuralSelectorVisualVisible = selectorModalVisible,
                     )
                 val selected = selectorProofRecorded && stateStillCurrent() &&
                     !WarEx.inWar && !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
                     !LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() &&
                     !GameUtil.isTerminalGameState() &&
-                    TournamentModeStrategy.selectWildFromVerifiedModeSelector()
+                    TournamentModeStrategy.selectConfiguredModeFromVerifiedModeSelector()
                 startupClassificationOnly = true
                 log.warn {
                     "STARTUP_DECK_MODE_NAVIGATION stage=FRESH_SELECTOR_CAPTURE " +
-                        "decision=${if (selected) "WILD_SELECTED" else "BLOCKED"} " +
+                        "decision=${if (selected) "CONFIGURED_MODE_SELECTED" else "BLOCKED"} " +
                         "reason=${when {
-                            selected -> "fresh-selector-visible-wild-option"
-                            !hasSelectorOptions -> "wild-and-standard-options-not-both-visible"
+                             selected -> "fresh-selector-visible-configured-option"
+                             !hasSelectorOptions -> "configured-selector-option-not-proven"
                             !priorMismatchProof && !selectorModalVisible -> "prior-opposite-mode-deck-proof-missing-or-expired"
                             !exactWindow -> "exact-window-not-verified"
                             activeGame -> "active-game"
@@ -3706,7 +3714,7 @@ object UpstreamScreenStateRecovery {
         } else null,
     ): Boolean = detection?.kind == ScreenKind.DECK_SELECTION &&
         ScreenWatchdog.hasEnabledDeckSelectionStartButton(image) &&
-        expectedMode in setOf("STANDARD", "WILD") && observedMode in setOf("STANDARD", "WILD") &&
+        expectedMode in setOf("STANDARD", "WILD", "CASUAL") && observedMode in setOf("STANDARD", "WILD", "CASUAL") &&
         observedMode != expectedMode
 
     private fun shouldAttemptReconnect(now: Long): Boolean {

@@ -60,6 +60,7 @@ internal object BetaScreenRecoveryService {
         restartImmediatelyOnNoProgressTimeout = true,
         recoverUnconfirmedCurrentSessionNoProgress = true,
         recoverMenuOrMatchingNoProgress = true,
+        recoverUnboundCurrentSessionNoProgress = true,
     )
     /** RC and non-Beta channels retain the legacy optional watchdog policy. */
     private val legacyNoProgressWatchdog = NoProgressWatchdog()
@@ -1292,7 +1293,21 @@ internal object BetaScreenRecoveryService {
             }
             return
         }
-        missingGameRecoveryState = LiveMissingGameRecoveryPolicy.State()
+        val retainArmedPreSessionDeadline = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+            LiveMissingGameRecoveryPolicy.shouldRetainArmedPreSessionDeadline(
+                exactBetaChannel = true,
+                state = missingGameRecoveryState,
+                gameProcessAlive = true,
+                currentSessionPowerLog = powerLogIsCurrentSession,
+                powerLogLength = powerLogLength,
+                activeGame = liveMatch,
+                activeMatchmaking = activeMatchmakingScreen,
+                terminalState = terminal,
+                authoritativeTerminalProof = authoritativeTerminalPowerLog,
+            )
+        if (!retainArmedPreSessionDeadline) {
+            missingGameRecoveryState = LiveMissingGameRecoveryPolicy.State()
+        }
         missingGameExhaustionNotified = false
         if (shouldDeferStartupFailureRecovery(startupChainActive, dialog != null)) {
             log.debug {
@@ -1767,7 +1782,10 @@ internal object BetaScreenRecoveryService {
             val tokenCurrent = betaMissingGameRecoveryDeadline.isCurrent(deadlineToken)
             val generationCurrent = isStartupFailureGenerationCurrent(recoveryGeneration)
             val state = synchronized(missingGameRecoveryAccountingLock) {
-                missingGameRecoveryState
+                val current = missingGameRecoveryState
+                val normalized = normalizeMissingGameRecoveryDeadlineBaseline(current, handoffAtMs)
+                if (normalized != current) missingGameRecoveryState = normalized
+                normalized
             }
             if (!tokenCurrent || !generationCurrent) {
                 log.debug {
@@ -1775,14 +1793,6 @@ internal object BetaScreenRecoveryService {
                         "reason=${if (!tokenCurrent) "stale-deadline-token" else "stale-startup-generation"} " +
                         "token=$deadlineToken tokenCurrent=$tokenCurrent generationCurrent=$generationCurrent " +
                         "handoffAtMs=$handoffAtMs stateMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts}"
-                }
-                return@arm
-            }
-            if (state.missingSinceMs != handoffAtMs) {
-                log.warn {
-                    "BETA_MISSING_GAME_RECOVERY_DEADLINE_DEFERRED " +
-                        "reason=baseline-changed handoffAtMs=$handoffAtMs " +
-                        "stateMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts} token=$deadlineToken"
                 }
                 return@arm
             }
@@ -2085,6 +2095,26 @@ internal object BetaScreenRecoveryService {
     internal fun acceptMissingGameRecoveryHandoffForTest(nowMs: Long): Boolean =
         acceptMissingGameRecoveryHandoff(nowMs)
 
+    /** Production callback seam: the accepted handoff owns the due-time baseline. */
+    internal fun normalizeMissingGameRecoveryDeadlineBaselineForTest(
+        state: LiveMissingGameRecoveryPolicy.State,
+        handoffAtMs: Long,
+    ): LiveMissingGameRecoveryPolicy.State = normalizeMissingGameRecoveryDeadlineBaseline(state, handoffAtMs)
+
+    private fun normalizeMissingGameRecoveryDeadlineBaseline(
+        state: LiveMissingGameRecoveryPolicy.State,
+        handoffAtMs: Long,
+    ): LiveMissingGameRecoveryPolicy.State = if (state.attempts == 0 && state.missingSinceMs != handoffAtMs) {
+        log.debug {
+            "BETA_MISSING_GAME_RECOVERY_DEADLINE_BASELINE_REBASED " +
+                "handoffAtMs=$handoffAtMs priorMissingSinceMs=${state.missingSinceMs} attempts=${state.attempts} " +
+                "reason=authoritative-handoff-deadline"
+        }
+        state.copy(missingSinceMs = handoffAtMs)
+    } else {
+        state
+    }
+
     /** Production-consumer seam for stale startup-activity re-arm coverage. */
     internal fun startupHandoffActivityDefersForTest(now: Long): Boolean =
         startupHandoffActivity.shouldDeferNoProgress(
@@ -2321,6 +2351,8 @@ internal object BetaScreenRecoveryService {
                     WarEx.war.currentPhase == WarPhaseEnum.REPLACE_CARD,
                 screenConfirmed = screenConfirmed,
                 verifiedTerminalEvidence = PowerLogListener.hasVerifiedCurrentGameTerminalOutcome(),
+                activeMatchmakingEvidence = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                    visualObservation?.screen == "MATCHMAKING",
                 paddlexInitializing = runCatching {
                     OcrRuntime.currentProvider() == OcrProviderKind.PADDLEX &&
                         !PowerLogListener.replayingExistingLog && powerLogLength == 0L

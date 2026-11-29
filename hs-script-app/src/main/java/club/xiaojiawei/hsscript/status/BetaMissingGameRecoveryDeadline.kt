@@ -67,6 +67,10 @@ internal class BetaMissingGameRecoveryDeadline(
         armedToken
     }
 
+    /** The same boundary used by [arm]; exposed only for deterministic policy tests. */
+    internal fun isDueForTest(handoffAtMs: Long, nowMs: Long): Boolean =
+        nowMs >= handoffAtMs + graceMs
+
     fun isCurrent(candidate: Long): Boolean = synchronized(lock) { token == candidate }
 
     internal fun currentTokenForTest(): Long = synchronized(lock) { token }
