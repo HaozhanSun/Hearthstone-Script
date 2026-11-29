@@ -97,7 +97,9 @@ class InstanceIdentityIsolationTest {
             "hs-script-app/src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt",
         ))
         assertTrue(mainController.contains("WorkTimeListener.requestStart()"))
-        assertTrue(mainController.contains("START_REQUEST_ACCEPTED source=main-ui"))
+        assertTrue(mainController.contains("START_REQUEST_ACCEPTED source=\$source decision=\$decision"))
+        assertTrue(mainController.contains("requestStart(\"main-ui\")"))
+        assertTrue(mainController.contains("requestStart(\"beta-selector-manual-test\")"))
         assertTrue(mainController.contains("STARTUP_RUN_WINDOW_MINUTES"))
         val application = Files.readString(root.resolve(
             "hs-script-app/src/main/java/club/xiaojiawei/hsscript/MainApplication.kt",
