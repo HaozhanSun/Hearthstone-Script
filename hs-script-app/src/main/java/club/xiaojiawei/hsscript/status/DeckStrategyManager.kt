@@ -118,6 +118,10 @@ object DeckStrategyManager {
         set(value) {
             currentRunModeProperty.set(value)
             refreshRuntimeSelectionSnapshot("user-mode-change")
+            if (currentRunMode == RunModeEnum.CASUAL) {
+                club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
+                    .cancelForNonRankedMode()
+            }
         }
         get():RunModeEnum? {
             return if (isScheduleOverrideActive()) {

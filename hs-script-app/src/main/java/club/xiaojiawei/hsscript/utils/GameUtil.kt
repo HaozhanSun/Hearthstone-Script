@@ -843,6 +843,13 @@ object GameUtil {
         mandatoryRank: Boolean = false,
         rankSurrenderCapability: MulliganRankDispatchBarrier.SurrenderCapability? = null,
     ): Boolean {
+        if (mandatoryRank && !SurrenderPolicy.isRankEnforcementApplicable()) {
+            log.warn {
+                "RANK_SURRENDER_BLOCKED reason=selected-casual-mode " +
+                    "action=CONTINUE_GAME dispatch=false recovery=false"
+            }
+            return false
+        }
         if (PowerLogListener.replayingExistingLog) {
             log.info { "Power.log恢复回放：跳过历史投降请求" }
             return false
@@ -948,6 +955,15 @@ object GameUtil {
                                 "ordinaryInput=false requeue=false"
                         }
                         return true
+                    }
+                    if (mandatoryRank && !SurrenderPolicy.isRankEnforcementApplicable()) {
+                        stopSurrenderTask()
+                        MandatoryRankSurrenderGuard.cancelForNonRankedMode()
+                        log.warn {
+                            "RANK_SURRENDER_RECOVERY_CANCELLED reason=selected-casual-mode " +
+                                "action=CONTINUE_GAME dispatch=false retry=false"
+                        }
+                        return@scheduleWithFixedDelay
                     }
                     if (stopForTerminalState("before-inspection")) return@scheduleWithFixedDelay
                     if (surrenderStopRequested.get()) return@scheduleWithFixedDelay

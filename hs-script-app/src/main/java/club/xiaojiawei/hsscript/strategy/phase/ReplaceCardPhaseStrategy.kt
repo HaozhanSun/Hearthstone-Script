@@ -176,6 +176,19 @@ object ReplaceCardPhaseStrategy : AbstractPhaseStrategy() {
             log.info { "E2E恢复回放：跳过历史换牌点击，等待实时日志继续" }
             return
         }
+        if (!SurrenderPolicy.isRankEnforcementApplicable()) {
+            if (!rankPreflightStarted.compareAndSet(false, true)) return
+            club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.cancelForNonRankedMode()
+            mulliganInputConfirmed.set(true)
+            rankSurrenderRequested.set(false)
+            cancelAllTask()
+            log.info {
+                "MULLIGAN_RANK_PREFLIGHT_SKIPPED reason=selected-casual-mode " +
+                    "barrier=false action=CONTINUE_MULLIGAN"
+            }
+            scheduleMulliganAction()
+            return
+        }
         if (!rankPreflightStarted.compareAndSet(false, true)) {
             log.info {
                 "MULLIGAN_RANK_PREFLIGHT_START_IGNORED reason=duplicate-own-input " +
@@ -200,8 +213,9 @@ object ReplaceCardPhaseStrategy : AbstractPhaseStrategy() {
 
     /** Queue normal Mulligan work only after this game's fresh rank decision opens the barrier. */
     private fun scheduleMulliganAction() {
-        if (MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.ELIGIBLE ||
-            !SurrenderPolicy.currentRankContinueAuthorized()
+        if (SurrenderPolicy.isRankEnforcementApplicable() &&
+            (MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.ELIGIBLE ||
+                !SurrenderPolicy.currentRankContinueAuthorized())
         ) {
             log.warn {
                 "MULLIGAN_ACTION_QUEUE_BLOCKED reason=rank-barrier-not-eligible " +
@@ -211,7 +225,9 @@ object ReplaceCardPhaseStrategy : AbstractPhaseStrategy() {
             return
         }
         val scheduled = changeCardScheduled.tryReserve()
-        log.info { "自动换牌线程调度结果：$scheduled rankBarrier=ELIGIBLE" }
+        log.info {
+            "自动换牌线程调度结果：$scheduled rankBarrier=${MulliganRankDispatchBarrier.currentState()}"
+        }
         if (!scheduled) return
         val skipMulliganSurrender =
             System.getProperty("hs.script.e2e.skip-mulligan-surrender") == "true"
@@ -501,6 +517,7 @@ object ReplaceCardPhaseStrategy : AbstractPhaseStrategy() {
      * one-shot mandatory surrender used after exhausted rank OCR.
      */
     internal fun requireUnresolvedRankSurrenderCapability(): MulliganRankDispatchBarrier.SurrenderCapability? {
+        if (!SurrenderPolicy.isRankEnforcementApplicable()) return null
         val ticket = when (MulliganRankDispatchBarrier.currentState()) {
             MulliganRankDispatchBarrier.State.IDLE ->
                 MulliganRankDispatchBarrier.beginCurrentGame().also { rankBarrierTicket = it }
@@ -512,7 +529,8 @@ object ReplaceCardPhaseStrategy : AbstractPhaseStrategy() {
 
     /** Guard every mulligan click against a late rank decision or phase exit. */
     internal fun isMulliganActionStillAllowed(): Boolean =
-        isRankPreflightEligible() && SurrenderPolicy.currentRankContinueAuthorized()
+        isRankPreflightEligible() &&
+            (!SurrenderPolicy.isRankEnforcementApplicable() || SurrenderPolicy.currentRankContinueAuthorized())
 
     override fun dealTagChangeThenIsOver(line: String, tagChangeEntity: TagChangeEntity): Boolean {
         flushPendingMulliganInputs()

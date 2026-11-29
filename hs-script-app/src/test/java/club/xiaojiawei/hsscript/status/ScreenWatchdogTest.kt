@@ -5,6 +5,8 @@ import club.xiaojiawei.hsscript.ocr.OcrProviderMode
 import club.xiaojiawei.hsscript.ocr.PaddleXOcrCancelledException
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.utils.ConfigUtil
+import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -19,6 +21,7 @@ class ScreenWatchdogTest {
     private val originalWatchdogEnabled = ConfigUtil.getBoolean(ConfigEnum.SCREEN_WATCHDOG_ENABLED)
     private val originalSettingsProvider = OcrRuntime.settingsProvider
     private val originalProviderModeProvider = OcrRuntime.providerModeProvider
+    private val originalRunMode = DeckStrategyManager.currentRunMode
 
     @Test
     fun `upstream screen watchdog remains available when beta recovery is off`() {
@@ -78,6 +81,25 @@ class ScreenWatchdogTest {
         ConfigUtil.putBoolean(ConfigEnum.SCREEN_WATCHDOG_ENABLED, originalWatchdogEnabled, store = false)
         OcrRuntime.settingsProvider = originalSettingsProvider
         OcrRuntime.providerModeProvider = originalProviderModeProvider
+        DeckStrategyManager.currentRunMode = originalRunMode
+    }
+
+    @Test
+    fun `casual mandatory rank watchdog exits without capture or surrender recovery`() {
+        DeckStrategyManager.currentRunMode = RunModeEnum.CASUAL
+        var captures = 0
+        val observation = ScreenWatchdog.inspectForSurrender(
+            state = "mode=GAMEPLAY|inWar=true|warPhase=GAME_TURN",
+            attempts = 1,
+            mandatoryRankSurrender = true,
+            captureProvider = { captures++; BufferedImage(1920, 1080, BufferedImage.TYPE_INT_RGB) },
+            ocrProvider = { error("OCR must not run for Casual rank recovery") },
+        )
+
+        assertEquals(0, captures)
+        assertEquals(ScreenWatchdogKind.GAMEPLAY, observation.kind)
+        assertEquals(ScreenWatchdogRecoveryAction.STOP_SURRENDER_AND_RESUME_GAMEPLAY, observation.action)
+        assertEquals("rank-surrender-disabled-for-casual", observation.reason)
     }
 
     @Test

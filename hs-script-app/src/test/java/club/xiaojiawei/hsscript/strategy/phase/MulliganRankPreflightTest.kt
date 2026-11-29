@@ -9,6 +9,9 @@ import club.xiaojiawei.hsscript.status.surrender.NeverSurrenderPolicy
 import club.xiaojiawei.hsscript.status.surrender.PersistentStreakSnapshot
 import club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy
 import club.xiaojiawei.hsscript.status.surrender.SurrenderRuleResult
+import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -25,10 +28,38 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MulliganRankPreflightTest {
 
+    private val originalRunMode = DeckStrategyManager.currentRunMode
+
     @BeforeEach
     fun resetPauseState() {
         PauseStatus.isPause = false
         MulliganRankDispatchBarrier.resetForTest()
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    fun restoreRunMode() {
+        DeckStrategyManager.currentRunMode = originalRunMode
+        SurrenderPolicy.resetForNewGame()
+    }
+
+    @Test
+    fun `casual mulligan bypasses rank eligibility barrier while constructed modes retain it`() {
+        MulliganRankDispatchBarrier.beginCurrentGame()
+        club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.begin("casual-transition")
+        DeckStrategyManager.currentRunMode = RunModeEnum.CASUAL
+        assertFalse(SurrenderPolicy.isRankEnforcementApplicable())
+        assertEquals(MulliganRankDispatchBarrier.State.IDLE, MulliganRankDispatchBarrier.currentState())
+        assertFalse(club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isPending())
+        assertFalse(SurrenderPolicy.isRankInspectionEligible(true, WarPhaseEnum.REPLACE_CARD))
+        assertTrue(SurrenderPolicy.currentRankContinueAuthorized())
+        assertFalse(SurrenderPolicy.mandatoryRankSurrenderPending())
+        assertEquals(null, SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = false))
+
+        DeckStrategyManager.currentRunMode = RunModeEnum.STANDARD
+        assertTrue(SurrenderPolicy.isRankEnforcementApplicable())
+        assertTrue(SurrenderPolicy.isRankInspectionEligible(true, WarPhaseEnum.REPLACE_CARD))
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+        assertEquals("rank-eligibility-not-resolved", SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = false))
     }
 
     @Test

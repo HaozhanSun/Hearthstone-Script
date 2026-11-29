@@ -31,6 +31,18 @@ class MandatoryRankSurrenderGuardTest {
     }
 
     @Test
+    fun `casual mode cancellation releases stale rank recovery barrier`() {
+        MulliganRankDispatchBarrier.beginCurrentGame()
+        MandatoryRankSurrenderGuard.begin("casual-regression")
+
+        assertTrue(MandatoryRankSurrenderGuard.cancelForNonRankedMode())
+        assertFalse(MandatoryRankSurrenderGuard.isPending())
+        assertFalse(MandatoryRankSurrenderGuard.isTerminalCleanupPending())
+        assertEquals(MulliganRankDispatchBarrier.State.IDLE, MulliganRankDispatchBarrier.currentState())
+        assertFalse(MandatoryRankSurrenderGuard.cancelForNonRankedMode())
+    }
+
+    @Test
     fun `only complete current game local outcome is terminal overlay authority`() {
         val wasReplaying = PowerLogListener.replayingExistingLog
         val oldLocalGameId = WarEx.war.me.gameId

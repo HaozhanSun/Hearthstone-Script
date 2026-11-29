@@ -4,7 +4,9 @@ import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.status.surrender.CurrentRankDetector
 import club.xiaojiawei.hsscript.status.surrender.PersistentStreakSnapshot
 import club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy
+import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import java.awt.Rectangle
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertEquals
@@ -13,6 +15,25 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class GameUtilSurrenderGuardTest {
+
+    @Test
+    fun casualModeRejectsMandatoryRankDispatchAtTheRealSurrenderExecutor() {
+        val previousMode = DeckStrategyManager.currentRunMode
+        val wasReplaying = club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog
+        try {
+            DeckStrategyManager.currentRunMode = RunModeEnum.CASUAL
+            club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog = false
+            WarEx.surrenderRequested = false
+
+            assertFalse(GameUtil.surrender(reason = "rank-ocr-unresolved", mandatoryRank = true))
+            assertFalse(WarEx.surrenderRequested)
+            assertFalse(SurrenderPolicy.mandatoryRankSurrenderPending())
+        } finally {
+            DeckStrategyManager.currentRunMode = previousMode
+            club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog = wasReplaying
+            WarEx.surrenderRequested = false
+        }
+    }
 
     @Test
     fun rejectsUnknownModeWithoutActiveWar() {

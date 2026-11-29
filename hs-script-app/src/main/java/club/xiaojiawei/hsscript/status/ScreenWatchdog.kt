@@ -192,6 +192,20 @@ object ScreenWatchdog {
         },
         ocrProvider: (BufferedImage) -> String = ::runOCR,
     ): ScreenWatchdogObservation {
+        if (mandatoryRankSurrender && !club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy.isRankEnforcementApplicable()) {
+            log.warn {
+                "SCREEN_WATCHDOG_RANK_RECOVERY_BLOCKED reason=selected-casual-mode " +
+                    "action=STOP_SURRENDER_AND_RESUME_GAMEPLAY dispatch=false capture=false"
+            }
+            return ScreenWatchdogObservation(
+                kind = ScreenWatchdogKind.GAMEPLAY,
+                action = ScreenWatchdogRecoveryAction.STOP_SURRENDER_AND_RESUME_GAMEPLAY,
+                ocrText = "",
+                screenshotPath = null,
+                provider = "NONE",
+                reason = "rank-surrender-disabled-for-casual",
+            )
+        }
         // Keep the established watchdog as a separate, rename-only upstream
         // implementation.  The additive Beta capture/state heuristics must
         // not leak into a runtime with the Beta extension switch turned off.

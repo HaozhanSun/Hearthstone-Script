@@ -208,6 +208,26 @@ object MandatoryRankSurrenderGuard {
     fun isPending(): Boolean = pending
     fun isRecoveryUncertain(): Boolean = pending && recoveryUncertain
 
+    /** A selected Casual run cannot have a constructed-rank surrender in flight. */
+    @Synchronized
+    fun cancelForNonRankedMode(): Boolean {
+        val rankGuardPending = pending
+        val rankBarrierPending = MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
+        if (!rankGuardPending && !rankBarrierPending) return false
+        pending = false
+        recoveryUncertain = false
+        activeCapability = null
+        pendingGameIdentity = null
+        // A terminal cleanup may belong to an ordinary completed game. Clear
+        // it only when it was attached to the rank surrender being cancelled.
+        if (rankGuardPending) {
+            activeTerminalCleanupCapability = null
+            terminalCleanupPending = false
+        }
+        MulliganRankDispatchBarrier.resetForNewGame()
+        return true
+    }
+
     /** Rank state belongs to a live game; a confirmed missing process invalidates that game's cached ticket. */
     @Synchronized
     fun resetForNoGameProcess(gameProcessAlive: Boolean): Boolean {

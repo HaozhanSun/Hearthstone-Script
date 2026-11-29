@@ -135,6 +135,10 @@ private data class SurrenderRule(
  */
 object SurrenderPolicy {
 
+    /** Rank-floor enforcement is a constructed-ladder policy, never a Casual policy. */
+    internal fun isRankEnforcementApplicable(): Boolean =
+        DeckStrategyManager.currentRunMode != club.xiaojiawei.hsscriptbase.enums.RunModeEnum.CASUAL
+
     /**
      * A temporary rank exception exists only while the explicitly enabled,
      * full-duration Beta Debug Run lease is live. It must not inherit a
@@ -572,7 +576,7 @@ object SurrenderPolicy {
 
     /** Keep every generic surrender policy subordinate to a verified eligible rank. */
     private fun skipGenericSurrenderForEligibleRank(stage: SurrenderCheckStage): Boolean {
-        if (!currentRankContinueAuthorized()) return false
+        if (!isRankEnforcementApplicable() || !currentRankContinueAuthorized()) return false
         log.info {
             "SURRENDER_POLICY_SKIPPED reason=verified-rank-eligibility stage=${stage.name} " +
                 "action=CONTINUE surrender=false dispatch=false retry=false"
@@ -586,10 +590,10 @@ object SurrenderPolicy {
      * this game's rank barrier has positively authorized continuation.
      */
     internal fun mandatoryRankSurrenderPending(): Boolean =
-        MulliganRankDispatchBarrier.currentState() in setOf(
+        isRankEnforcementApplicable() && (MulliganRankDispatchBarrier.currentState() in setOf(
             MulliganRankDispatchBarrier.State.PENDING,
             MulliganRankDispatchBarrier.State.SURRENDER_REQUIRED,
-        ) || MandatoryRankSurrenderGuard.isPending()
+        ) || MandatoryRankSurrenderGuard.isPending())
 
     private fun deferForMandatoryRankSurrender(stage: SurrenderCheckStage): Boolean {
         if (!mandatoryRankSurrenderPending()) return false
@@ -604,8 +608,8 @@ object SurrenderPolicy {
 
     /** Common executor guard for direct GameUtil.surrender callers and stale requests. */
     internal fun surrenderDispatchBlockReason(mandatoryRank: Boolean): String? = when {
-        currentRankContinueAuthorized() -> "verified-rank-eligibility"
-        !rankCheckCompleted && !mandatoryRank -> "rank-eligibility-not-resolved"
+        isRankEnforcementApplicable() && currentRankContinueAuthorized() -> "verified-rank-eligibility"
+        isRankEnforcementApplicable() && !rankCheckCompleted && !mandatoryRank -> "rank-eligibility-not-resolved"
         else -> null
     }
 
@@ -861,6 +865,13 @@ object SurrenderPolicy {
      */
     @Synchronized
     fun evaluateCurrentRankBeforeMulligan(): SurrenderRuleResult? {
+        if (!isRankEnforcementApplicable()) {
+            log.info {
+                "RANK_POLICY_SKIP reason=selected-casual-mode action=CONTINUE rankDetector=false " +
+                    "surrender=false barrier=false"
+            }
+            return null
+        }
         // The rank preflight is complete after the first allowed, blocked, or
         // surrendering decision. Later Power.log bursts must not re-enter the
         // streak guard or replay the same continuation decision.
@@ -1216,6 +1227,7 @@ object SurrenderPolicy {
      * exception is rechecked at every hand-off and expires fail-closed.
      */
     internal fun currentRankContinueAuthorized(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isRankEnforcementApplicable()) return true
         if (!rankContinueAuthorized) return false
         val guard = temporaryRankOverrideGuard ?: return true
         val lease = temporaryRankOverrideLease ?: return false
@@ -1338,7 +1350,7 @@ object SurrenderPolicy {
      * transition-screen HUD numbers cannot become a surrender decision.
      */
     internal fun isRankInspectionEligible(inWar: Boolean, phase: WarPhaseEnum): Boolean =
-        inWar && phase in PRE_MULLIGAN_PHASES
+        isRankEnforcementApplicable() && inWar && phase in PRE_MULLIGAN_PHASES
 
     internal fun currentRankInspectionState(): RankInspectionState = rankInspectionState
 
