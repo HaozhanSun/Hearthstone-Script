@@ -8,9 +8,9 @@ or clicks the game.
 Example from the deployed Beta runtime:
 
 ```powershell
-.set-beta-selector.ps1 -Mode CASUAL -Strategy ElementalMageMcts
-.set-beta-selector.ps1 -Mode CASUAL -Strategy PirateWarriorMcts
-.set-beta-selector.ps1 -Mode CASUAL -Strategy PirateDemonHunterMcts
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy ElementalMageMcts
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateWarriorMcts
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateDemonHunterMcts
 ```
 
 The three strategy names are a closed allowlist. The command reads the current
