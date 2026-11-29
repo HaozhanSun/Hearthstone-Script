@@ -23,6 +23,8 @@ internal class EventQuestOverlayRecoveryPolicy(
         val stableForMs: Long = FIRST_STAGE_DELAY_MS,
         val automationRunId: Long = 0L,
         val semanticScreenIdentity: String = "EVENT_QUEST_OVERLAY",
+        /** Stable capture identity for one exact client window and semantic screen. */
+        val recoveryIdentity: String? = null,
     )
 
     data class Decision(val action: Action, val clickNumber: Int, val reason: String)
@@ -32,6 +34,7 @@ internal class EventQuestOverlayRecoveryPolicy(
     private var restartIssued = false
     private var restartScope: String? = null
     private var restartCount = 0
+    private var firstStageIdentity: String? = null
 
     @Synchronized
     fun observe(evidence: Evidence): Decision {
@@ -61,14 +64,19 @@ internal class EventQuestOverlayRecoveryPolicy(
                 "overlay-absent-safe-transition-unverified",
             )
         }
+        val nextFirstStageIdentity = "${evidence.automationRunId}|${evidence.recoveryIdentity ?: evidence.semanticScreenIdentity}"
+        if (firstStageIdentity != nextFirstStageIdentity) {
+            // A new PID/HWND/screen is a new incident. Never inherit prior
+            // clicks or a completed timer from another client/window/screen.
+            reset()
+            firstStageIdentity = nextFirstStageIdentity
+        }
         if (restartIssued) return Decision(Action.STOP, clicksAttempted, "restart-already-issued")
 
         val stableForMs = evidence.stableForMs.coerceAtLeast(0L)
         val firstSeenAtMs = evidence.nowMs - stableForMs
         if (firstStageStartedAt <= 0L) firstStageStartedAt = firstSeenAtMs
-        if (firstStageStartedAt != firstSeenAtMs && clicksAttempted == 0) {
-            firstStageStartedAt = firstSeenAtMs
-        }
+        else firstStageStartedAt = minOf(firstStageStartedAt, firstSeenAtMs)
         if (evidence.nowMs - firstStageStartedAt < FIRST_STAGE_DELAY_MS) {
             return Decision(Action.WAIT_AND_REPROBE, clicksAttempted, "first-stage-minute-pending")
         }
@@ -105,6 +113,7 @@ internal class EventQuestOverlayRecoveryPolicy(
         firstStageStartedAt = 0L
         secondStageStartedAt = 0L
         restartIssued = false
+        firstStageIdentity = null
     }
 
     companion object {
@@ -115,6 +124,20 @@ internal class EventQuestOverlayRecoveryPolicy(
     }
 
     private var firstStageStartedAt = 0L
+}
+
+/** Production consumer seam: bind the policy clock to the exact process/window/screen being probed. */
+internal object EventQuestOverlayRecoveryObserver {
+    fun observe(
+        policy: EventQuestOverlayRecoveryPolicy,
+        evidence: EventQuestOverlayRecoveryPolicy.Evidence,
+        processId: Long,
+        windowId: String,
+    ): EventQuestOverlayRecoveryPolicy.Decision = policy.observe(
+        evidence.copy(
+            recoveryIdentity = "pid=$processId|hwnd=$windowId|${evidence.semanticScreenIdentity}",
+        ),
+    )
 }
 
 internal object EventQuestOverlayRecoveryContextPolicy {

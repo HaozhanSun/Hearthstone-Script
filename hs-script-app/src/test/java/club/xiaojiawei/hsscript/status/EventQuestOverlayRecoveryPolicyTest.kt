@@ -1081,6 +1081,67 @@ class EventQuestOverlayRecoveryPolicyTest {
         assertEquals(null, StartupQuestOverlayDismissPolicy.topLeftPixel(Rectangle(0, 0, 0, 1080)))
     }
 
+    @Test
+    fun `startup reprobes keep the first-seen timer only for the same client window and screen`() {
+        val policy = EventQuestOverlayRecoveryPolicy()
+        fun observe(
+            now: Long,
+            pid: Long = 29476L,
+            hwnd: String = "native@0x1234",
+            runId: Long = 41L,
+        ) =
+            EventQuestOverlayRecoveryObserver.observe(
+                policy = policy,
+                evidence = evidence(
+                    nowMs = now,
+                    stableForMs = 0L, // startup probes restart their local timer at every capture
+                    automationRunId = runId,
+                    semanticScreenIdentity = "EVENT_QUEST_OVERLAY|mode=LOGIN|phase=FILL_DECK",
+                ),
+                processId = pid,
+                windowId = hwnd,
+            )
+
+        assertEquals(EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE, observe(10_000L).action)
+        assertEquals(EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE, observe(40_000L).action)
+        assertEquals(
+            EventQuestOverlayRecoveryPolicy.Action.CLICK_TOP_LEFT,
+            observe(70_000L).action,
+            "same PID/HWND/screen must mature the original 60-second clock even when every probe reports stableForMs=0",
+        )
+
+        assertEquals(
+            EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE,
+            observe(71_000L, pid = 29477L).action,
+            "a replacement client PID starts a fresh timer and click sequence",
+        )
+        assertEquals(
+            EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE,
+            observe(72_000L, pid = 29477L, hwnd = "native@0x5678").action,
+            "a changed HWND is a distinct recovery incident",
+        )
+        assertEquals(
+            EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE,
+            EventQuestOverlayRecoveryObserver.observe(
+                policy,
+                evidence(
+                    nowMs = 73_000L,
+                    stableForMs = 0L,
+                    automationRunId = 41L,
+                    semanticScreenIdentity = "EVENT_QUEST_OVERLAY|mode=TOURNAMENT|phase=FILL_DECK",
+                ),
+                29477L,
+                "native@0x5678",
+            ).action,
+            "a changed semantic screen starts a fresh timer",
+        )
+        assertEquals(
+            EventQuestOverlayRecoveryPolicy.Action.WAIT_AND_REPROBE,
+            observe(74_000L, pid = 29477L, hwnd = "native@0x5678", runId = 42L).action,
+            "a new automation run starts a fresh timer",
+        )
+    }
+
     private fun evidence(
         nowMs: Long,
         stableForMs: Long = EventQuestOverlayRecoveryPolicy.FIRST_STAGE_DELAY_MS,

@@ -3991,8 +3991,9 @@ object UpstreamScreenStateRecovery {
                     working = WorkTimeListener.working,
                     paused = PauseStatus.isPause,
                 )
-                val decision = eventQuestOverlayRecoveryPolicy.observe(
-                    EventQuestOverlayRecoveryPolicy.Evidence(
+                val decision = EventQuestOverlayRecoveryObserver.observe(
+                    policy = eventQuestOverlayRecoveryPolicy,
+                    evidence = EventQuestOverlayRecoveryPolicy.Evidence(
                         nowMs = System.currentTimeMillis(), captureTrusted = captureTrusted,
                         exactQuestOverlay = exactOverlay,
                         safeMenuOrDeckState = eventQuestSafeContext(
@@ -4011,6 +4012,8 @@ object UpstreamScreenStateRecovery {
                         semanticScreenIdentity = "EVENT_QUEST_OVERLAY|mode=${Mode.currMode?.name ?: "UNKNOWN"}" +
                             "|phase=${WarEx.war.currentPhase?.name ?: "UNKNOWN"}",
                     ),
+                    processId = expectedPid,
+                    windowId = expectedWindow.toString(),
                 )
                 StartupQuestOverlayRecoveryFence.recordObservation()
                 log.warn {
