@@ -63,7 +63,16 @@ internal object DeckSelectionInputPermit {
         return current.compareAndSet(permit, null)
     }
 
-    internal fun resetForTest() {
+    /**
+     * Invalidate a selection transaction before starting a replacement or
+     * abandoning Start for a safety veto.  A later direct Start must never
+     * reuse an older same-client permit.
+     */
+    fun invalidate() {
         current.set(null)
+    }
+
+    internal fun resetForTest() {
+        invalidate()
     }
 }

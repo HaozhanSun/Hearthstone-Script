@@ -54,6 +54,7 @@ class DeckSelectionDispatchPolicyTest {
         assertTrue(tournament.contains("DeckSelectionDispatchPolicy.decide(deckPageAccepted, slotAccepted)"))
         assertTrue(tournament.contains("decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START"))
         assertTrue(tournament.contains("DeckSelectionInputPermit.issue("))
+        assertTrue(tournament.contains("DeckSelectionInputPermit.invalidate()"))
         assertTrue(tournament.contains("DeckSelectionInputPermit.consume("))
         assertTrue(tournament.contains("reason=deck-selection-input-proof-missing"))
     }
@@ -86,6 +87,11 @@ class DeckSelectionDispatchPolicyTest {
         )
         assertTrue(upstream.contains("TournamentModeStrategy.recoverDeckSelectionAndStart()"))
         assertFalse(upstream.contains("TournamentModeStrategy.startMatching()"))
+
+        val cleanupBranch = start.substringAfter("if (MandatoryRankSurrenderGuard.isTerminalCleanupPending())")
+            .substringBefore("val selectedStrategy")
+        assertTrue(cleanupBranch.contains("DeckSelectionInputPermit.invalidate()"))
+        assertTrue(start.contains("if (!permitAccepted)"))
     }
 
     private fun sourceRoot(): Path {

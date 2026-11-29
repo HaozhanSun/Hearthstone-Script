@@ -374,6 +374,9 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
 //                break
 //            }
 //        }
+        // A replacement transaction must not inherit a permit from a prior
+        // strategy/slot attempt on the same exact client.
+        DeckSelectionInputPermit.invalidate()
         log.info { "选择套牌" }
 
         val deckPageAccepted = PREV_DECK_PAGE.lClick(
@@ -501,6 +504,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
     fun startMatching() {
         val traceId = matchmakingTraceSequence.incrementAndGet()
         if (MandatoryRankSurrenderGuard.isTerminalCleanupPending()) {
+            DeckSelectionInputPermit.invalidate()
             log.info {
                 "MATCHMAKING_BLOCKED trace=$traceId reason=terminal-result-cleanup-pending " +
                     "action=NO_QUEUE_INPUT dispatch=false"
@@ -511,15 +515,16 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
         val selectedSlot = selectedStrategy?.let { expectedDeckSlot(it) }
         val selectedPid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
         val selectedHwnd = ScriptStatus.gameHWND?.toString()
-        if (selectedStrategy == null || selectedSlot == null ||
-            !DeckSelectionInputPermit.consume(
+        val permitAccepted = selectedStrategy != null && selectedSlot != null &&
+            DeckSelectionInputPermit.consume(
                 strategyId = selectedStrategy.id(),
                 deckSlot = selectedSlot,
                 pid = selectedPid,
                 hwnd = selectedHwnd,
                 now = System.currentTimeMillis(),
             )
-        ) {
+        if (!permitAccepted) {
+            DeckSelectionInputPermit.invalidate()
             log.warn {
                 "MATCHMAKING_BLOCKED trace=$traceId reason=deck-selection-input-proof-missing " +
                     "action=NO_QUEUE_INPUT strategy=${selectedStrategy?.id() ?: "none"} " +

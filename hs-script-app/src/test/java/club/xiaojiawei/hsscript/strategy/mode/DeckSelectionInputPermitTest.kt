@@ -58,4 +58,41 @@ class DeckSelectionInputPermitTest {
             ),
         )
     }
+
+    @Test
+    fun `replacement or cleanup invalidation prevents stale direct start`() {
+        assertTrue(
+            DeckSelectionInputPermit.issue(
+                strategyId = "elemental-mage",
+                deckSlot = 3,
+                pid = 16560,
+                hwnd = "native@0x190067c",
+                exactWindowVerified = true,
+                now = 30_000L,
+            ),
+        )
+        DeckSelectionInputPermit.invalidate()
+        assertFalse(
+            DeckSelectionInputPermit.consume(
+                "elemental-mage", 3, 16560, "native@0x190067c", 30_001L,
+            ),
+        )
+
+        assertTrue(
+            DeckSelectionInputPermit.issue(
+                strategyId = "elemental-mage",
+                deckSlot = 3,
+                pid = 16560,
+                hwnd = "native@0x190067c",
+                exactWindowVerified = true,
+                now = 31_000L,
+            ),
+        )
+        DeckSelectionInputPermit.invalidate()
+        assertFalse(
+            DeckSelectionInputPermit.consume(
+                "elemental-mage", 3, 16560, "native@0x190067c", 31_001L,
+            ),
+        )
+    }
 }
