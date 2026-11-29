@@ -843,10 +843,11 @@ object GameUtil {
         mandatoryRank: Boolean = false,
         rankSurrenderCapability: MulliganRankDispatchBarrier.SurrenderCapability? = null,
     ): Boolean {
-        if (mandatoryRank && !SurrenderPolicy.isRankEnforcementApplicable()) {
+        if (!SurrenderPolicy.isAutomatedSurrenderAllowed()) {
             log.warn {
-                "RANK_SURRENDER_BLOCKED reason=selected-casual-mode " +
-                    "action=CONTINUE_GAME dispatch=false recovery=false"
+                "AUTOMATED_SURRENDER_BLOCKED reason=selected-casual-mode " +
+                    "requestedReason=${reason?.takeIf { it.isNotBlank() } ?: "unspecified"} " +
+                    "mandatoryRank=$mandatoryRank dispatch=false recovery=false"
             }
             return false
         }

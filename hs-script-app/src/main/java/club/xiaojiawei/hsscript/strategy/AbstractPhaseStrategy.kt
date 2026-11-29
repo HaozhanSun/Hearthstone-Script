@@ -218,6 +218,13 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
         source: String,
         rankSurrenderCapability: club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier.SurrenderCapability? = null,
     ): Boolean {
+        if (result.shouldSurrender && !SurrenderPolicy.isAutomatedSurrenderAllowed()) {
+            log.warn {
+                "SURRENDER_ACTION_BLOCKED source=$source rule=${result.ruleId} " +
+                    "reason=selected-casual-mode pause=false dispatch=false continue=true"
+            }
+            return false
+        }
         if (result.blocksAutomaticSurrender || !result.shouldSurrender) {
             log.warn {
                 "SURRENDER_ACTION_BLOCKED source=$source rule=${result.ruleId} " +

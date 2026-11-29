@@ -135,9 +135,13 @@ private data class SurrenderRule(
  */
 object SurrenderPolicy {
 
+    /** No script-originated surrender is allowed when the selected queue is Casual. */
+    internal fun isAutomatedSurrenderAllowed(): Boolean =
+        DeckStrategyManager.currentRunMode != club.xiaojiawei.hsscriptbase.enums.RunModeEnum.CASUAL
+
     /** Rank-floor enforcement is a constructed-ladder policy, never a Casual policy. */
     internal fun isRankEnforcementApplicable(): Boolean =
-        DeckStrategyManager.currentRunMode != club.xiaojiawei.hsscriptbase.enums.RunModeEnum.CASUAL
+        isAutomatedSurrenderAllowed()
 
     /**
      * A temporary rank exception exists only while the explicitly enabled,

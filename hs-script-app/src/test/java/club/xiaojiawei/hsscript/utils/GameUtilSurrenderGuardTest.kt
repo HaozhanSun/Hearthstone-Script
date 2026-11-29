@@ -17,7 +17,7 @@ import org.junit.jupiter.api.Test
 class GameUtilSurrenderGuardTest {
 
     @Test
-    fun casualModeRejectsMandatoryRankDispatchAtTheRealSurrenderExecutor() {
+    fun casualModeRejectsGenericAndMandatoryRankRequestsAtTheRealSurrenderExecutor() {
         val previousMode = DeckStrategyManager.currentRunMode
         val wasReplaying = club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog
         try {
@@ -25,9 +25,17 @@ class GameUtilSurrenderGuardTest {
             club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog = false
             WarEx.surrenderRequested = false
 
+            assertFalse(GameUtil.surrender(reason = "win-rate-at-least-45-percent"))
             assertFalse(GameUtil.surrender(reason = "rank-ocr-unresolved", mandatoryRank = true))
             assertFalse(WarEx.surrenderRequested)
             assertFalse(SurrenderPolicy.mandatoryRankSurrenderPending())
+
+            // Constructed queues retain the pre-existing rank decision contract:
+            // ordinary requests wait for rank resolution; mandatory rank may proceed.
+            DeckStrategyManager.currentRunMode = RunModeEnum.STANDARD
+            SurrenderPolicy.resetForNewGame()
+            assertEquals("rank-eligibility-not-resolved", SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = false))
+            assertNull(SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = true))
         } finally {
             DeckStrategyManager.currentRunMode = previousMode
             club.xiaojiawei.hsscript.listener.log.PowerLogListener.replayingExistingLog = wasReplaying
