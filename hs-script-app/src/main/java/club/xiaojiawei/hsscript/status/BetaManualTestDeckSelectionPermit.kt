@@ -1,5 +1,7 @@
 package club.xiaojiawei.hsscript.status
 
+import java.util.concurrent.atomic.AtomicReference
+
 /**
  * Narrow, synchronous authorization for the two deck-selection clicks made by
  * an explicitly reserved Beta manual test. It cannot authorize matchmaking.start.
@@ -50,12 +52,16 @@ internal object BetaManualTestDeckSelectionPermit {
         val hwnd: String,
         val issuedAtEpochMs: Long,
     ) {
-        var phase: Phase = Phase.DECK_PAGE
+        @Volatile var phase: Phase = Phase.DECK_PAGE
     }
 
     private enum class Phase { DECK_PAGE, DECK_SLOT, COMPLETE }
 
-    private val current = ThreadLocal<Permit?>()
+    // MouseUtil performs final E2E authorization on a long-lived input worker,
+    // so a ThreadLocal permit disappears before the native click is sent.
+    // Keep only this short, single-transaction permit visible process-wide;
+    // every dispatch still revalidates its exact action phase and live fences.
+    private val current = AtomicReference<Permit?>(null)
 
     internal fun currentRequestId(): String? = current.get()?.requestId
     internal fun currentIssuedAtEpochMs(): Long? = current.get()?.issuedAtEpochMs
@@ -102,12 +108,12 @@ internal object BetaManualTestDeckSelectionPermit {
         block: () -> T,
     ): T {
         require(requestId.isNotBlank() && strategyId.isNotBlank() && deckSlot in 1..9 && pid > 0 && hwnd.isNotBlank())
-        check(current.get() == null) { "nested-manual-test-deck-selection-permit" }
-        current.set(Permit(requestId, strategyId, deckSlot, pid, hwnd, nowEpochMs))
+        val permit = Permit(requestId, strategyId, deckSlot, pid, hwnd, nowEpochMs)
+        check(current.compareAndSet(null, permit)) { "nested-manual-test-deck-selection-permit" }
         return try {
             block()
         } finally {
-            current.remove()
+            current.compareAndSet(permit, null)
         }
     }
 
@@ -159,5 +165,5 @@ internal object BetaManualTestDeckSelectionPermit {
             betaManualTestDeckSelectionPermitValid = isValid(context),
         )
 
-    internal fun resetForTest() = current.remove()
+    internal fun resetForTest() = current.set(null)
 }

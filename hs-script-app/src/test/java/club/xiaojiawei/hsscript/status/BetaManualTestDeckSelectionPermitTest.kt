@@ -1,6 +1,9 @@
 package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import javax.imageio.ImageIO
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
@@ -55,7 +58,7 @@ class BetaManualTestDeckSelectionPermitTest {
     }
 
     @Test
-    fun `production consumer sequence authorizes exactly page then slot under current lease`() {
+    fun `production input-worker consumer sequence authorizes exactly page then slot under current lease`() {
         val base = validContext()
         BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", 1, 42, "hwnd-42", 10_000L) {
             val dispatched = mutableListOf<String>()
@@ -65,11 +68,15 @@ class BetaManualTestDeckSelectionPermitTest {
             val result = BetaManualTestDeckSelectionPermit.dispatchPageThenSlot(
                 clickPage = { action ->
                     dispatched += action
-                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    onInputWorker {
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    }
                 },
                 clickSlot = { action ->
                     dispatched += action
-                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    onInputWorker {
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    }
                 },
             )
             assertEquals(
@@ -96,6 +103,79 @@ class BetaManualTestDeckSelectionPermitTest {
                     clickSlot = { error("completed permit must not dispatch a second slot click") },
                 ),
             )
+        }
+    }
+
+    @Test
+    fun `Casual deck fixture proof authorizes Pirate Warrior page and slot across the input worker`() {
+        val image = ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/screen-recovery/casual-deck-selection-live-20261128-214244.png",
+        )))
+        assertEquals(ObservedTournamentMode.CASUAL, TournamentModeConfirmation.observeImageVisualOnly(image).observedMode)
+        assertTrue(ScreenWatchdog.hasEnabledDeckSelectionStartButton(image))
+
+        val pid = 42_851
+        val hwnd = "fixture-casual-deck-selector"
+        val strategyId = "e71234fa-8-pirate-warrior-mcts-9b1f-4d29-8f4f"
+        StartupInputReadiness.resetForTest()
+        try {
+            assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+                pid = pid,
+                hwnd = hwnd,
+                screen = "DECK_SELECTION",
+                confidence = 96,
+                evidence = "deck-selection-start-control-visual",
+                expectedRunMode = "CASUAL",
+                observedRunMode = "CASUAL",
+                enabledStartButtonVisible = true,
+                modalVisible = false,
+                foregroundVerified = true,
+                now = 10_000L,
+            ))
+            val base = validContext().copy(
+                permitRequestId = "pirate-warrior-request",
+                activeLease = BetaManualTestDeckSelectionPermit.Lease(
+                    requestId = "pirate-warrior-request",
+                    strategyId = strategyId,
+                    expiresAtEpochMs = 20_000L,
+                    startReserved = true,
+                ),
+                strategyId = strategyId,
+                deckSlot = 2,
+                expectedDeckSlot = 2,
+                pid = pid,
+                hwnd = hwnd,
+                freshForegroundSelector = StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(
+                    pid, hwnd, now = 10_001L,
+                ),
+                issuedAtEpochMs = 10_000L,
+                nowEpochMs = 10_001L,
+            )
+            BetaManualTestDeckSelectionPermit.withPermit(
+                requestId = "pirate-warrior-request",
+                strategyId = strategyId,
+                deckSlot = 2,
+                pid = pid,
+                hwnd = hwnd,
+                nowEpochMs = 10_000L,
+            ) {
+                val result = BetaManualTestDeckSelectionPermit.dispatchPageThenSlot(
+                    clickPage = { action -> onInputWorker {
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    } },
+                    clickSlot = { action -> onInputWorker {
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    } },
+                )
+                assertEquals(BetaManualTestDeckSelectionPermit.ClickSequenceResult(true, true), result)
+                assertFalse(onInputWorker {
+                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                        base.copy(action = "matchmaking.start"),
+                    )
+                }, "deck selector authorization must not open the independent matchmaking Start gate")
+            }
+        } finally {
+            StartupInputReadiness.resetForTest()
         }
     }
 
@@ -129,8 +209,8 @@ class BetaManualTestDeckSelectionPermitTest {
             )
             invalid.forEach { context ->
                 assertFalse(
-                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(context),
-                    "must reject invalid consumer context: $context",
+                    onInputWorker { ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(context) },
+                    "input worker must reject invalid consumer context: $context",
                 )
             }
         }
@@ -176,4 +256,10 @@ class BetaManualTestDeckSelectionPermitTest {
         nowEpochMs = 10_000L,
         issuedAtEpochMs = 10_000L,
     )
+
+    private fun onInputWorker(block: () -> Boolean): Boolean {
+        val task = FutureTask(block)
+        Thread(task, "test-e2e-input-worker").start()
+        return task.get(2, TimeUnit.SECONDS)
+    }
 }
