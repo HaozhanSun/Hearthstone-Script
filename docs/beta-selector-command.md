@@ -13,6 +13,27 @@ Example from the deployed Beta runtime:
 & .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateDemonHunterMcts
 ```
 
+For the paused manual Casual test, make the schedule bypass explicit and
+bounded. This does not edit the work-time preset or resume the app:
+
+```powershell
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy ElementalMageMcts -ManualTestLease -ManualTestLeaseMinutes 15
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateWarriorMcts -ManualTestLease -ManualTestLeaseMinutes 15
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateDemonHunterMcts -ManualTestLease -ManualTestLeaseMinutes 15
+& .\set-beta-selector.ps1 -CancelManualTestLease
+```
+
+Only an explicit `-ManualTestLease` request may override an active schedule. The
+lease is capped at 30 minutes, is held in memory, and is acknowledged with its
+expiry. Schedule refreshes continue normally but cannot replace the selected
+manual strategy while the lease is held. Cancellation restores the prior
+user-default mode, strategy, run-mode ordering, and persisted user-default
+values, then republishes the active schedule snapshot. If the lease expires
+while a game is active, restoration is deferred until the same paused,
+game-free, no-matchmaking safety boundary is reached; it never changes an
+active game. A normal selector request without `-ManualTestLease` remains
+blocked by an active schedule.
+
 The three strategy names are a closed allowlist. The command reads the current
 Beta deployment manifest and the embedded `build.info` from the installed JAR,
 writes a same-directory atomic `beta-selector.request`, and waits for the
@@ -28,9 +49,11 @@ matching deployment identity and the app's effective readback.
    strategy, so it is not reused for this command.
 3. `beta-selector.request` is the implemented local IPC path. The app accepts
    it only for an exact Beta identity, `CASUAL`, and one of the three
-   allowlisted strategy IDs. It requires the app to be paused, not working,
-   with no Hearthstone process, no current game session, no active game, no
-   recent matchmaking evidence, and no active schedule override. It then
+allowlisted strategy IDs. It requires the app to be paused, not working,
+with no Hearthstone process, no current game session, no active game, and no
+recent matchmaking evidence. An active schedule override remains a hard
+veto unless the request explicitly carries the bounded manual-test lease
+described above. It then
 prioritizes the requested mode in the loaded strategy's existing run-mode
 array (the controller's established strategy listener uses the first entry),
 applies the two in-memory properties, persists the ordinary user-default

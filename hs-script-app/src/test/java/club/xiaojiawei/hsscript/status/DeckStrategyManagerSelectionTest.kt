@@ -42,4 +42,24 @@ class DeckStrategyManagerSelectionTest {
             ),
         )
     }
+
+    @Test
+    fun `explicit manual test lease suppresses schedule precedence without changing schedule settings`() {
+        assertEquals(
+            false,
+            DeckStrategyManager.scheduleCanOverride(
+                manualTestLeaseActive = true,
+                highPrioritySchedule = true,
+                ordinaryScheduleActive = true,
+            ),
+        )
+        assertEquals(
+            true,
+            DeckStrategyManager.scheduleCanOverride(
+                manualTestLeaseActive = false,
+                highPrioritySchedule = true,
+                ordinaryScheduleActive = true,
+            ),
+        )
+    }
 }

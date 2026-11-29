@@ -24,6 +24,8 @@ data class BetaSelectorRequest(
     val runMode: String,
     val strategyId: String,
     val expiresAtEpochMs: Long = Long.MAX_VALUE,
+    val operation: String = BetaSelectorOperation.SELECT,
+    val manualTestLeaseExpiresAtEpochMs: Long? = null,
 )
 
 data class BetaSelectorStrategyDescriptor(
@@ -40,6 +42,7 @@ data class BetaSelectorSafeState(
     val inWar: Boolean,
     val activeMatchmaking: Boolean,
     val scheduleOverrideActive: Boolean,
+    val manualTestLeaseActive: Boolean = false,
 )
 
 data class BetaSelectorReadback(
@@ -48,6 +51,8 @@ data class BetaSelectorReadback(
     val strategyId: String?,
     val strategyName: String?,
     val state: String,
+    val manualTestLeaseState: String = BetaSelectorManualLeaseState.NONE,
+    val manualTestLeaseExpiresAtEpochMs: Long? = null,
 )
 
 data class BetaSelectorResponse(
@@ -69,6 +74,18 @@ object BetaSelectorAllowlist {
     )
 
     const val CASUAL_MODE = "CASUAL"
+}
+
+object BetaSelectorOperation {
+    const val SELECT = "SELECT"
+    const val CANCEL_MANUAL_TEST_LEASE = "CANCEL_MANUAL_TEST_LEASE"
+    val values: Set<String> = setOf(SELECT, CANCEL_MANUAL_TEST_LEASE)
+}
+
+object BetaSelectorManualLeaseState {
+    const val NONE = "NONE"
+    const val ACTIVE = "ACTIVE"
+    const val EXPIRED_PENDING_RESTORE = "EXPIRED_PENDING_RESTORE"
 }
 
 object BetaSelectorCommandCodec {
@@ -94,6 +111,7 @@ object BetaSelectorCommandCodec {
         val required = setOf(
             "schema", "requestId", "channel", "version", "buildTimestampPacific",
             "artifactId", "deploymentId", "runMode", "strategyId", "expiresAtEpochMs",
+            "operation", "manualTestLeaseExpiresAtEpochMs",
         )
         require(fields.keys == required) { "unexpected-request-fields" }
         require(fields["schema"] == SCHEMA) { "unsupported-schema" }
@@ -101,6 +119,22 @@ object BetaSelectorCommandCodec {
         require(requestId.matches(Regex("[A-Za-z0-9-]{1,80}"))) { "invalid-request-id" }
         val expiresAtEpochMs = fields.getValue("expiresAtEpochMs").toLongOrNull()
         require(expiresAtEpochMs != null && expiresAtEpochMs > 0) { "invalid-request-expiry" }
+        val operation = fields.getValue("operation")
+        require(operation in BetaSelectorOperation.values) { "unsupported-operation" }
+        val runMode = fields.getValue("runMode")
+        val strategyId = fields.getValue("strategyId")
+        val manualTestLeaseExpiresAtEpochMs = fields.getValue("manualTestLeaseExpiresAtEpochMs")
+            .takeIf { it.isNotBlank() }
+            ?.toLongOrNull()
+        require(fields.getValue("manualTestLeaseExpiresAtEpochMs").isBlank() ||
+            manualTestLeaseExpiresAtEpochMs != null && manualTestLeaseExpiresAtEpochMs > 0
+        ) { "invalid-manual-test-lease-expiry" }
+        if (operation == BetaSelectorOperation.SELECT) {
+            require(runMode.isNotBlank() && strategyId.isNotBlank()) { "selection-fields-required" }
+        } else {
+            require(runMode.isBlank() && strategyId.isBlank()) { "cancel-selection-fields-forbidden" }
+            require(manualTestLeaseExpiresAtEpochMs == null) { "cancel-lease-expiry-forbidden" }
+        }
         return BetaSelectorRequest(
             requestId = requestId,
             identity = BetaSelectorRuntimeIdentity(
@@ -110,9 +144,11 @@ object BetaSelectorCommandCodec {
                 artifactId = fields.getValue("artifactId"),
                 deploymentId = fields.getValue("deploymentId"),
             ),
-            runMode = fields.getValue("runMode"),
-            strategyId = fields.getValue("strategyId"),
+            runMode = runMode,
+            strategyId = strategyId,
             expiresAtEpochMs = expiresAtEpochMs,
+            operation = operation,
+            manualTestLeaseExpiresAtEpochMs = manualTestLeaseExpiresAtEpochMs,
         )
     }
 
@@ -127,6 +163,8 @@ object BetaSelectorCommandCodec {
         appendLine("runMode=${request.runMode}")
         appendLine("strategyId=${request.strategyId}")
         appendLine("expiresAtEpochMs=${request.expiresAtEpochMs}")
+        appendLine("operation=${request.operation}")
+        appendLine("manualTestLeaseExpiresAtEpochMs=${request.manualTestLeaseExpiresAtEpochMs ?: ""}")
     }
 
     fun encodeResponse(response: BetaSelectorResponse): String = buildString {
@@ -143,5 +181,7 @@ object BetaSelectorCommandCodec {
         appendLine("strategyId=${response.readback.strategyId ?: ""}")
         appendLine("strategyName=${response.readback.strategyName ?: ""}")
         appendLine("state=${response.readback.state}")
+        appendLine("manualTestLeaseState=${response.readback.manualTestLeaseState}")
+        appendLine("manualTestLeaseExpiresAtEpochMs=${response.readback.manualTestLeaseExpiresAtEpochMs ?: ""}")
     }
 }

@@ -44,6 +44,18 @@ object BetaSelectorCommandWatcher {
     internal fun responsePath(rootPath: String = ROOT_PATH): Path = Path.of(rootPath, RESPONSE_FILE_NAME)
 
     private fun poll() {
+        if (DeckStrategyManager.betaManualTestSelectionActive()) {
+            val currentState = safeState()
+            DeckStrategyManager.expireBetaManualTestSelectionIfDue(
+                nowEpochMs = System.currentTimeMillis(),
+                safeToRestore = currentState.paused &&
+                    !currentState.working &&
+                    !currentState.gameAlive &&
+                    !currentState.currentSessionReady &&
+                    !currentState.inWar &&
+                    !currentState.activeMatchmaking,
+            )
+        }
         val requestPath = requestPath()
         if (!Files.isRegularFile(requestPath)) return
         val content = try {
@@ -102,6 +114,16 @@ object BetaSelectorCommandWatcher {
                 BetaSelectorStrategyDescriptor(strategy.id(), strategy.name(), strategy.runModes.toSet())
             }
         },
+        beginManualTestLease = { request ->
+            val expiresAt = request.manualTestLeaseExpiresAtEpochMs
+                ?: error("manual-test-lease-expiry-required")
+            if (!DeckStrategyManager.beginBetaManualTestSelection(request.requestId, expiresAt, request.strategyId)) {
+                error("manual-test-lease-active-or-strategy-not-loaded")
+            }
+        },
+        cancelManualTestLease = {
+            DeckStrategyManager.cancelBetaManualTestSelection()
+        },
         applySelection = { mode, descriptor ->
             val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == descriptor.id }
                 ?: error("strategy-not-loaded")
@@ -150,17 +172,21 @@ object BetaSelectorCommandWatcher {
         activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
             LifecycleTrace.hasRecentMatchmakingInputIntent(),
         scheduleOverrideActive = DeckStrategyManager.currentRuntimeSelectionSnapshot().fromSchedule,
+        manualTestLeaseActive = DeckStrategyManager.betaManualTestSelectionActive(),
     )
 
     private fun readback(): BetaSelectorReadback {
         val identity = identity()
         val snapshot = DeckStrategyManager.currentRuntimeSelectionSnapshot()
+        val manualLease = DeckStrategyManager.betaManualTestSelectionReadback()
         return BetaSelectorReadback(
             identity = identity,
             runMode = snapshot.runMode?.name,
             strategyId = snapshot.strategyId,
             strategyName = snapshot.strategyName,
             state = snapshot.state.name,
+            manualTestLeaseState = manualLease.first,
+            manualTestLeaseExpiresAtEpochMs = manualLease.second,
         )
     }
 

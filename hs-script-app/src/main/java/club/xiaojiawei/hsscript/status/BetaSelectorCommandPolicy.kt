@@ -20,6 +20,9 @@ internal object BetaSelectorRuntimeSelectionApplyPolicy {
 }
 
 object BetaSelectorCommandPolicy {
+    const val MANUAL_TEST_MIN_DURATION_MS = 60_000L
+    const val MANUAL_TEST_MAX_DURATION_MS = 30L * 60L * 1000L
+
     data class Decision(
         val accepted: Boolean,
         val reason: String,
@@ -51,6 +54,31 @@ object BetaSelectorCommandPolicy {
         if (request.expiresAtEpochMs <= nowEpochMs) {
             return Decision(false, "request-expired")
         }
+        if (request.operation !in BetaSelectorOperation.values) {
+            return Decision(false, "unsupported-operation")
+        }
+        if (request.operation == BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE) {
+            if (request.runMode.isNotBlank() || request.strategyId.isNotBlank()) {
+                return Decision(false, "cancel-selection-fields-forbidden")
+            }
+            if (!safeState.paused) return Decision(false, "paused-required")
+            if (safeState.working) return Decision(false, "working")
+            if (safeState.gameAlive) return Decision(false, "game-alive")
+            if (safeState.currentSessionReady) return Decision(false, "current-game-session")
+            if (safeState.inWar) return Decision(false, "active-game")
+            if (safeState.activeMatchmaking) return Decision(false, "active-matchmaking")
+            return if (safeState.manualTestLeaseActive) {
+                Decision(true, "cancel-accepted")
+            } else {
+                Decision(true, "cancel-already-restored")
+            }
+        }
+        if (request.operation != BetaSelectorOperation.SELECT) {
+            return Decision(false, "unsupported-operation")
+        }
+        if (safeState.manualTestLeaseActive) {
+            return Decision(false, "manual-test-lease-active")
+        }
         if (request.runMode != BetaSelectorAllowlist.CASUAL_MODE) {
             return Decision(false, "run-mode-not-allowlisted")
         }
@@ -68,7 +96,17 @@ object BetaSelectorCommandPolicy {
         if (safeState.currentSessionReady) return Decision(false, "current-game-session")
         if (safeState.inWar) return Decision(false, "active-game")
         if (safeState.activeMatchmaking) return Decision(false, "active-matchmaking")
-        if (safeState.scheduleOverrideActive) return Decision(false, "schedule-override-active")
+        val manualTestLeaseExpiry = request.manualTestLeaseExpiresAtEpochMs
+        if (manualTestLeaseExpiry != null) {
+            if (manualTestLeaseExpiry <= nowEpochMs ||
+                manualTestLeaseExpiry < nowEpochMs + MANUAL_TEST_MIN_DURATION_MS ||
+                manualTestLeaseExpiry > nowEpochMs + MANUAL_TEST_MAX_DURATION_MS
+            ) {
+                return Decision(false, "manual-test-lease-duration-invalid", strategy)
+            }
+        } else if (safeState.scheduleOverrideActive) {
+            return Decision(false, "schedule-override-active", strategy)
+        }
         return Decision(true, "accepted", strategy)
     }
 }
@@ -111,11 +149,13 @@ class BetaSelectorCommandService(
     private val strategies: () -> Collection<BetaSelectorStrategyDescriptor>,
     private val applySelection: (runMode: RunModeEnum, strategy: BetaSelectorStrategyDescriptor) -> Unit,
     private val readback: () -> BetaSelectorReadback,
+    private val beginManualTestLease: (BetaSelectorRequest) -> Unit = {},
+    private val cancelManualTestLease: () -> Unit = {},
 ) {
     fun handle(request: BetaSelectorRequest, beginCommit: () -> Boolean = { true }): BetaSelectorResponse {
         val identity = expectedIdentity()
         val decision = BetaSelectorCommandPolicy.evaluate(request, identity, safeState(), strategies())
-        if (!decision.accepted || decision.strategy == null) {
+        if (!decision.accepted) {
             return response(request.requestId, false, decision.reason, identity)
         }
         // The watcher invalidates this lease when the FX handoff times out.
@@ -124,19 +164,41 @@ class BetaSelectorCommandService(
         if (!beginCommit()) {
             return response(request.requestId, false, "ui-apply-timeout", identity)
         }
+        var manualLeaseStarted = false
         return try {
-            applySelection(RunModeEnum.CASUAL, decision.strategy)
-            val after = readback()
-            if (after.identity != identity ||
-                after.runMode != RunModeEnum.CASUAL.name ||
-                after.strategyId != decision.strategy.id ||
-                after.state != RuntimeSelectionState.USER_DEFAULT.name
-            ) {
-                response(request.requestId, false, "readback-mismatch", after.identity)
+            if (request.operation == BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE) {
+                cancelManualTestLease()
+                val after = readback()
+                if (after.manualTestLeaseState != BetaSelectorManualLeaseState.NONE) {
+                    response(request.requestId, false, "manual-lease-cancel-readback-mismatch", after.identity)
+                } else {
+                    BetaSelectorResponse(request.requestId, true, "manual-test-lease-cancelled", after)
+                }
             } else {
-                BetaSelectorResponse(request.requestId, true, "accepted", after)
+                val strategy = decision.strategy
+                    ?: return response(request.requestId, false, "strategy-not-loaded", identity)
+                if (request.manualTestLeaseExpiresAtEpochMs != null) {
+                    beginManualTestLease(request)
+                    manualLeaseStarted = true
+                }
+                applySelection(RunModeEnum.CASUAL, strategy)
+                val after = readback()
+                val leaseMatches = request.manualTestLeaseExpiresAtEpochMs == null ||
+                    after.manualTestLeaseState == BetaSelectorManualLeaseState.ACTIVE &&
+                    after.manualTestLeaseExpiresAtEpochMs == request.manualTestLeaseExpiresAtEpochMs
+                if (!leaseMatches || after.identity != identity ||
+                    after.runMode != RunModeEnum.CASUAL.name ||
+                    after.strategyId != strategy.id ||
+                    after.state != RuntimeSelectionState.USER_DEFAULT.name
+                ) {
+                    if (manualLeaseStarted) runCatching { cancelManualTestLease() }
+                    response(request.requestId, false, "readback-mismatch", after.identity)
+                } else {
+                    BetaSelectorResponse(request.requestId, true, "accepted", after)
+                }
             }
         } catch (_: Throwable) {
+            if (manualLeaseStarted) runCatching { cancelManualTestLease() }
             response(request.requestId, false, "apply-failed", identity)
         }
     }
@@ -156,6 +218,7 @@ class BetaSelectorCommandService(
             strategyId = null,
             strategyName = null,
             state = RuntimeSelectionState.USER_DEFAULT.name,
+            manualTestLeaseState = BetaSelectorManualLeaseState.NONE,
         ),
     )
 }

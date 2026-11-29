@@ -6,10 +6,17 @@ param(
     [string]$Strategy = 'PirateWarriorMcts',
     [string]$RuntimeRoot = $PSScriptRoot,
     [ValidateRange(1, 30)]
-    [int]$TimeoutSeconds = 15
+    [int]$TimeoutSeconds = 15,
+    [switch]$ManualTestLease,
+    [ValidateRange(1, 30)]
+    [int]$ManualTestLeaseMinutes = 15,
+    [switch]$CancelManualTestLease
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ManualTestLease -and $CancelManualTestLease) {
+    throw 'ManualTestLease and CancelManualTestLease are mutually exclusive'
+}
 $root = [System.IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
 $manifestPath = Join-Path $root 'deployment-manifest.json'
 if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
@@ -57,6 +64,15 @@ if ([string]$buildInfo.channel -cne 'beta' -or
 }
 
 $requestId = [guid]::NewGuid().ToString('N')
+$operation = if ($CancelManualTestLease) { 'CANCEL_MANUAL_TEST_LEASE' } else { 'SELECT' }
+$requestMode = if ($CancelManualTestLease) { '' } else { $Mode }
+$requestStrategyId = if ($CancelManualTestLease) { '' } else { $strategyId }
+$manualLeaseExpiry = if ($ManualTestLease) {
+    [DateTimeOffset]::UtcNow.AddMinutes($ManualTestLeaseMinutes).ToUnixTimeMilliseconds()
+} else { '' }
+if ($CancelManualTestLease -and $ManualTestLease) {
+    throw 'CancelManualTestLease cannot create a new manual lease'
+}
 $requestPath = Join-Path $root 'beta-selector.request'
 $responsePath = Join-Path $root 'beta-selector.response'
 $lockPath = Join-Path $root 'beta-selector.lock'
@@ -85,9 +101,11 @@ try {
         "buildTimestampPacific=$([string]$buildInfo.buildTimestampPacific)"
         "artifactId=$([string]$buildInfo.artifactId)"
         "deploymentId=$([string]$manifest.deploymentId)"
-        "runMode=$Mode"
-        "strategyId=$strategyId"
-    "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds).ToUnixTimeMilliseconds())"
+        "runMode=$requestMode"
+        "strategyId=$requestStrategyId"
+        "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds).ToUnixTimeMilliseconds())"
+        "operation=$operation"
+        "manualTestLeaseExpiresAtEpochMs=$manualLeaseExpiry"
     ) -join "`n"
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     [System.IO.File]::WriteAllText($temporaryPath, $request + "`n", $utf8NoBom)
@@ -105,14 +123,22 @@ try {
                 if ([string]$fields.accepted -ine 'true') {
                     throw "Beta selector rejected: $([string]$fields.reason)"
                 }
-                if ([string]$fields.channel -cne 'beta' -or
+                $identityMismatch = [string]$fields.channel -cne 'beta' -or
                     [string]$fields.version -cne [string]$buildInfo.version -or
                     [string]$fields.buildTimestampPacific -cne [string]$buildInfo.buildTimestampPacific -or
                     [string]$fields.artifactId -cne [string]$buildInfo.artifactId -or
-                    [string]$fields.deploymentId -cne [string]$manifest.deploymentId -or
+                    [string]$fields.deploymentId -cne [string]$manifest.deploymentId
+                $selectionMismatch = -not $CancelManualTestLease -and (
                     [string]$fields.runMode -cne $Mode -or
                     [string]$fields.strategyId -cne $strategyId -or
-                    [string]$fields.state -cne 'USER_DEFAULT') {
+                    [string]$fields.state -cne 'USER_DEFAULT')
+                $leaseMismatch = $ManualTestLease -and (
+                    [string]$fields.manualTestLeaseState -cne 'ACTIVE' -or
+                    [long]$fields.manualTestLeaseExpiresAtEpochMs -ne [long]$manualLeaseExpiry)
+                $cancelMismatch = $CancelManualTestLease -and [string]$fields.manualTestLeaseState -cne 'NONE'
+                $normalMismatch = (-not $ManualTestLease) -and (-not $CancelManualTestLease) -and
+                    [string]$fields.manualTestLeaseState -cne 'NONE'
+                if ($identityMismatch -or $selectionMismatch -or $leaseMismatch -or $cancelMismatch -or $normalMismatch) {
                     throw 'Beta selector acknowledgement failed identity/readback validation'
                 }
                 [pscustomobject]@{
@@ -122,6 +148,8 @@ try {
                     Strategy = $Strategy
                     StrategyId = [string]$fields.strategyId
                     State = [string]$fields.state
+                    ManualTestLeaseState = [string]$fields.manualTestLeaseState
+                    ManualTestLeaseExpiresAtEpochMs = [string]$fields.manualTestLeaseExpiresAtEpochMs
                     DeploymentId = [string]$fields.deploymentId
                 } | Format-List
                 return

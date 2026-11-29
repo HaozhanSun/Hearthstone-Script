@@ -143,7 +143,8 @@ $requiredFocusedRegressionTests = @(
     'MainStatisticsSnapshotTest',
     'BetaSelectorCommandPolicyTest',
     'BetaSelectorCommandIntegrationTest',
-    'BetaSelectorRuntimeSelectionApplyPolicyTest'
+    'BetaSelectorRuntimeSelectionApplyPolicyTest',
+    'DeckStrategyManagerSelectionTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
     if ($deployScript -notmatch "-Dtest=.*$requiredTest") {

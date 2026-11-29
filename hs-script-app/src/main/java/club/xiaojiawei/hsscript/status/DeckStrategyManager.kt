@@ -69,6 +69,19 @@ object DeckStrategyManager {
     private var pendingScheduleDeckSelection: ScheduleDeckSelection? = null
     private var activeGameScheduleDeckSelection: ScheduleDeckSelection? = null
     private var refreshInProgress = false
+    private data class BetaManualTestSelectionLease(
+        val requestId: String,
+        val expiresAtEpochMs: Long,
+        val previousRunMode: RunModeEnum?,
+        val previousDeckStrategy: DeckStrategy?,
+        val previousDefaultRunMode: String,
+        val previousDefaultDeckStrategy: String,
+        val targetDeckStrategy: DeckStrategy,
+        val targetRunModesBefore: Array<RunModeEnum>,
+    )
+
+    private var betaManualTestSelectionLease: BetaManualTestSelectionLease? = null
+    private var betaManualTestSelectionRestorePending = false
 
     /**
      * 当前卡组策略
@@ -121,10 +134,12 @@ object DeckStrategyManager {
     @Synchronized
     fun beginGame() {
         synchronized(scheduleSelectionLock) {
-            if (activeGameScheduleDeckSelection == null) {
+            if (!betaManualTestSelectionHeldLocked() && activeGameScheduleDeckSelection == null) {
                 activeGameScheduleDeckSelection = pendingScheduleDeckSelection
             }
-            activeGameScheduleDeckSelection?.let { selection ->
+            if (betaManualTestSelectionHeldLocked()) {
+                refreshRuntimeSelectionSnapshotLocked("beta-selector-manual-test-game-start")
+            } else activeGameScheduleDeckSelection?.let { selection ->
                 publishRuntimeSelectionSnapshotLocked(snapshotForSelection(selection, gameLocked = true))
                 log.info {
                     "SCHEDULE_RULE_SNAPSHOT_LOCKED ruleSet=${selection.ruleSnapshot.ruleSetId ?: "?"} " +
@@ -193,6 +208,89 @@ object DeckStrategyManager {
                 currentDeckStrategyProperty.get()?.id(),
                 currentDeckStrategyProperty.get()?.name(),
             )
+
+    internal fun beginBetaManualTestSelection(
+        requestId: String,
+        expiresAtEpochMs: Long,
+        strategyId: String,
+    ): Boolean = synchronized(scheduleSelectionLock) {
+        if (betaManualTestSelectionLease != null) return@synchronized false
+        val targetStrategy = deckStrategies.find { it.id() == strategyId } ?: return@synchronized false
+        betaManualTestSelectionLease = BetaManualTestSelectionLease(
+            requestId = requestId,
+            expiresAtEpochMs = expiresAtEpochMs,
+            previousRunMode = currentRunModeProperty.get(),
+            previousDeckStrategy = currentDeckStrategyProperty.get(),
+            previousDefaultRunMode = ConfigUtil.getString(ConfigEnum.DEFAULT_RUN_MODE),
+            previousDefaultDeckStrategy = ConfigUtil.getString(ConfigEnum.DEFAULT_DECK_STRATEGY),
+            targetDeckStrategy = targetStrategy,
+            targetRunModesBefore = targetStrategy.runModes.copyOf(),
+        )
+        betaManualTestSelectionRestorePending = false
+        refreshRuntimeSelectionSnapshotLocked("beta-selector-manual-test-started")
+        true
+    }
+
+    internal fun cancelBetaManualTestSelection(reason: String = "explicit-cancel"): Boolean =
+        synchronized(scheduleSelectionLock) {
+            if (betaManualTestSelectionLease == null) return@synchronized false
+            restoreBetaManualTestSelectionLocked(reason)
+            true
+        }
+
+    internal fun expireBetaManualTestSelectionIfDue(
+        nowEpochMs: Long,
+        safeToRestore: Boolean,
+    ): Boolean = synchronized(scheduleSelectionLock) {
+        val lease = betaManualTestSelectionLease ?: return@synchronized false
+        if (nowEpochMs < lease.expiresAtEpochMs) return@synchronized false
+        if (!safeToRestore) {
+            if (!betaManualTestSelectionRestorePending) {
+                betaManualTestSelectionRestorePending = true
+                log.info {
+                    "BETA_SELECTOR_MANUAL_TEST_LEASE_EXPIRED_PENDING_RESTORE requestId=${lease.requestId} " +
+                        "reason=active-session-or-safety-fence"
+                }
+            }
+            return@synchronized false
+        }
+        restoreBetaManualTestSelectionLocked("expired")
+        true
+    }
+
+    internal fun betaManualTestSelectionActive(): Boolean = synchronized(scheduleSelectionLock) {
+        betaManualTestSelectionLease != null
+    }
+
+    internal fun betaManualTestSelectionReadback(): Pair<String, Long?> = synchronized(scheduleSelectionLock) {
+        val lease = betaManualTestSelectionLease
+            ?: return@synchronized BetaSelectorManualLeaseState.NONE to null
+        val state = if (betaManualTestSelectionRestorePending ||
+            System.currentTimeMillis() >= lease.expiresAtEpochMs
+        ) {
+            BetaSelectorManualLeaseState.EXPIRED_PENDING_RESTORE
+        } else {
+            BetaSelectorManualLeaseState.ACTIVE
+        }
+        state to lease.expiresAtEpochMs
+    }
+
+    private fun betaManualTestSelectionHeldLocked(): Boolean = betaManualTestSelectionLease != null
+
+    private fun restoreBetaManualTestSelectionLocked(reason: String) {
+        val lease = betaManualTestSelectionLease ?: return
+        lease.targetRunModesBefore.copyInto(lease.targetDeckStrategy.runModes)
+        currentDeckStrategyProperty.set(lease.previousDeckStrategy)
+        currentRunModeProperty.set(lease.previousRunMode)
+        ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, lease.previousDefaultRunMode, true)
+        ConfigUtil.putString(ConfigEnum.DEFAULT_DECK_STRATEGY, lease.previousDefaultDeckStrategy, true)
+        betaManualTestSelectionLease = null
+        betaManualTestSelectionRestorePending = false
+        refreshRuntimeSelectionSnapshotLocked("beta-selector-manual-test-restored:$reason")
+        log.info {
+            "BETA_SELECTOR_MANUAL_TEST_LEASE_RESTORED requestId=${lease.requestId} reason=$reason"
+        }
+    }
 
     init {
         currentDeckStrategyProperty.addListener { _: ObservableValue<out DeckStrategy?>?, _: DeckStrategy?, newStrategy: DeckStrategy? ->
@@ -321,12 +419,31 @@ object DeckStrategyManager {
         activeGameScheduleDeckSelection ?: pendingScheduleDeckSelection
     }
 
-    private fun isScheduleOverrideActive(): Boolean =
-        ConfigUtil.getBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY) && WorkTimeListener.isInsideConfiguredSchedule()
+    private fun isScheduleOverrideActive(): Boolean = scheduleCanOverride(
+        manualTestLeaseActive = betaManualTestSelectionHeld(),
+        highPrioritySchedule = ConfigUtil.getBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY),
+        ordinaryScheduleActive = WorkTimeListener.isInsideConfiguredSchedule(),
+    )
+
+    internal fun scheduleCanOverride(
+        manualTestLeaseActive: Boolean,
+        highPrioritySchedule: Boolean,
+        ordinaryScheduleActive: Boolean,
+    ): Boolean = !manualTestLeaseActive && highPrioritySchedule && ordinaryScheduleActive
+
+    private fun betaManualTestSelectionHeld(): Boolean = synchronized(scheduleSelectionLock) {
+        betaManualTestSelectionHeldLocked()
+    }
 
     private fun refreshRuntimeSelectionSnapshotLocked(reason: String) {
         val snapshot =
-            if (isScheduleOverrideActive()) {
+            if (betaManualTestSelectionHeldLocked()) {
+                RuntimeSelectionSnapshotFactory.userDefault(
+                    currentRunModeProperty.get(),
+                    currentDeckStrategyProperty.get()?.id(),
+                    currentDeckStrategyProperty.get()?.name(),
+                )
+            } else if (isScheduleOverrideActive()) {
                 activeGameScheduleDeckSelection?.let { snapshotForSelection(it, gameLocked = true) }
                     ?: pendingScheduleDeckSelection?.let { snapshotForSelection(it, gameLocked = false) }
                     ?: snapshotForCurrentSchedule()

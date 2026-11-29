@@ -37,7 +37,12 @@ class BetaSelectorCommandPolicyTest {
         requestIdentity: BetaSelectorRuntimeIdentity = identity,
         runMode: String = BetaSelectorAllowlist.CASUAL_MODE,
         expiresAtEpochMs: Long = Long.MAX_VALUE,
-    ) = BetaSelectorRequest("request-1", requestIdentity, runMode, strategyId, expiresAtEpochMs)
+        operation: String = BetaSelectorOperation.SELECT,
+        manualTestLeaseExpiresAtEpochMs: Long? = null,
+    ) = BetaSelectorRequest(
+        "request-1", requestIdentity, runMode, strategyId, expiresAtEpochMs,
+        operation, manualTestLeaseExpiresAtEpochMs,
+    )
 
     private fun safeState(
         paused: Boolean = true,
@@ -47,9 +52,10 @@ class BetaSelectorCommandPolicyTest {
         inWar: Boolean = false,
         activeMatchmaking: Boolean = false,
         scheduleOverrideActive: Boolean = false,
+        manualTestLeaseActive: Boolean = false,
     ) = BetaSelectorSafeState(
         paused, working, gameAlive, currentSessionReady, inWar,
-        activeMatchmaking, scheduleOverrideActive,
+        activeMatchmaking, scheduleOverrideActive, manualTestLeaseActive,
     )
 
     @Test
@@ -138,5 +144,73 @@ class BetaSelectorCommandPolicyTest {
         )
         assertFalse(decision.accepted)
         assertEquals("runtime-identity-unavailable", decision.reason)
+    }
+
+    @Test
+    fun `explicit manual test lease is the only schedule bypass and is bounded`() {
+        val now = 1_000_000L
+        val decision = BetaSelectorCommandPolicy.evaluate(
+            request(manualTestLeaseExpiresAtEpochMs = now + 5L * 60L * 1000L),
+            identity,
+            safeState(scheduleOverrideActive = true),
+            strategies,
+            nowEpochMs = now,
+        )
+        assertTrue(decision.accepted)
+
+        assertEquals("manual-test-lease-duration-invalid", BetaSelectorCommandPolicy.evaluate(
+            request(manualTestLeaseExpiresAtEpochMs = now + 59_999L),
+            identity,
+            safeState(scheduleOverrideActive = true),
+            strategies,
+            nowEpochMs = now,
+        ).reason)
+        assertEquals("manual-test-lease-duration-invalid", BetaSelectorCommandPolicy.evaluate(
+            request(manualTestLeaseExpiresAtEpochMs = now - 1L),
+            identity,
+            safeState(scheduleOverrideActive = true),
+            strategies,
+            nowEpochMs = now,
+        ).reason)
+        assertEquals("manual-test-lease-duration-invalid", BetaSelectorCommandPolicy.evaluate(
+            request(manualTestLeaseExpiresAtEpochMs = now + BetaSelectorCommandPolicy.MANUAL_TEST_MAX_DURATION_MS + 1L),
+            identity,
+            safeState(scheduleOverrideActive = true),
+            strategies,
+            nowEpochMs = now,
+        ).reason)
+    }
+
+    @Test
+    fun `active manual lease rejects replacement but allows safe explicit cancel`() {
+        assertEquals("manual-test-lease-active", BetaSelectorCommandPolicy.evaluate(
+            request(), identity, safeState(manualTestLeaseActive = true), strategies,
+        ).reason)
+
+        val cancel = BetaSelectorCommandPolicy.evaluate(
+            request(
+                strategyId = "",
+                runMode = "",
+                operation = BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE,
+            ),
+            identity,
+            safeState(manualTestLeaseActive = true),
+            strategies,
+        )
+        assertTrue(cancel.accepted)
+        assertEquals("cancel-accepted", cancel.reason)
+
+        val alreadyRestored = BetaSelectorCommandPolicy.evaluate(
+            request(
+                strategyId = "",
+                runMode = "",
+                operation = BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE,
+            ),
+            identity,
+            safeState(manualTestLeaseActive = false),
+            strategies,
+        )
+        assertTrue(alreadyRestored.accepted)
+        assertEquals("cancel-already-restored", alreadyRestored.reason)
     }
 }

@@ -18,12 +18,20 @@ class BetaSelectorCommandIntegrationTest {
         BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.PIRATE_DEMON_HUNTER_MCTS_ID, "海盗瞎", setOf(RunModeEnum.CASUAL)),
     )
 
-    private fun request(id: String, strategyId: String) = BetaSelectorRequest(
+    private fun request(
+        id: String,
+        strategyId: String,
+        runMode: String = BetaSelectorAllowlist.CASUAL_MODE,
+        operation: String = BetaSelectorOperation.SELECT,
+        manualTestLeaseExpiresAtEpochMs: Long? = null,
+    ) = BetaSelectorRequest(
         id,
         identity,
-        BetaSelectorAllowlist.CASUAL_MODE,
+        runMode,
         strategyId,
         Long.MAX_VALUE,
+        operation,
+        manualTestLeaseExpiresAtEpochMs,
     )
 
     private fun state() = BetaSelectorSafeState(
@@ -135,6 +143,19 @@ class BetaSelectorCommandIntegrationTest {
     fun `wire codec round trips identity and rejects arbitrary fields`() {
         val request = request("codec-request", BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID)
         assertEquals(request, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(request)))
+        val manualRequest = request(
+            "manual-codec-request",
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            manualTestLeaseExpiresAtEpochMs = 1_700_000_000_000L,
+        )
+        assertEquals(manualRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(manualRequest)))
+        val cancelRequest = request(
+            "cancel-codec-request",
+            "",
+            runMode = "",
+            operation = BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE,
+        )
+        assertEquals(cancelRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(cancelRequest)))
         val malformed = BetaSelectorCommandCodec.encodeRequest(request) + "arbitraryConfigKey=value\n"
         var rejected = false
         try {
@@ -143,5 +164,60 @@ class BetaSelectorCommandIntegrationTest {
             rejected = true
         }
         assertTrue(rejected)
+    }
+
+    @Test
+    fun `explicit manual lease bypasses active schedule and cancel restores it`() {
+        var manualLeaseActive = false
+        var appliedStrategy: String? = null
+        var restored = 0
+        val leaseExpiry = System.currentTimeMillis() + 5L * 60L * 1000L
+        val service = BetaSelectorCommandService(
+            expectedIdentity = { identity },
+            safeState = {
+                state().copy(
+                    scheduleOverrideActive = true,
+                    manualTestLeaseActive = manualLeaseActive,
+                )
+            },
+            strategies = { catalog },
+            beginManualTestLease = { manualLeaseActive = true },
+            cancelManualTestLease = {
+                manualLeaseActive = false
+                restored++
+            },
+            applySelection = { _, strategy -> appliedStrategy = strategy.id },
+            readback = {
+                BetaSelectorReadback(
+                    identity,
+                    if (manualLeaseActive) RunModeEnum.CASUAL.name else RunModeEnum.WILD.name,
+                    appliedStrategy,
+                    catalog.firstOrNull { it.id == appliedStrategy }?.name,
+                    if (manualLeaseActive) RuntimeSelectionState.USER_DEFAULT.name else RuntimeSelectionState.SCHEDULE_CONFIRMED.name,
+                    if (manualLeaseActive) BetaSelectorManualLeaseState.ACTIVE else BetaSelectorManualLeaseState.NONE,
+                    if (manualLeaseActive) leaseExpiry else null,
+                )
+            },
+        )
+
+        val selected = service.handle(
+            request(
+                "manual-selection",
+                BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+                manualTestLeaseExpiresAtEpochMs = leaseExpiry,
+            ),
+        )
+        assertTrue(selected.accepted)
+        assertEquals(BetaSelectorManualLeaseState.ACTIVE, selected.readback.manualTestLeaseState)
+        assertEquals(BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID, selected.readback.strategyId)
+
+        val cancelled = service.handle(
+            request("manual-cancel", "", runMode = "", operation = BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE),
+        )
+        assertTrue(cancelled.accepted)
+        assertEquals("manual-test-lease-cancelled", cancelled.reason)
+        assertEquals(BetaSelectorManualLeaseState.NONE, cancelled.readback.manualTestLeaseState)
+        assertEquals(RuntimeSelectionState.SCHEDULE_CONFIRMED.name, cancelled.readback.state)
+        assertEquals(1, restored)
     }
 }
