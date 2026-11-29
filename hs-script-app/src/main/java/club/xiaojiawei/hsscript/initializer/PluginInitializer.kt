@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.initializer
 
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscript.status.PluginManager.loadAllPlugins
+import club.xiaojiawei.hsscript.status.BetaSelectorCommandWatcher
 import club.xiaojiawei.hsscript.status.StrategyRefreshCommandWatcher
 
 /**
@@ -18,6 +19,7 @@ class PluginInitializer : AbstractInitializer() {
             log.warn(e) { "插件加载失败" }
         } finally {
             StrategyRefreshCommandWatcher.start()
+            BetaSelectorCommandWatcher.start()
         }
     }
 

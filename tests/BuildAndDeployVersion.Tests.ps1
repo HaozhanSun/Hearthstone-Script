@@ -140,12 +140,21 @@ $requiredFocusedRegressionTests = @(
     'InstanceIdentityIsolationTest',
     'DailySummaryStoreTest',
     'GameExecutionTelemetryTest',
-    'MainStatisticsSnapshotTest'
+    'MainStatisticsSnapshotTest',
+    'BetaSelectorCommandPolicyTest',
+    'BetaSelectorCommandIntegrationTest',
+    'BetaSelectorRuntimeSelectionApplyPolicyTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
     if ($deployScript -notmatch "-Dtest=.*$requiredTest") {
         throw "Release focused test selector must include $requiredTest"
     }
+}
+if ($deployScript -notmatch "set-beta-selector\.ps1") {
+    throw 'Beta deployment must copy set-beta-selector.ps1 into the runtime root'
+}
+if ($deployScript -notmatch "BetaSelectorCommand\.Tests\.ps1") {
+    throw 'Beta release preflight must run the selector command contract test'
 }
 $metadataCall = $deployScript.IndexOf('$releaseMetadata = Get-ReleaseBuildMetadata', [System.StringComparison]::Ordinal)
 $deployedVersionGuard = $deployScript.IndexOf('if (-not [string]::IsNullOrWhiteSpace($deployedVersion))', [System.StringComparison]::Ordinal)

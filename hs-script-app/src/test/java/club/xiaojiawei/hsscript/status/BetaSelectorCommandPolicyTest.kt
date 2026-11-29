@@ -1,0 +1,142 @@
+package club.xiaojiawei.hsscript.status
+
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertTrue
+import org.junit.jupiter.api.Test
+
+class BetaSelectorCommandPolicyTest {
+    private val identity = BetaSelectorRuntimeIdentity(
+        channel = "beta",
+        version = "4.16.838-local",
+        buildTimestampPacific = "2026-11-28 03:00:00 PST",
+        artifactId = "hs-script-app",
+        deploymentId = "hs-script_v4.16.838-local.jar|1234567890abcdef",
+    )
+    private val strategies = listOf(
+        BetaSelectorStrategyDescriptor(
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            "Elemental Mage MCTS",
+            setOf(RunModeEnum.WILD, RunModeEnum.CASUAL),
+        ),
+        BetaSelectorStrategyDescriptor(
+            BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+            "海盗战",
+            setOf(RunModeEnum.WILD, RunModeEnum.CASUAL),
+        ),
+        BetaSelectorStrategyDescriptor(
+            BetaSelectorAllowlist.PIRATE_DEMON_HUNTER_MCTS_ID,
+            "海盗瞎",
+            setOf(RunModeEnum.WILD, RunModeEnum.CASUAL),
+        ),
+    )
+
+    private fun request(
+        strategyId: String = BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+        requestIdentity: BetaSelectorRuntimeIdentity = identity,
+        runMode: String = BetaSelectorAllowlist.CASUAL_MODE,
+        expiresAtEpochMs: Long = Long.MAX_VALUE,
+    ) = BetaSelectorRequest("request-1", requestIdentity, runMode, strategyId, expiresAtEpochMs)
+
+    private fun safeState(
+        paused: Boolean = true,
+        working: Boolean = false,
+        gameAlive: Boolean = false,
+        currentSessionReady: Boolean = false,
+        inWar: Boolean = false,
+        activeMatchmaking: Boolean = false,
+        scheduleOverrideActive: Boolean = false,
+    ) = BetaSelectorSafeState(
+        paused, working, gameAlive, currentSessionReady, inWar,
+        activeMatchmaking, scheduleOverrideActive,
+    )
+
+    @Test
+    fun `all three supported casual strategies are accepted only in exact idle beta state`() {
+        strategies.forEach { strategy ->
+            val decision = BetaSelectorCommandPolicy.evaluate(
+                request(strategyId = strategy.id), identity, safeState(), strategies,
+            )
+            assertTrue(decision.accepted, strategy.id)
+            assertEquals(strategy.id, decision.strategy?.id)
+        }
+    }
+
+    @Test
+    fun `channel identity and selectors are closed allowlists`() {
+        assertEquals("beta-channel-required", BetaSelectorCommandPolicy.evaluate(
+            request(requestIdentity = identity.copy(channel = "release-candidate")),
+            identity,
+            safeState(),
+            strategies,
+        ).reason)
+        assertEquals("runtime-identity-mismatch", BetaSelectorCommandPolicy.evaluate(
+            request(requestIdentity = identity.copy(deploymentId = "old")),
+            identity,
+            safeState(),
+            strategies,
+        ).reason)
+        assertEquals("run-mode-not-allowlisted", BetaSelectorCommandPolicy.evaluate(
+            request(runMode = "WILD"), identity, safeState(), strategies,
+        ).reason)
+        assertEquals("strategy-not-allowlisted", BetaSelectorCommandPolicy.evaluate(
+            request(strategyId = "arbitrary-id"), identity, safeState(), strategies,
+        ).reason)
+    }
+
+    @Test
+    fun `every safety fence rejects without changing selector`() {
+        val cases = listOf(
+            safeState(paused = false) to "paused-required",
+            safeState(working = true) to "working",
+            safeState(gameAlive = true) to "game-alive",
+            safeState(currentSessionReady = true) to "current-game-session",
+            safeState(inWar = true) to "active-game",
+            safeState(activeMatchmaking = true) to "active-matchmaking",
+            safeState(scheduleOverrideActive = true) to "schedule-override-active",
+        )
+        cases.forEach { (state, reason) ->
+            val decision = BetaSelectorCommandPolicy.evaluate(request(), identity, state, strategies)
+            assertFalse(decision.accepted, reason)
+            assertEquals(reason, decision.reason)
+        }
+    }
+
+    @Test
+    fun `strategy must be loaded and explicitly support casual`() {
+        assertEquals("strategy-not-loaded", BetaSelectorCommandPolicy.evaluate(
+            request(strategyId = BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID),
+            identity, safeState(), strategies.drop(1),
+        ).reason)
+        val wildOnly = strategies.map { it.copy(runModes = setOf(RunModeEnum.WILD)) }
+        assertEquals("strategy-does-not-support-casual", BetaSelectorCommandPolicy.evaluate(
+            request(), identity, safeState(), wildOnly,
+        ).reason)
+    }
+
+    @Test
+    fun `expired request is rejected before any selector safety decision`() {
+        val decision = BetaSelectorCommandPolicy.evaluate(
+            request(expiresAtEpochMs = 1_000L),
+            identity,
+            safeState(),
+            strategies,
+            nowEpochMs = 1_000L,
+        )
+        assertFalse(decision.accepted)
+        assertEquals("request-expired", decision.reason)
+    }
+
+    @Test
+    fun `missing embedded or deployment identity is fail closed`() {
+        val decision = BetaSelectorCommandPolicy.evaluate(
+            request(requestIdentity = identity.copy(deploymentId = "")),
+            identity.copy(deploymentId = ""),
+            safeState(),
+            strategies,
+        )
+        assertFalse(decision.accepted)
+        assertEquals("runtime-identity-unavailable", decision.reason)
+    }
+}

@@ -1,0 +1,183 @@
+package club.xiaojiawei.hsscript.status
+
+import club.xiaojiawei.hsscript.bean.single.WarEx
+import club.xiaojiawei.hsscript.consts.ROOT_PATH
+import club.xiaojiawei.hsscript.enums.ConfigEnum
+import club.xiaojiawei.hsscript.listener.WorkTimeListener
+import club.xiaojiawei.hsscript.utils.ConfigUtil
+import club.xiaojiawei.hsscript.utils.GameUtil
+import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import com.fasterxml.jackson.databind.ObjectMapper
+import javafx.application.Platform
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+
+object BetaSelectorCommandWatcher {
+    const val REQUEST_FILE_NAME = "beta-selector.request"
+    const val RESPONSE_FILE_NAME = "beta-selector.response"
+    private const val UI_TIMEOUT_MS = 5_000L
+
+    private val started = AtomicBoolean(false)
+    private var executor: ScheduledExecutorService? = null
+
+    fun start() {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return
+        if (!started.compareAndSet(false, true)) return
+        executor = Executors.newSingleThreadScheduledExecutor { runnable ->
+            Thread(runnable, "Beta Selector Command Watcher").apply { isDaemon = true }
+        }.also { service ->
+            service.scheduleWithFixedDelay(::poll, 250, 250, TimeUnit.MILLISECONDS)
+        }
+        log.info { "BETA_SELECTOR_WATCHER_STARTED path=${requestPath()}" }
+    }
+
+    internal fun requestPath(rootPath: String = ROOT_PATH): Path = Path.of(rootPath, REQUEST_FILE_NAME)
+    internal fun responsePath(rootPath: String = ROOT_PATH): Path = Path.of(rootPath, RESPONSE_FILE_NAME)
+
+    private fun poll() {
+        val requestPath = requestPath()
+        if (!Files.isRegularFile(requestPath)) return
+        val content = try {
+            Files.readString(requestPath, StandardCharsets.UTF_8).also { Files.deleteIfExists(requestPath) }
+        } catch (error: Throwable) {
+            log.warn(error) { "BETA_SELECTOR_COMMAND_READ_FAILED path=$requestPath" }
+            return
+        }
+        val request = try {
+            BetaSelectorCommandCodec.parseRequest(content)
+        } catch (error: Throwable) {
+            val requestId = "invalid-${System.currentTimeMillis()}"
+            writeResponse(BetaSelectorResponse(
+                requestId,
+                false,
+                error.message ?: "malformed-request",
+                readback(),
+            ))
+            return
+        }
+
+        val lease = BetaSelectorCommandLease()
+        val result = CompletableFuture<BetaSelectorResponse>()
+        try {
+            Platform.runLater {
+                if (!lease.claim()) return@runLater
+                val response = service().handle(request) { lease.beginCommit() }
+                lease.complete()
+                result.complete(response)
+            }
+            val response = result.get(UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            writeResponse(response)
+        } catch (error: Throwable) {
+            if (lease.cancel()) {
+                writeResponse(BetaSelectorResponse(
+                    request.requestId,
+                    false,
+                    "ui-apply-timeout",
+                    readback(),
+                ))
+            } else {
+                // COMMITTING is an atomic boundary: do not publish a
+                // definitive timeout while the mutation/readback is in flight.
+                runCatching { result.get(UI_TIMEOUT_MS, TimeUnit.MILLISECONDS) }
+                    .onSuccess(::writeResponse)
+            }
+            log.warn(error) { "BETA_SELECTOR_COMMAND_FAILED requestId=${request.requestId}" }
+        }
+    }
+
+    private fun service(): BetaSelectorCommandService = BetaSelectorCommandService(
+        expectedIdentity = ::identity,
+        safeState = ::safeState,
+        strategies = {
+            DeckStrategyManager.deckStrategies.map { strategy ->
+                BetaSelectorStrategyDescriptor(strategy.id(), strategy.name(), strategy.runModes.toSet())
+            }
+        },
+        applySelection = { mode, descriptor ->
+            val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == descriptor.id }
+                ?: error("strategy-not-loaded")
+            val previousMode = DeckStrategyManager.currentRunModeProperty.get()
+            val previousStrategy = DeckStrategyManager.currentDeckStrategyProperty.get()
+            val previousModeConfig = ConfigUtil.getString(ConfigEnum.DEFAULT_RUN_MODE)
+            val previousRunModes = strategy.runModes.copyOf()
+            try {
+                BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode(strategy.runModes, mode)
+                DeckStrategyManager.currentRunMode = mode
+                DeckStrategyManager.currentDeckStrategy = strategy
+                ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, mode.name, true)
+                DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-selector-command")
+            } catch (error: Throwable) {
+                previousRunModes.copyInto(strategy.runModes)
+                runCatching { DeckStrategyManager.currentDeckStrategy = previousStrategy }
+                runCatching { DeckStrategyManager.currentRunMode = previousMode }
+                runCatching { ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, previousModeConfig, true) }
+                throw error
+            }
+        },
+        readback = ::readback,
+    )
+
+    private fun identity(): BetaSelectorRuntimeIdentity {
+        val deploymentId = runCatching {
+            ObjectMapper().readTree(Path.of(ROOT_PATH, "deployment-manifest.json").toFile())
+                .path("deploymentId").asText("")
+        }.getOrDefault("")
+        return BetaSelectorRuntimeIdentity(
+            channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL),
+            version = BuildInfo.VERSION,
+            buildTimestampPacific = BuildInfo.BUILD_TIMESTAMP_PACIFIC,
+            artifactId = BuildInfo.ARTIFACT_ID,
+            deploymentId = deploymentId,
+        )
+    }
+
+    private fun safeState(): BetaSelectorSafeState = BetaSelectorSafeState(
+        paused = PauseStatus.isPause,
+        working = WorkTimeListener.working,
+        gameAlive = runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true),
+        currentSessionReady = runCatching { ScreenStateRecovery.isCurrentGameSessionReadyForStart() }
+            .getOrDefault(true),
+        inWar = WarEx.inWar,
+        activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+            LifecycleTrace.hasRecentMatchmakingInputIntent(),
+        scheduleOverrideActive = DeckStrategyManager.currentRuntimeSelectionSnapshot().fromSchedule,
+    )
+
+    private fun readback(): BetaSelectorReadback {
+        val identity = identity()
+        val snapshot = DeckStrategyManager.currentRuntimeSelectionSnapshot()
+        return BetaSelectorReadback(
+            identity = identity,
+            runMode = snapshot.runMode?.name,
+            strategyId = snapshot.strategyId,
+            strategyName = snapshot.strategyName,
+            state = snapshot.state.name,
+        )
+    }
+
+    private fun writeResponse(response: BetaSelectorResponse) {
+        val path = responsePath()
+        val temporary = path.resolveSibling(".${path.fileName}.${response.requestId}.tmp")
+        try {
+            Files.writeString(temporary, BetaSelectorCommandCodec.encodeResponse(response), StandardCharsets.UTF_8)
+            Files.move(
+                temporary,
+                path,
+                java.nio.file.StandardCopyOption.REPLACE_EXISTING,
+                java.nio.file.StandardCopyOption.ATOMIC_MOVE,
+            )
+        } catch (error: Throwable) {
+            Files.deleteIfExists(temporary)
+            log.warn(error) { "BETA_SELECTOR_RESPONSE_WRITE_FAILED path=$path" }
+        }
+    }
+}
