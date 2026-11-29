@@ -19,6 +19,7 @@ import javafx.beans.property.SimpleObjectProperty
 import javafx.beans.value.ObservableValue
 import javafx.collections.FXCollections
 import javafx.collections.ObservableSet
+import javafx.application.Platform
 import java.util.stream.Stream
 
 /**
@@ -231,30 +232,52 @@ object DeckStrategyManager {
         true
     }
 
-    internal fun cancelBetaManualTestSelection(reason: String = "explicit-cancel"): Boolean =
-        synchronized(scheduleSelectionLock) {
+    internal fun cancelBetaManualTestSelection(reason: String = "explicit-cancel"): Boolean {
+        check(Platform.isFxApplicationThread()) {
+            "Beta manual selector lease restoration must run on the JavaFX application thread"
+        }
+        return synchronized(scheduleSelectionLock) {
             if (betaManualTestSelectionLease == null) return@synchronized false
             restoreBetaManualTestSelectionLocked(reason)
             true
         }
+    }
 
     internal fun expireBetaManualTestSelectionIfDue(
         nowEpochMs: Long,
         safeToRestore: Boolean,
-    ): Boolean = synchronized(scheduleSelectionLock) {
+    ): Boolean {
+        check(Platform.isFxApplicationThread()) {
+            "Beta manual selector lease restoration must run on the JavaFX application thread"
+        }
+        return synchronized(scheduleSelectionLock) {
+            val lease = betaManualTestSelectionLease ?: return@synchronized false
+            if (nowEpochMs < lease.expiresAtEpochMs) return@synchronized false
+            if (!safeToRestore) {
+                if (!betaManualTestSelectionRestorePending) {
+                    betaManualTestSelectionRestorePending = true
+                    log.info {
+                        "BETA_SELECTOR_MANUAL_TEST_LEASE_EXPIRED_PENDING_RESTORE requestId=${lease.requestId} " +
+                            "reason=active-session-or-safety-fence"
+                    }
+                }
+                return@synchronized false
+            }
+            restoreBetaManualTestSelectionLocked("expired")
+            true
+        }
+    }
+
+    internal fun betaManualTestSelectionExpiryDue(nowEpochMs: Long): Boolean = synchronized(scheduleSelectionLock) {
         val lease = betaManualTestSelectionLease ?: return@synchronized false
         if (nowEpochMs < lease.expiresAtEpochMs) return@synchronized false
-        if (!safeToRestore) {
-            if (!betaManualTestSelectionRestorePending) {
-                betaManualTestSelectionRestorePending = true
-                log.info {
-                    "BETA_SELECTOR_MANUAL_TEST_LEASE_EXPIRED_PENDING_RESTORE requestId=${lease.requestId} " +
-                        "reason=active-session-or-safety-fence"
-                }
+        if (!betaManualTestSelectionRestorePending) {
+            betaManualTestSelectionRestorePending = true
+            log.info {
+                "BETA_SELECTOR_MANUAL_TEST_LEASE_EXPIRED_PENDING_RESTORE requestId=${lease.requestId} " +
+                    "reason=awaiting-fx-safe-boundary"
             }
-            return@synchronized false
         }
-        restoreBetaManualTestSelectionLocked("expired")
         true
     }
 

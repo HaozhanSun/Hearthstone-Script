@@ -44,12 +44,17 @@ foreach ($required in @(
 foreach ($required in @(
     'beginBetaManualTestSelection',
     'cancelBetaManualTestSelection',
-    'expireBetaManualTestSelectionIfDue'
+    'expireBetaManualTestSelectionIfDue',
+    'BetaSelectorManualTestLeaseExpiryCoordinator',
+    'Platform.runLater'
 )) {
     if ($watcherSource -notlike "*$required*") { throw "Beta selector watcher is missing manual-test lease contract text: $required" }
 }
 if ($managerSource -notlike '*BETA_SELECTOR_MANUAL_TEST_LEASE_RESTORED*') {
     throw 'Beta selector manager is missing manual-test lease restore logging'
+}
+if ($managerSource -notlike '*Platform.isFxApplicationThread()*') {
+    throw 'Beta selector lease restoration must enforce the JavaFX application thread'
 }
 $prepareMode = $watcherSource.IndexOf('BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode', [System.StringComparison]::Ordinal)
 $publishStrategy = $watcherSource.IndexOf('DeckStrategyManager.currentDeckStrategy = strategy', [System.StringComparison]::Ordinal)

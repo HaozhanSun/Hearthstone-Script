@@ -28,6 +28,9 @@ object BetaSelectorCommandWatcher {
 
     private val started = AtomicBoolean(false)
     private var executor: ScheduledExecutorService? = null
+    private val expiryRestoreCoordinator = BetaSelectorManualTestLeaseExpiryCoordinator { action ->
+        Platform.runLater(action)
+    }
 
     fun start() {
         if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return
@@ -46,15 +49,28 @@ object BetaSelectorCommandWatcher {
     private fun poll() {
         if (DeckStrategyManager.betaManualTestSelectionActive()) {
             val currentState = safeState()
-            DeckStrategyManager.expireBetaManualTestSelectionIfDue(
-                nowEpochMs = System.currentTimeMillis(),
-                safeToRestore = currentState.paused &&
-                    !currentState.working &&
-                    !currentState.gameAlive &&
-                    !currentState.currentSessionReady &&
-                    !currentState.inWar &&
-                    !currentState.activeMatchmaking,
-            )
+            val safeToRestore = currentState.paused &&
+                !currentState.working &&
+                !currentState.gameAlive &&
+                !currentState.currentSessionReady &&
+                !currentState.inWar &&
+                !currentState.activeMatchmaking
+            if (safeToRestore &&
+                DeckStrategyManager.betaManualTestSelectionExpiryDue(System.currentTimeMillis())
+            ) {
+                expiryRestoreCoordinator.post {
+                    val finalState = safeState()
+                    DeckStrategyManager.expireBetaManualTestSelectionIfDue(
+                        nowEpochMs = System.currentTimeMillis(),
+                        safeToRestore = finalState.paused &&
+                            !finalState.working &&
+                            !finalState.gameAlive &&
+                            !finalState.currentSessionReady &&
+                            !finalState.inWar &&
+                            !finalState.activeMatchmaking,
+                    )
+                }
+            }
         }
         val requestPath = requestPath()
         if (!Files.isRegularFile(requestPath)) return
@@ -204,6 +220,29 @@ object BetaSelectorCommandWatcher {
         } catch (error: Throwable) {
             Files.deleteIfExists(temporary)
             log.warn(error) { "BETA_SELECTOR_RESPONSE_WRITE_FAILED path=$path" }
+        }
+    }
+}
+
+internal class BetaSelectorManualTestLeaseExpiryCoordinator(
+    private val dispatchOnFx: (() -> Unit) -> Unit,
+) {
+    private val posted = AtomicBoolean(false)
+
+    fun post(action: () -> Unit): Boolean {
+        if (!posted.compareAndSet(false, true)) return false
+        return try {
+            dispatchOnFx {
+                try {
+                    action()
+                } finally {
+                    posted.set(false)
+                }
+            }
+            true
+        } catch (error: Throwable) {
+            posted.set(false)
+            throw error
         }
     }
 }

@@ -220,4 +220,19 @@ class BetaSelectorCommandIntegrationTest {
         assertEquals(RuntimeSelectionState.SCHEDULE_CONFIRMED.name, cancelled.readback.state)
         assertEquals(1, restored)
     }
+
+    @Test
+    fun `lease expiry coordinator posts one FX restoration and allows a later retry`() {
+        val queued = ArrayDeque<() -> Unit>()
+        val coordinator = BetaSelectorManualTestLeaseExpiryCoordinator { action -> queued.addLast(action) }
+        var restored = false
+
+        assertTrue(coordinator.post { restored = true })
+        assertFalse(coordinator.post { error("duplicate FX restoration") })
+        assertFalse(restored)
+
+        queued.removeFirst().invoke()
+        assertTrue(restored)
+        assertTrue(coordinator.post { })
+    }
 }
