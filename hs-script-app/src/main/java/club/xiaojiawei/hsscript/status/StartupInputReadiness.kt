@@ -193,9 +193,12 @@ internal object StartupInputReadiness {
                 now >= it.observedAt && now - it.observedAt <= DECK_MODE_NAVIGATION_PROOF_MAX_AGE_MS
         } == true
         val supportedMode = configuredMode in CONFIRMABLE_TOURNAMENT_MODES
-        val targetProofRequired = configuredMode != "WILD"
+        // The structural selector proof is the exact three-card
+        // Wild/Standard/Casual layout with fixed target rectangles.  It is
+        // sufficient when target OCR is unavailable; otherwise require the
+        // configured label or that same structural proof.
         if (pid <= 0 || hwnd.isBlank() || confidence < 90 || !modalVisible || !supportedMode ||
-            !configuredModeOptionVisible && (targetProofRequired || !structuralSelectorVisualVisible) ||
+            !configuredModeOptionVisible && !structuralSelectorVisualVisible ||
             !hasFreshMismatchAuthority && !structuralSelectorVisualVisible
         ) return false
         proof.set(Proof(

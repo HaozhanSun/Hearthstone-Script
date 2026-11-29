@@ -687,7 +687,12 @@ object UpstreamScreenStateRecovery {
                         capture.image, it,
                     )
                 } == true
-                val hasSelectorOptions = selectorModalVisible && expectedMode == "WILD" ||
+                // The structural selector detector is an exact three-card
+                // Wild/Standard/Casual layout.  Its fixed target rectangles
+                // are authoritative even when live OCR cannot read the
+                // configured tile (as on the onboarding selector); keep the
+                // exact-window and final configured-mode proof gates below.
+                val hasSelectorOptions = selectorModalVisible ||
                     StartupDeckModeNavigationPolicy.hasFreshConfiguredSelectorEvidence(
                         screenKind = detection.kind.code,
                         modalVisible = blockingModalVisible,

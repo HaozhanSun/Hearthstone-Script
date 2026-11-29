@@ -1543,7 +1543,12 @@ class StartupDeckModeNavigationIntegrationTest {
             confidence = 96,
             modalVisible = true,
             configuredMode = RunModeEnum.CASUAL.name,
-            configuredModeOptionVisible = true,
+            // The production live failure had an exact three-card selector
+            // capture but target OCR returned no label.  Structural proof of
+            // this known layout must still authorize only the configured
+            // selector coordinate; the fresh post-click CASUAL title proof
+            // remains mandatory before Start.
+            configuredModeOptionVisible = false,
             structuralSelectorVisualVisible = true,
             now = now + 4,
         ))
