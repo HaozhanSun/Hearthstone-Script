@@ -79,6 +79,7 @@ object DeckStrategyManager {
         val previousDefaultDeckStrategy: String,
         val targetDeckStrategy: DeckStrategy,
         val targetRunModesBefore: Array<RunModeEnum>,
+        var startConsumed: Boolean = false,
     )
 
     private var betaManualTestSelectionLease: BetaManualTestSelectionLease? = null
@@ -283,6 +284,39 @@ object DeckStrategyManager {
 
     internal fun betaManualTestSelectionActive(): Boolean = synchronized(scheduleSelectionLock) {
         betaManualTestSelectionLease != null
+    }
+
+    internal fun betaManualTestSelectionStartAvailable(nowEpochMs: Long = System.currentTimeMillis()): Boolean =
+        synchronized(scheduleSelectionLock) {
+            val lease = betaManualTestSelectionLease ?: return@synchronized false
+            !lease.startConsumed && nowEpochMs < lease.expiresAtEpochMs
+        }
+
+    internal fun reserveBetaManualTestStart(
+        runMode: String,
+        strategyId: String,
+        nowEpochMs: Long = System.currentTimeMillis(),
+    ): Boolean = synchronized(scheduleSelectionLock) {
+        val lease = betaManualTestSelectionLease ?: return@synchronized false
+        if (lease.startConsumed || nowEpochMs >= lease.expiresAtEpochMs) return@synchronized false
+        if (runMode != RunModeEnum.CASUAL.name || lease.targetDeckStrategy.id() != strategyId) return@synchronized false
+        if (currentRunModeProperty.get()?.name != runMode || currentDeckStrategyProperty.get()?.id() != strategyId) {
+            return@synchronized false
+        }
+        lease.startConsumed = true
+        log.info {
+            "BETA_SELECTOR_MANUAL_TEST_RESUME_RESERVED requestId=${lease.requestId} " +
+                "strategyId=$strategyId runMode=$runMode"
+        }
+        true
+    }
+
+    internal fun releaseReservedBetaManualTestStart(): Boolean = synchronized(scheduleSelectionLock) {
+        val lease = betaManualTestSelectionLease ?: return@synchronized false
+        if (!lease.startConsumed) return@synchronized false
+        lease.startConsumed = false
+        log.info { "BETA_SELECTOR_MANUAL_TEST_RESUME_RESERVATION_RELEASED requestId=${lease.requestId}" }
+        true
     }
 
     internal fun betaManualTestSelectionReadback(): Pair<String, Long?> = synchronized(scheduleSelectionLock) {

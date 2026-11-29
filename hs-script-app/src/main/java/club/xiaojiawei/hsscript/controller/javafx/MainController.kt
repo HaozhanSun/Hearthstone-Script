@@ -756,7 +756,19 @@ class MainController : MainView() {
 
     @FXML
     protected fun start() {
-        log.info { "手动开始 START_REQUEST source=main-ui" }
+        requestStart("main-ui")
+    }
+
+    /**
+     * Beta's manual-test IPC is allowed to request the same Start toggle only
+     * after its selector lease has passed the command policy. It must enter
+     * this method on the FX thread; the normal submitExtra/Start policy path
+     * remains the single owner of pause, schedule, and Core.start behavior.
+     */
+    internal fun requestStartFromBetaManualTest(): Boolean = requestStart("beta-selector-manual-test")
+
+    private fun requestStart(source: String): Boolean {
+        log.info { "手动开始 START_REQUEST source=$source" }
         submitExtra {
             if (PauseStatus.isPause) {
                 val sessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
@@ -776,7 +788,7 @@ class MainController : MainView() {
                 )
                 if (decision == ManualStartRecoveryPolicy.Decision.BLOCK_OUTSIDE_ALLOWED_WINDOW) {
                     log.warn {
-                        "START_REQUEST_BLOCKED source=main-ui reason=outside-schedule-and-startup-window " +
+                        "START_REQUEST_BLOCKED source=$source reason=outside-schedule-and-startup-window " +
                             "activeGame=$activeGame activeMatchmaking=$activeMatchmaking " +
                             "debugRun=${DebugRunController.snapshot().state}"
                     }
@@ -786,7 +798,7 @@ class MainController : MainView() {
                     return@submitExtra
                 }
                 log.info {
-                    "START_REQUEST_ACCEPTED source=main-ui decision=$decision " +
+                    "START_REQUEST_ACCEPTED source=$source decision=$decision " +
                         "paused=true currentSessionReady=$sessionReady activeGame=$activeGame " +
                         "activeMatchmaking=$activeMatchmaking debugRun=${DebugRunController.snapshot().state} " +
                         "startupWindowMinutes=${ConfigUtil.getInt(ConfigEnum.STARTUP_RUN_WINDOW_MINUTES)} " +
@@ -814,7 +826,7 @@ class MainController : MainView() {
             )
             if (decision == ManualStartRecoveryPolicy.Decision.BLOCK_OUTSIDE_ALLOWED_WINDOW) {
                 log.warn {
-                    "START_REQUEST_BLOCKED source=main-ui reason=outside-schedule-and-startup-window " +
+                    "START_REQUEST_BLOCKED source=$source reason=outside-schedule-and-startup-window " +
                         "debugRun=${DebugRunController.snapshot().state}"
                 }
                 WorkTimeListener.cannotWorkLog()
@@ -824,7 +836,7 @@ class MainController : MainView() {
                 return@submitExtra
             }
             log.info {
-                "START_REQUEST_ACCEPTED source=main-ui decision=$decision " +
+                "START_REQUEST_ACCEPTED source=$source decision=$decision " +
                     "working=${WorkTimeListener.working} " +
                     "currentSessionReady=${ScreenStateRecovery.isCurrentGameSessionReadyForStart()} " +
                     "debugRun=${DebugRunController.snapshot().state}"
@@ -835,11 +847,19 @@ class MainController : MainView() {
                 )
             }
         }
+        return true
     }
 
     @FXML
     protected fun pause() {
-        log.info { "手动暂停" }
+        requestPause("main-ui")
+    }
+
+    /** Uses the same pause path as the normal main-window Pause toggle. */
+    internal fun requestPauseFromBetaManualTest(): Boolean = requestPause("beta-selector-manual-test")
+
+    private fun requestPause(source: String): Boolean {
+        log.info { "手动暂停 source=$source" }
         submitExtra {
             PauseStatus.setPauseReturn(true).isFalse {
                 runUI {
@@ -847,6 +867,7 @@ class MainController : MainView() {
                 }
             }
         }
+        return true
     }
 
     @FXML

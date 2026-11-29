@@ -43,6 +43,10 @@ data class BetaSelectorSafeState(
     val activeMatchmaking: Boolean,
     val scheduleOverrideActive: Boolean,
     val manualTestLeaseActive: Boolean = false,
+    val manualTestLeaseExpiresAtEpochMs: Long? = null,
+    val manualTestLeaseRunMode: String? = null,
+    val manualTestLeaseStrategyId: String? = null,
+    val manualTestStartAvailable: Boolean = false,
 )
 
 data class BetaSelectorReadback(
@@ -53,6 +57,7 @@ data class BetaSelectorReadback(
     val state: String,
     val manualTestLeaseState: String = BetaSelectorManualLeaseState.NONE,
     val manualTestLeaseExpiresAtEpochMs: Long? = null,
+    val paused: Boolean = true,
 )
 
 data class BetaSelectorResponse(
@@ -79,7 +84,9 @@ object BetaSelectorAllowlist {
 object BetaSelectorOperation {
     const val SELECT = "SELECT"
     const val CANCEL_MANUAL_TEST_LEASE = "CANCEL_MANUAL_TEST_LEASE"
-    val values: Set<String> = setOf(SELECT, CANCEL_MANUAL_TEST_LEASE)
+    const val RESUME_MANUAL_TEST = "RESUME_MANUAL_TEST"
+    const val PAUSE_MANUAL_TEST = "PAUSE_MANUAL_TEST"
+    val values: Set<String> = setOf(SELECT, CANCEL_MANUAL_TEST_LEASE, RESUME_MANUAL_TEST, PAUSE_MANUAL_TEST)
 }
 
 object BetaSelectorManualLeaseState {
@@ -129,8 +136,14 @@ object BetaSelectorCommandCodec {
         require(fields.getValue("manualTestLeaseExpiresAtEpochMs").isBlank() ||
             manualTestLeaseExpiresAtEpochMs != null && manualTestLeaseExpiresAtEpochMs > 0
         ) { "invalid-manual-test-lease-expiry" }
-        if (operation == BetaSelectorOperation.SELECT) {
+        if (operation == BetaSelectorOperation.SELECT ||
+            operation == BetaSelectorOperation.RESUME_MANUAL_TEST ||
+            operation == BetaSelectorOperation.PAUSE_MANUAL_TEST
+        ) {
             require(runMode.isNotBlank() && strategyId.isNotBlank()) { "selection-fields-required" }
+            if (operation != BetaSelectorOperation.SELECT) {
+                require(manualTestLeaseExpiresAtEpochMs == null) { "action-lease-expiry-forbidden" }
+            }
         } else {
             require(runMode.isBlank() && strategyId.isBlank()) { "cancel-selection-fields-forbidden" }
             require(manualTestLeaseExpiresAtEpochMs == null) { "cancel-lease-expiry-forbidden" }
@@ -183,5 +196,6 @@ object BetaSelectorCommandCodec {
         appendLine("state=${response.readback.state}")
         appendLine("manualTestLeaseState=${response.readback.manualTestLeaseState}")
         appendLine("manualTestLeaseExpiresAtEpochMs=${response.readback.manualTestLeaseExpiresAtEpochMs ?: ""}")
+        appendLine("paused=${response.readback.paused}")
     }
 }

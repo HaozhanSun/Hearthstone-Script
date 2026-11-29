@@ -23,6 +23,33 @@ bounded. This does not edit the work-time preset or resume the app:
 & .\set-beta-selector.ps1 -CancelManualTestLease
 ```
 
+Selection still never starts the app. After an accepted manual lease, the
+one-shot resume action may explicitly reuse the normal MainController Start
+toggle path:
+
+```powershell
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy ElementalMageMcts -ResumeManualTestLease
+```
+
+The resume request is accepted only once for that lease, while the matching
+lease is unexpired and the app is still paused, idle, game-free, and outside
+any current session or matchmaking evidence. It does not set `PauseStatus`
+directly or call a parallel launcher; it enters the same FX-thread Start
+request used by the main-window toggle, including schedule/start-window,
+startup, and rank/surrender safeguards.
+
+After authoritative terminal proof, the same lease can issue the normal pause
+toggle path. `-Pause` is an alias for `-PauseManualTestLease` and is
+idempotent:
+
+```powershell
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy ElementalMageMcts -Pause
+```
+
+Pause is the only action in this protocol that may be accepted while a live
+game is present, because it reuses the ordinary user Pause behavior. It does
+not change selection, consume the one-shot resume, or bypass rank policy.
+
 Only an explicit `-ManualTestLease` request may override an active schedule. The
 lease is capped at 30 minutes, is held in memory, and is acknowledged with its
 expiry. Schedule refreshes continue normally but cannot replace the selected
@@ -62,11 +89,17 @@ when a strategy lists Wild before Casual, without changing the controller's
 normal manual-selection behavior.
 
 The exact mutation boundary is the single FX-thread apply callback between the
-pre-apply safety decision and the readback acknowledgement. No start/restart,
-platform command, mouse/keyboard input, pause change, rank-policy change, or
-arbitrary config key is reachable from this protocol. If the response times
-out before that callback claims its lease, the callback is discarded and the
-request is fail-closed.
+pre-apply safety decision and the readback acknowledgement. Selection has no
+start side effect. The explicit resume operation is a separate one-shot
+boundary: it must match the active lease's CASUAL/strategy readback, reserve
+that lease once, and then invoke the existing MainController Start request;
+duplicate, expired, missing-lease, identity-mismatch, active-game, queue, and
+session requests fail closed. The explicit pause operation similarly invokes
+the existing MainController Pause request and is idempotent. No platform
+command, mouse/keyboard input, rank-policy change, or arbitrary config key is
+reachable from this protocol. If the response times out before the FX
+callback claims its lease, the callback is discarded and the request is fail
+closed.
 
 The command is intentionally Beta-only. Stable and Release Candidate do not
 start the watcher and their deployment paths do not install this helper.

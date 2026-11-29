@@ -73,6 +73,49 @@ object BetaSelectorCommandPolicy {
                 Decision(true, "cancel-already-restored")
             }
         }
+        if (request.operation == BetaSelectorOperation.RESUME_MANUAL_TEST ||
+            request.operation == BetaSelectorOperation.PAUSE_MANUAL_TEST
+        ) {
+            if (request.runMode != BetaSelectorAllowlist.CASUAL_MODE) {
+                return Decision(false, "run-mode-not-allowlisted")
+            }
+            if (request.strategyId !in BetaSelectorAllowlist.strategyIds) {
+                return Decision(false, "strategy-not-allowlisted")
+            }
+            val strategy = strategies.firstOrNull { it.id == request.strategyId }
+                ?: return Decision(false, "strategy-not-loaded")
+            if (RunModeEnum.CASUAL !in strategy.runModes) {
+                return Decision(false, "strategy-does-not-support-casual", strategy)
+            }
+            if (!safeState.manualTestLeaseActive) {
+                return Decision(false, "manual-test-lease-required", strategy)
+            }
+            val leaseExpiry = safeState.manualTestLeaseExpiresAtEpochMs
+            if (leaseExpiry == null || leaseExpiry <= nowEpochMs) {
+                return Decision(false, "manual-test-lease-expired", strategy)
+            }
+            if (safeState.manualTestLeaseRunMode != request.runMode ||
+                safeState.manualTestLeaseStrategyId != request.strategyId
+            ) {
+                return Decision(false, "manual-test-selection-mismatch", strategy)
+            }
+            if (request.operation == BetaSelectorOperation.RESUME_MANUAL_TEST) {
+                if (!safeState.manualTestStartAvailable) {
+                    return Decision(false, "manual-test-start-already-consumed", strategy)
+                }
+                if (!safeState.paused) return Decision(false, "paused-required", strategy)
+                if (safeState.working) return Decision(false, "working", strategy)
+                if (safeState.gameAlive) return Decision(false, "game-alive", strategy)
+                if (safeState.currentSessionReady) return Decision(false, "current-game-session", strategy)
+                if (safeState.inWar) return Decision(false, "active-game", strategy)
+                if (safeState.activeMatchmaking) return Decision(false, "active-matchmaking", strategy)
+            }
+            return Decision(true, if (request.operation == BetaSelectorOperation.PAUSE_MANUAL_TEST) {
+                "manual-test-pause-accepted"
+            } else {
+                "manual-test-resume-accepted"
+            }, strategy)
+        }
         if (request.operation != BetaSelectorOperation.SELECT) {
             return Decision(false, "unsupported-operation")
         }
@@ -151,6 +194,8 @@ class BetaSelectorCommandService(
     private val readback: () -> BetaSelectorReadback,
     private val beginManualTestLease: (BetaSelectorRequest) -> Unit = {},
     private val cancelManualTestLease: () -> Unit = {},
+    private val resumeManualTest: (BetaSelectorRequest) -> Unit = {},
+    private val pauseManualTest: (BetaSelectorRequest) -> Unit = {},
 ) {
     fun handle(request: BetaSelectorRequest, beginCommit: () -> Boolean = { true }): BetaSelectorResponse {
         val identity = expectedIdentity()
@@ -173,6 +218,30 @@ class BetaSelectorCommandService(
                     response(request.requestId, false, "manual-lease-cancel-readback-mismatch", after.identity)
                 } else {
                     BetaSelectorResponse(request.requestId, true, "manual-test-lease-cancelled", after)
+                }
+            } else if (request.operation == BetaSelectorOperation.RESUME_MANUAL_TEST) {
+                resumeManualTest(request)
+                val after = readback()
+                if (after.identity != identity ||
+                    after.manualTestLeaseState != BetaSelectorManualLeaseState.ACTIVE ||
+                    after.runMode != request.runMode ||
+                    after.strategyId != request.strategyId
+                ) {
+                    response(request.requestId, false, "manual-test-resume-readback-mismatch", after.identity)
+                } else {
+                    BetaSelectorResponse(request.requestId, true, "manual-test-resume-requested", after)
+                }
+            } else if (request.operation == BetaSelectorOperation.PAUSE_MANUAL_TEST) {
+                pauseManualTest(request)
+                val after = readback()
+                if (after.identity != identity ||
+                    after.manualTestLeaseState != BetaSelectorManualLeaseState.ACTIVE ||
+                    after.runMode != request.runMode ||
+                    after.strategyId != request.strategyId
+                ) {
+                    response(request.requestId, false, "manual-test-pause-readback-mismatch", after.identity)
+                } else {
+                    BetaSelectorResponse(request.requestId, true, "manual-test-pause-requested", after)
                 }
             } else {
                 val strategy = decision.strategy

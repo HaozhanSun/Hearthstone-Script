@@ -10,12 +10,17 @@ param(
     [switch]$ManualTestLease,
     [ValidateRange(1, 30)]
     [int]$ManualTestLeaseMinutes = 15,
-    [switch]$CancelManualTestLease
+    [switch]$CancelManualTestLease,
+    [switch]$ResumeManualTestLease,
+    [Alias('Pause')]
+    [switch]$PauseManualTestLease
 )
 
 $ErrorActionPreference = 'Stop'
-if ($ManualTestLease -and $CancelManualTestLease) {
-    throw 'ManualTestLease and CancelManualTestLease are mutually exclusive'
+$actionCount = @($ManualTestLease, $CancelManualTestLease, $ResumeManualTestLease, $PauseManualTestLease) |
+    Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
+if ($actionCount -gt 1) {
+    throw 'ManualTestLease, CancelManualTestLease, ResumeManualTestLease, and Pause are mutually exclusive'
 }
 $root = [System.IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
 $manifestPath = Join-Path $root 'deployment-manifest.json'
@@ -64,7 +69,15 @@ if ([string]$buildInfo.channel -cne 'beta' -or
 }
 
 $requestId = [guid]::NewGuid().ToString('N')
-$operation = if ($CancelManualTestLease) { 'CANCEL_MANUAL_TEST_LEASE' } else { 'SELECT' }
+$operation = if ($CancelManualTestLease) {
+    'CANCEL_MANUAL_TEST_LEASE'
+} elseif ($ResumeManualTestLease) {
+    'RESUME_MANUAL_TEST'
+} elseif ($PauseManualTestLease) {
+    'PAUSE_MANUAL_TEST'
+} else {
+    'SELECT'
+}
 $requestMode = if ($CancelManualTestLease) { '' } else { $Mode }
 $requestStrategyId = if ($CancelManualTestLease) { '' } else { $strategyId }
 $manualLeaseExpiry = if ($ManualTestLease) {
@@ -135,19 +148,25 @@ try {
                 $leaseMismatch = $ManualTestLease -and (
                     [string]$fields.manualTestLeaseState -cne 'ACTIVE' -or
                     [long]$fields.manualTestLeaseExpiresAtEpochMs -ne [long]$manualLeaseExpiry)
+                $resumeMismatch = ($ResumeManualTestLease -or $PauseManualTestLease) -and (
+                    [string]$fields.manualTestLeaseState -cne 'ACTIVE' -or
+                    [string]$fields.manualTestLeaseExpiresAtEpochMs -eq '' )
                 $cancelMismatch = $CancelManualTestLease -and [string]$fields.manualTestLeaseState -cne 'NONE'
                 $normalMismatch = (-not $ManualTestLease) -and (-not $CancelManualTestLease) -and
+                    (-not $ResumeManualTestLease) -and (-not $PauseManualTestLease) -and
                     [string]$fields.manualTestLeaseState -cne 'NONE'
-                if ($identityMismatch -or $selectionMismatch -or $leaseMismatch -or $cancelMismatch -or $normalMismatch) {
+                if ($identityMismatch -or $selectionMismatch -or $leaseMismatch -or $resumeMismatch -or $cancelMismatch -or $normalMismatch) {
                     throw 'Beta selector acknowledgement failed identity/readback validation'
                 }
                 [pscustomobject]@{
                     RequestId = $requestId
                     Accepted = $true
+                    Operation = $operation
                     Mode = [string]$fields.runMode
                     Strategy = $Strategy
                     StrategyId = [string]$fields.strategyId
                     State = [string]$fields.state
+                    Paused = [string]$fields.paused
                     ManualTestLeaseState = [string]$fields.manualTestLeaseState
                     ManualTestLeaseExpiresAtEpochMs = [string]$fields.manualTestLeaseExpiresAtEpochMs
                     DeploymentId = [string]$fields.deploymentId

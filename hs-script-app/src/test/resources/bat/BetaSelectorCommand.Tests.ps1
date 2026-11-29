@@ -8,6 +8,9 @@ $watcherSource = Get-Content -LiteralPath $watcherPath -Raw
 $managerPath = Join-Path $PSScriptRoot '..\..\..\main\java\club\xiaojiawei\hsscript\status\DeckStrategyManager.kt'
 if (-not (Test-Path -LiteralPath $managerPath -PathType Leaf)) { throw "Selector manager missing: $managerPath" }
 $managerSource = Get-Content -LiteralPath $managerPath -Raw
+$controllerPath = Join-Path $PSScriptRoot '..\..\..\main\java\club\xiaojiawei\hsscript\controller\javafx\MainController.kt'
+if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) { throw "Main controller missing: $controllerPath" }
+$controllerSource = Get-Content -LiteralPath $controllerPath -Raw
 foreach ($required in @(
     "ValidateSet('CASUAL')",
     'ElementalMageMcts',
@@ -22,7 +25,11 @@ foreach ($required in @(
     'expiresAtEpochMs',
     'ManualTestLease',
     'CancelManualTestLease',
+    'ResumeManualTestLease',
+    'Pause',
     'CANCEL_MANUAL_TEST_LEASE',
+    'RESUME_MANUAL_TEST',
+    'PAUSE_MANUAL_TEST',
     'manualTestLeaseExpiresAtEpochMs',
     'manualTestLeaseState',
     'Move-Item -LiteralPath $temporaryPath -Destination $requestPath -Force'
@@ -46,9 +53,23 @@ foreach ($required in @(
     'cancelBetaManualTestSelection',
     'expireBetaManualTestSelectionIfDue',
     'BetaSelectorManualTestLeaseExpiryCoordinator',
-    'Platform.runLater'
+    'Platform.runLater',
+    'requestStartFromBetaManualTest',
+    'requestPauseFromBetaManualTest',
+    'reserveBetaManualTestStart',
+    'releaseReservedBetaManualTestStart'
 )) {
     if ($watcherSource -notlike "*$required*") { throw "Beta selector watcher is missing manual-test lease contract text: $required" }
+}
+foreach ($required in @(
+    'requestStartFromBetaManualTest',
+    'requestPauseFromBetaManualTest',
+    'ManualStartRecoveryPolicy.evaluate',
+    'PauseStatus.setPauseReturn(false)',
+    'Core.start(force = true)',
+    'PauseStatus.setPauseReturn(true)'
+)) {
+    if ($controllerSource -notlike "*$required*") { throw "Main controller is missing normal Start/Pause consumer contract: $required" }
 }
 if ($managerSource -notlike '*BETA_SELECTOR_MANUAL_TEST_LEASE_RESTORED*') {
     throw 'Beta selector manager is missing manual-test lease restore logging'

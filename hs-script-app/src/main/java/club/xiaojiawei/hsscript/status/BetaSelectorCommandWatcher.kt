@@ -2,10 +2,13 @@ package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.consts.ROOT_PATH
+import club.xiaojiawei.hsscript.controller.javafx.MainController
 import club.xiaojiawei.hsscript.enums.ConfigEnum
+import club.xiaojiawei.hsscript.enums.WindowEnum
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.utils.GameUtil
+import club.xiaojiawei.hsscript.utils.WindowUtil
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
@@ -140,6 +143,24 @@ object BetaSelectorCommandWatcher {
         cancelManualTestLease = {
             DeckStrategyManager.cancelBetaManualTestSelection()
         },
+        resumeManualTest = { request ->
+            val controller = WindowUtil.getController(WindowEnum.MAIN) as? MainController
+                ?: error("main-controller-unavailable")
+            if (!DeckStrategyManager.reserveBetaManualTestStart(request.runMode, request.strategyId)) {
+                error("manual-test-start-reservation-failed")
+            }
+            if (!controller.requestStartFromBetaManualTest()) {
+                DeckStrategyManager.releaseReservedBetaManualTestStart()
+                error("manual-test-start-request-rejected")
+            }
+        },
+        pauseManualTest = {
+            val controller = WindowUtil.getController(WindowEnum.MAIN) as? MainController
+                ?: error("main-controller-unavailable")
+            if (!controller.requestPauseFromBetaManualTest()) {
+                error("manual-test-pause-request-rejected")
+            }
+        },
         applySelection = { mode, descriptor ->
             val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == descriptor.id }
                 ?: error("strategy-not-loaded")
@@ -178,18 +199,27 @@ object BetaSelectorCommandWatcher {
         )
     }
 
-    private fun safeState(): BetaSelectorSafeState = BetaSelectorSafeState(
-        paused = PauseStatus.isPause,
-        working = WorkTimeListener.working,
-        gameAlive = runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true),
-        currentSessionReady = runCatching { ScreenStateRecovery.isCurrentGameSessionReadyForStart() }
-            .getOrDefault(true),
-        inWar = WarEx.inWar,
-        activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
-            LifecycleTrace.hasRecentMatchmakingInputIntent(),
-        scheduleOverrideActive = DeckStrategyManager.currentRuntimeSelectionSnapshot().fromSchedule,
-        manualTestLeaseActive = DeckStrategyManager.betaManualTestSelectionActive(),
-    )
+    private fun safeState(): BetaSelectorSafeState {
+        val snapshot = DeckStrategyManager.currentRuntimeSelectionSnapshot()
+        val manualLease = DeckStrategyManager.betaManualTestSelectionReadback()
+        val manualLeaseActive = DeckStrategyManager.betaManualTestSelectionActive()
+        return BetaSelectorSafeState(
+            paused = PauseStatus.isPause,
+            working = WorkTimeListener.working,
+            gameAlive = runCatching { GameUtil.isAliveOfGame() }.getOrDefault(true),
+            currentSessionReady = runCatching { ScreenStateRecovery.isCurrentGameSessionReadyForStart() }
+                .getOrDefault(true),
+            inWar = WarEx.inWar,
+            activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                LifecycleTrace.hasRecentMatchmakingInputIntent(),
+            scheduleOverrideActive = snapshot.fromSchedule,
+            manualTestLeaseActive = manualLeaseActive,
+            manualTestLeaseExpiresAtEpochMs = manualLease.second,
+            manualTestLeaseRunMode = snapshot.runMode?.name.takeIf { manualLeaseActive },
+            manualTestLeaseStrategyId = snapshot.strategyId.takeIf { manualLeaseActive },
+            manualTestStartAvailable = DeckStrategyManager.betaManualTestSelectionStartAvailable(),
+        )
+    }
 
     private fun readback(): BetaSelectorReadback {
         val identity = identity()
@@ -203,6 +233,7 @@ object BetaSelectorCommandWatcher {
             state = snapshot.state.name,
             manualTestLeaseState = manualLease.first,
             manualTestLeaseExpiresAtEpochMs = manualLease.second,
+            paused = PauseStatus.isPause,
         )
     }
 

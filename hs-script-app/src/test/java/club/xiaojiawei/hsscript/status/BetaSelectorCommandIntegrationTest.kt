@@ -156,6 +156,18 @@ class BetaSelectorCommandIntegrationTest {
             operation = BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE,
         )
         assertEquals(cancelRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(cancelRequest)))
+        val resumeRequest = request(
+            "resume-codec-request",
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            operation = BetaSelectorOperation.RESUME_MANUAL_TEST,
+        )
+        assertEquals(resumeRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(resumeRequest)))
+        val pauseRequest = request(
+            "pause-codec-request",
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            operation = BetaSelectorOperation.PAUSE_MANUAL_TEST,
+        )
+        assertEquals(pauseRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(pauseRequest)))
         val malformed = BetaSelectorCommandCodec.encodeRequest(request) + "arbitraryConfigKey=value\n"
         var rejected = false
         try {
@@ -219,6 +231,105 @@ class BetaSelectorCommandIntegrationTest {
         assertEquals(BetaSelectorManualLeaseState.NONE, cancelled.readback.manualTestLeaseState)
         assertEquals(RuntimeSelectionState.SCHEDULE_CONFIRMED.name, cancelled.readback.state)
         assertEquals(1, restored)
+    }
+
+    @Test
+    fun `resume request dispatches the production start callback once for a matching active lease`() {
+        val leaseExpiry = System.currentTimeMillis() + 5L * 60L * 1000L
+        var startAvailable = true
+        var starts = 0
+        val service = BetaSelectorCommandService(
+            expectedIdentity = { identity },
+            safeState = {
+                state().copy(
+                    manualTestLeaseActive = true,
+                    manualTestLeaseExpiresAtEpochMs = leaseExpiry,
+                    manualTestLeaseRunMode = RunModeEnum.CASUAL.name,
+                    manualTestLeaseStrategyId = BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+                    manualTestStartAvailable = startAvailable,
+                )
+            },
+            strategies = { catalog },
+            applySelection = { _, _ -> error("resume must not reselect") },
+            resumeManualTest = {
+                starts++
+                startAvailable = false
+            },
+            readback = {
+                BetaSelectorReadback(
+                    identity,
+                    RunModeEnum.CASUAL.name,
+                    BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+                    "Elemental Mage MCTS",
+                    RuntimeSelectionState.USER_DEFAULT.name,
+                    BetaSelectorManualLeaseState.ACTIVE,
+                    leaseExpiry,
+                )
+            },
+        )
+
+        val first = service.handle(request(
+            "resume-once",
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            operation = BetaSelectorOperation.RESUME_MANUAL_TEST,
+        ))
+        assertTrue(first.accepted)
+        assertEquals("manual-test-resume-requested", first.reason)
+        assertEquals(1, starts)
+
+        val duplicate = service.handle(request(
+            "resume-duplicate",
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID,
+            operation = BetaSelectorOperation.RESUME_MANUAL_TEST,
+        ))
+        assertFalse(duplicate.accepted)
+        assertEquals("manual-test-start-already-consumed", duplicate.reason)
+        assertEquals(1, starts)
+    }
+
+    @Test
+    fun `pause request is idempotent and uses the separate production pause callback`() {
+        val leaseExpiry = System.currentTimeMillis() + 5L * 60L * 1000L
+        var pauses = 0
+        val service = BetaSelectorCommandService(
+            expectedIdentity = { identity },
+            safeState = {
+                state().copy(
+                    paused = false,
+                    working = true,
+                    gameAlive = true,
+                    currentSessionReady = true,
+                    inWar = true,
+                    manualTestLeaseActive = true,
+                    manualTestLeaseExpiresAtEpochMs = leaseExpiry,
+                    manualTestLeaseRunMode = RunModeEnum.CASUAL.name,
+                    manualTestLeaseStrategyId = BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+                )
+            },
+            strategies = { catalog },
+            applySelection = { _, _ -> error("pause must not reselect") },
+            pauseManualTest = { pauses++ },
+            readback = {
+                BetaSelectorReadback(
+                    identity,
+                    RunModeEnum.CASUAL.name,
+                    BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+                    "海盗战",
+                    RuntimeSelectionState.USER_DEFAULT.name,
+                    BetaSelectorManualLeaseState.ACTIVE,
+                    leaseExpiry,
+                    paused = pauses > 0,
+                )
+            },
+        )
+        val request = request(
+            "pause-once-or-more",
+            BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+            operation = BetaSelectorOperation.PAUSE_MANUAL_TEST,
+        )
+        assertTrue(service.handle(request).accepted)
+        assertTrue(service.handle(request.copy(requestId = "pause-again")).accepted)
+        assertEquals(2, pauses)
     }
 
     @Test

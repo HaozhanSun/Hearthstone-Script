@@ -53,9 +53,15 @@ class BetaSelectorCommandPolicyTest {
         activeMatchmaking: Boolean = false,
         scheduleOverrideActive: Boolean = false,
         manualTestLeaseActive: Boolean = false,
+        manualTestLeaseExpiresAtEpochMs: Long? = null,
+        manualTestLeaseRunMode: String? = null,
+        manualTestLeaseStrategyId: String? = null,
+        manualTestStartAvailable: Boolean = false,
     ) = BetaSelectorSafeState(
         paused, working, gameAlive, currentSessionReady, inWar,
         activeMatchmaking, scheduleOverrideActive, manualTestLeaseActive,
+        manualTestLeaseExpiresAtEpochMs, manualTestLeaseRunMode, manualTestLeaseStrategyId,
+        manualTestStartAvailable,
     )
 
     @Test
@@ -212,5 +218,89 @@ class BetaSelectorCommandPolicyTest {
         )
         assertTrue(alreadyRestored.accepted)
         assertEquals("cancel-already-restored", alreadyRestored.reason)
+    }
+
+    @Test
+    fun `resume requires one matching unexpired manual lease and is one shot`() {
+        val now = 2_000_000L
+        val leaseState = safeState(
+            manualTestLeaseActive = true,
+            manualTestLeaseExpiresAtEpochMs = now + 5L * 60L * 1000L,
+            manualTestLeaseRunMode = BetaSelectorAllowlist.CASUAL_MODE,
+            manualTestLeaseStrategyId = BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+            manualTestStartAvailable = true,
+        )
+        val request = request(operation = BetaSelectorOperation.RESUME_MANUAL_TEST)
+        val accepted = BetaSelectorCommandPolicy.evaluate(request, identity, leaseState, strategies, now)
+        assertTrue(accepted.accepted)
+
+        assertEquals("manual-test-lease-required", BetaSelectorCommandPolicy.evaluate(
+            request,
+            identity,
+            leaseState.copy(manualTestLeaseActive = false),
+            strategies,
+            now,
+        ).reason)
+        assertEquals("manual-test-lease-expired", BetaSelectorCommandPolicy.evaluate(
+            request,
+            identity,
+            leaseState.copy(manualTestLeaseExpiresAtEpochMs = now),
+            strategies,
+            now,
+        ).reason)
+        assertEquals("manual-test-selection-mismatch", BetaSelectorCommandPolicy.evaluate(
+            request,
+            identity,
+            leaseState.copy(manualTestLeaseStrategyId = BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID),
+            strategies,
+            now,
+        ).reason)
+        assertEquals("manual-test-start-already-consumed", BetaSelectorCommandPolicy.evaluate(
+            request,
+            identity,
+            leaseState.copy(manualTestStartAvailable = false),
+            strategies,
+            now,
+        ).reason)
+        listOf(
+            leaseState.copy(paused = false) to "paused-required",
+            leaseState.copy(working = true) to "working",
+            leaseState.copy(gameAlive = true) to "game-alive",
+            leaseState.copy(currentSessionReady = true) to "current-game-session",
+            leaseState.copy(inWar = true) to "active-game",
+            leaseState.copy(activeMatchmaking = true) to "active-matchmaking",
+        ).forEach { (unsafe, reason) ->
+            assertEquals(reason, BetaSelectorCommandPolicy.evaluate(
+                request,
+                identity,
+                unsafe,
+                strategies,
+                now,
+            ).reason)
+        }
+    }
+
+    @Test
+    fun `pause action uses normal user pause boundary even with active game`() {
+        val now = 2_000_000L
+        val decision = BetaSelectorCommandPolicy.evaluate(
+            request(operation = BetaSelectorOperation.PAUSE_MANUAL_TEST),
+            identity,
+            safeState(
+                paused = false,
+                working = true,
+                gameAlive = true,
+                currentSessionReady = true,
+                inWar = true,
+                manualTestLeaseActive = true,
+                manualTestLeaseExpiresAtEpochMs = now + 5L * 60L * 1000L,
+                manualTestLeaseRunMode = BetaSelectorAllowlist.CASUAL_MODE,
+                manualTestLeaseStrategyId = BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+            ),
+            strategies,
+            now,
+        )
+        assertTrue(decision.accepted)
+        assertEquals("manual-test-pause-accepted", decision.reason)
     }
 }
