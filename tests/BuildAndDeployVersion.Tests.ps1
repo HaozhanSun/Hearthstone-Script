@@ -137,6 +137,8 @@ $requiredFocusedRegressionTests = @(
     'CasualStrategyCatalogRankPolicyTest',
     'StartupDeckModeNavigationIntegrationTest',
     'TournamentModeConfirmationTest',
+    'DeckSelectionDispatchPolicyTest',
+    'DeckSelectionInputPermitTest',
     'RuntimeSelectionSnapshotTest',
     'InstanceIdentityIsolationTest',
     'DailySummaryStoreTest',

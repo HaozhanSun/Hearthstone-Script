@@ -4549,7 +4549,7 @@ object UpstreamScreenStateRecovery {
                 }
                 EXTRA_THREAD_POOL.schedule({
                     if (WorkTimeListener.working && !PauseStatus.isPause && !WarEx.inWar) {
-                        TournamentModeStrategy.startMatching()
+                        TournamentModeStrategy.recoverDeckSelectionAndStart()
                     }
                 }, 300, TimeUnit.MILLISECONDS)
             }

@@ -642,15 +642,19 @@ object GameUtil {
      * active schedule/global candidates.  Recovery and strategy entry already
      * have a strategy-scoped slot and must not recalculate or randomize it.
      */
-    fun lClickDeckSlot(deckSlot: Int) {
+    fun lClickDeckSlot(deckSlot: Int): Boolean {
         val rect = DECK_POS_RECTS.getOrNull(deckSlot - 1)
         if (rect == null) {
             log.warn { "DECK_POSITION_SELECTION_SKIPPED source=explicit-strategy-slot invalidSlot=$deckSlot" }
-            return
+            return false
         }
-        log.info { "DECK_POSITION_SELECTION source=explicit-strategy-slot selected=$deckSlot" }
-        rect.lClick(isCancel = false, dispatchAction = "matchmaking.select-deck")
+        val accepted = rect.lClick(isCancel = false, dispatchAction = "matchmaking.select-deck")
+        log.info {
+            "DECK_POSITION_SELECTION source=explicit-strategy-slot selected=$deckSlot " +
+                "accepted=$accepted"
+        }
         SystemUtil.delayTiny()
+        return accepted
     }
 
     fun getMyHandCardRect(

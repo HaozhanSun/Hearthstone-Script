@@ -240,7 +240,13 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                 ) {
                     return
                 }
-                selectDeck(deckStrategy, expectedDeckSlot)
+                if (!selectDeck(deckStrategy, expectedDeckSlot)) {
+                    log.warn {
+                        "MATCHMAKING_BLOCKED reason=deck-selection-input-not-accepted " +
+                            "strategy=${deckStrategy.id()} deckSlot=$expectedDeckSlot action=NO_QUEUE_INPUT"
+                    }
+                    return
+                }
                 SystemUtil.delayShort()
                 startMatching()
             } else {
@@ -325,7 +331,13 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             "DECK_SELECTION_RECOVERY_APPLY mode=${runMode.name} strategy=${deckStrategy.id()} " +
                 "deckSlot=$slot"
         }
-        selectDeck(deckStrategy, slot)
+        if (!selectDeck(deckStrategy, slot)) {
+            log.warn {
+                "DECK_SELECTION_RECOVERY_BLOCKED reason=deck-selection-input-not-accepted " +
+                    "strategy=${deckStrategy.id()} deckSlot=$slot action=NO_QUEUE_INPUT"
+            }
+            return
+        }
         SystemUtil.delayShort()
         startMatching()
     }
@@ -353,7 +365,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
         recoverDeckSelectionAndStart()
     }
 
-    fun selectDeck(deckStrategy: DeckStrategy, deckSlot: Int = expectedDeckSlot(deckStrategy)) {
+    fun selectDeck(deckStrategy: DeckStrategy, deckSlot: Int = expectedDeckSlot(deckStrategy)): Boolean {
 //        val decks: List<Deck> = DECKS
 //        for (i in decks.indices.reversed()) {
 //            val d = decks[i]
@@ -364,10 +376,38 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
 //        }
         log.info { "选择套牌" }
 
-        PREV_DECK_PAGE.lClick(isCancel = false, dispatchAction = "matchmaking.select-deck")
+        val deckPageAccepted = PREV_DECK_PAGE.lClick(
+            isCancel = false,
+            dispatchAction = "matchmaking.select-deck",
+        )
+        if (!deckPageAccepted) {
+            log.warn {
+                "DECK_SELECTION_INPUT step=deck-page accepted=false " +
+                    "strategy=${deckStrategy.id()} deckSlot=$deckSlot action=NO_QUEUE_INPUT"
+            }
+            return false
+        }
         SystemUtil.delayTiny()
-        log.info { "选择套牌槽位 strategy=${deckStrategy.id()} name=${deckStrategy.name()} deckSlot=$deckSlot" }
-        GameUtil.lClickDeckSlot(deckSlot)
+        val slotAccepted = GameUtil.lClickDeckSlot(deckSlot)
+        val decision = DeckSelectionDispatchPolicy.decide(deckPageAccepted, slotAccepted)
+        val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+        val hwnd = ScriptStatus.gameHWND
+        val permitIssued = decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START &&
+            DeckSelectionInputPermit.issue(
+                strategyId = deckStrategy.id(),
+                deckSlot = deckSlot,
+                pid = pid,
+                hwnd = hwnd?.toString(),
+                exactWindowVerified = hwnd != null && pid != null &&
+                    GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()),
+                now = System.currentTimeMillis(),
+            )
+        log.info {
+            "DECK_SELECTION_INPUT step=deck-slot accepted=$slotAccepted " +
+                "strategy=${deckStrategy.id()} name=${deckStrategy.name()} deckSlot=$deckSlot " +
+                "decision=${decision.name} permitIssued=$permitIssued"
+        }
+        return decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START && permitIssued
     }
 
     private fun changeModeToClassic() {
@@ -464,6 +504,26 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             log.info {
                 "MATCHMAKING_BLOCKED trace=$traceId reason=terminal-result-cleanup-pending " +
                     "action=NO_QUEUE_INPUT dispatch=false"
+            }
+            return
+        }
+        val selectedStrategy = DeckStrategyManager.currentDeckStrategy
+        val selectedSlot = selectedStrategy?.let { expectedDeckSlot(it) }
+        val selectedPid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+        val selectedHwnd = ScriptStatus.gameHWND?.toString()
+        if (selectedStrategy == null || selectedSlot == null ||
+            !DeckSelectionInputPermit.consume(
+                strategyId = selectedStrategy.id(),
+                deckSlot = selectedSlot,
+                pid = selectedPid,
+                hwnd = selectedHwnd,
+                now = System.currentTimeMillis(),
+            )
+        ) {
+            log.warn {
+                "MATCHMAKING_BLOCKED trace=$traceId reason=deck-selection-input-proof-missing " +
+                    "action=NO_QUEUE_INPUT strategy=${selectedStrategy?.id() ?: "none"} " +
+                    "deckSlot=${selectedSlot ?: "none"}"
             }
             return
         }
