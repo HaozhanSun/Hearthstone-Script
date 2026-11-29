@@ -368,6 +368,34 @@ class TournamentModeConfirmationTest {
     }
 
     @Test
+    fun `retained live Casual deck frame confirms title and current Elemental strategy resolves slot three`() {
+        val image = javax.imageio.ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/screen-recovery/casual-deck-selection-live-20261128-214244.png",
+        )))
+        assertTrue(ScreenWatchdog.hasEnabledDeckSelectionStartButton(image))
+
+        val observed = TournamentModeConfirmation.observeImage(image)
+        assertEquals(ObservedTournamentMode.CASUAL, observed.observedMode, observed.toString())
+        assertTrue(observed.evidence.contains("casual-nearest"), observed.evidence)
+
+        val currentElemental = BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID
+        val choice = StrategyDefaultDeckSlotBindings.chooseDeckSlots(
+            rule = null,
+            strategyId = currentElemental,
+            globalDeckSlots = listOf(9),
+            bindings = StrategyDefaultDeckSlotBindings.builtInDefaults,
+        )
+        assertEquals(listOf(3), choice.deckSlots)
+        assertEquals("strategy-default-deck-slot", choice.assignmentReason)
+
+        val tournament = Files.readString(moduleRoot().resolve(Path.of(
+            "src", "main", "java", "club", "xiaojiawei", "hsscript", "strategy", "mode", "TournamentModeStrategy.kt",
+        )))
+        assertTrue(tournament.contains("GameUtil.lClickDeckSlot(deckSlot)"))
+        assertTrue(tournament.indexOf("confirmBeforeDeckSelection") < tournament.indexOf("selectDeck(deckStrategy, expectedDeckSlot)"))
+    }
+
+    @Test
     fun `mode title classifier leaves an equally near synthetic title unknown`() {
         val resourceBase = "/club/xiaojiawei/hsscript/status/"
         val wild = javax.imageio.ImageIO.read(requireNotNull(javaClass.getResourceAsStream(

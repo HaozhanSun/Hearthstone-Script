@@ -233,6 +233,42 @@ class ResultDeckSelectionStartProofPolicyTest {
     }
 
     @Test
+    fun `both production result consumers accept fresh Casual deck proof`() {
+        val image = fixture("/offline-ocr/screen-recovery/casual-deck-selection-live-20261128-214244.png")
+        assertEquals(ObservedTournamentMode.CASUAL, TournamentModeConfirmation.observeImageVisualOnly(image).observedMode)
+        assertTrue(ScreenWatchdog.hasEnabledDeckSelectionStartButton(image))
+        val consumers = listOf(
+            "screen-state" to { pid: Int, hwnd: String ->
+                ScreenStateRecovery.recordResultDeckSelectionStartProofForTest(
+                    image, System.nanoTime() - 1_000_000L, pid, hwnd, true, false,
+                    observedModeOverride = "CASUAL", expectedModeOverride = "CASUAL",
+                )
+            },
+            "upstream" to { pid: Int, hwnd: String ->
+                UpstreamScreenStateRecovery.recordResultDeckSelectionStartProofForTest(
+                    image, System.nanoTime() - 1_000_000L, pid, hwnd, true, false,
+                    observedModeOverride = "CASUAL", expectedModeOverride = "CASUAL",
+                )
+            },
+        )
+
+        consumers.forEachIndexed { index, (name, consumer) ->
+            StartupInputReadiness.resetForTest()
+            try {
+                val pid = 42_000 + index
+                val hwnd = "casual-result-consumer-$name"
+                assertTrue(consumer(pid, hwnd), "$name must record fresh exact Casual deck proof")
+                assertTrue(
+                    StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd),
+                    "$name must expose the proof to the real Start gate",
+                )
+            } finally {
+                StartupInputReadiness.resetForTest()
+            }
+        }
+    }
+
+    @Test
     fun `stale unauthorized unknown and opposite mode result frames cannot leave Start proof`() {
         assertFalse(record(
             captureAuthorized = true,

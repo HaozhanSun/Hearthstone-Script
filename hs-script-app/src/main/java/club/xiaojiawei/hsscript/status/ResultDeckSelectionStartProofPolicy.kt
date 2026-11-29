@@ -17,7 +17,7 @@ internal object ResultDeckSelectionStartProofPolicy {
         modalVisible: Boolean,
         now: Long,
     ): Boolean {
-        val configuredMode = expectedMode in setOf("WILD", "STANDARD")
+        val configuredMode = expectedMode in StartupInputReadiness.CONFIRMABLE_TOURNAMENT_MODES
         val selectedModePermitValid = pid != null && hwnd != null && configuredMode &&
             observedMode == "UNKNOWN" && StartupInputReadiness.hasSelectedTournamentModeStartPermit(
                 pid, hwnd, expectedMode, now,

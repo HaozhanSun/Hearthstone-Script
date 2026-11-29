@@ -3073,7 +3073,7 @@ object UpstreamScreenStateRecovery {
                 "reason=${when {
                     !captureAuthorized -> "capture-unauthorized"
                     captureAgeMs !in 0..ResultDeckSelectionStartProofPolicy.MAX_CAPTURE_AGE_MS -> "capture-stale"
-                    expectedMode !in setOf("WILD", "STANDARD") -> "configured-mode-unavailable"
+                    expectedMode !in StartupInputReadiness.CONFIRMABLE_TOURNAMENT_MODES -> "configured-mode-unavailable"
                     !startVisible -> "start-control-not-visible"
                     modalVisible -> "modal-visible"
                     mode.observedMode.name != expectedMode && !selectedModePermitValid -> "configured-mode-not-visually-confirmed"

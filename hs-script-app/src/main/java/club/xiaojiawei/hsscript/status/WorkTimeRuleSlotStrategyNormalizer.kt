@@ -6,7 +6,8 @@ import kotlin.math.roundToInt
 
 const val DEFAULT_PIRATE_DEMON_HUNTER_STRATEGY_ID = "e71234fa-7-pirate-demon-hunter-mcts-global-plan-2f0f-4d4d-a5cf"
 const val DEFAULT_PIRATE_WARRIOR_STRATEGY_ID = "e71234fa-8-pirate-warrior-mcts-9b1f-4d29-8f4f"
-const val DEFAULT_ELEMENTAL_MAGE_STRATEGY_ID = "e71234fa-11-elemental-mage-mcts-v1-1-9b1f-4d29-8f4f"
+const val DEFAULT_ELEMENTAL_MAGE_STRATEGY_ID = "e71234fa-12-elemental-mage-mcts-v1-2-9b1f-4d29-8f4f"
+const val LEGACY_ELEMENTAL_MAGE_STRATEGY_ID = "e71234fa-11-elemental-mage-mcts-v1-1-9b1f-4d29-8f4f"
 const val DEFAULT_SLOT_STRATEGY_ASSIGNMENT_SEED = "work-time-slot-strategy-binding-v1"
 
 data class WorkTimeRuleSlotStrategyNormalizationEvent(

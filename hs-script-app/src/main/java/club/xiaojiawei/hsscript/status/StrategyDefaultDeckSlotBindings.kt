@@ -22,6 +22,9 @@ object StrategyDefaultDeckSlotBindings {
             DEFAULT_PIRATE_DEMON_HUNTER_STRATEGY_ID to 1,
             DEFAULT_PIRATE_WARRIOR_STRATEGY_ID to 2,
             DEFAULT_ELEMENTAL_MAGE_STRATEGY_ID to 3,
+            // Preserve an existing user's v1.1 binding while making the
+            // current v1.2 allowlisted strategy resolve to the same slot.
+            LEGACY_ELEMENTAL_MAGE_STRATEGY_ID to 3,
         )
 
     private val objectMapper = jacksonObjectMapper()

@@ -69,6 +69,7 @@ object TournamentModeConfirmation {
     private const val STANDARD_TITLE_HEIGHT = 50
     private const val STANDARD_TITLE_MAX_MEAN_RGB_DELTA = 1.0
     private const val WILD_TITLE_MAX_MEAN_RGB_DELTA = 1.0
+    private const val CASUAL_TITLE_MAX_MEAN_RGB_DELTA = 1.0
     private const val VISUAL_MODE_MAX_MEAN_RGB_DELTA = 22.0
     private const val VISUAL_MODE_MIN_DELTA_MARGIN = 4.0
     private val standardTitleTemplate: BufferedImage? by lazy {
@@ -80,6 +81,12 @@ object TournamentModeConfirmation {
     private val wildTitleTemplate: BufferedImage? by lazy {
         runCatching {
             javaClass.getResourceAsStream("/club/xiaojiawei/hsscript/status/wild-mode-title-template.png")
+                ?.use { stream -> ImageIO.read(stream) }
+        }.getOrNull()
+    }
+    private val casualTitleTemplate: BufferedImage? by lazy {
+        runCatching {
+            javaClass.getResourceAsStream("/club/xiaojiawei/hsscript/status/casual-mode-title-template.png")
                 ?.use { stream -> ImageIO.read(stream) }
         }.getOrNull()
     }
@@ -278,12 +285,16 @@ object TournamentModeConfirmation {
     internal fun observeImageVisualOnly(image: BufferedImage): TournamentModeObservation {
         val wildDelta = modeTitleTemplateMeanDelta(image, wildTitleTemplate)
         val standardDelta = modeTitleTemplateMeanDelta(image, standardTitleTemplate)
+        val casualDelta = modeTitleTemplateMeanDelta(image, casualTitleTemplate)
         val wildIsNearest = wildDelta != null && standardDelta != null &&
             wildDelta <= VISUAL_MODE_MAX_MEAN_RGB_DELTA &&
-            standardDelta - wildDelta >= VISUAL_MODE_MIN_DELTA_MARGIN
+            listOfNotNull(standardDelta, casualDelta).all { it - wildDelta >= VISUAL_MODE_MIN_DELTA_MARGIN }
         val standardIsNearest = wildDelta != null && standardDelta != null &&
             standardDelta <= VISUAL_MODE_MAX_MEAN_RGB_DELTA &&
-            wildDelta - standardDelta >= VISUAL_MODE_MIN_DELTA_MARGIN
+            listOfNotNull(wildDelta, casualDelta).all { it - standardDelta >= VISUAL_MODE_MIN_DELTA_MARGIN }
+        val casualIsNearest = casualDelta != null &&
+            casualDelta <= VISUAL_MODE_MAX_MEAN_RGB_DELTA &&
+            listOfNotNull(wildDelta, standardDelta).all { it - casualDelta >= VISUAL_MODE_MIN_DELTA_MARGIN }
         return when {
             wildIsNearest -> TournamentModeObservation(
                 ObservedTournamentMode.WILD,
@@ -297,11 +308,19 @@ object TournamentModeConfirmation {
                 "title-visual-template-standard-nearest delta=${"%.2f".format(Locale.ROOT, standardDelta)} " +
                     "opposite=${"%.2f".format(Locale.ROOT, wildDelta)}",
             )
+            casualIsNearest -> TournamentModeObservation(
+                ObservedTournamentMode.CASUAL,
+                "",
+                "title-visual-template-casual-nearest delta=${"%.2f".format(Locale.ROOT, casualDelta)} " +
+                    "wild=${wildDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"} " +
+                    "standard=${standardDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"}",
+            )
             else -> TournamentModeObservation(
                 ObservedTournamentMode.UNKNOWN,
                 "",
                 "title-visual-template-ambiguous wild=${wildDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"} " +
-                    "standard=${standardDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"}",
+                    "standard=${standardDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"} " +
+                    "casual=${casualDelta?.let { "%.2f".format(Locale.ROOT, it) } ?: "missing"}",
             )
         }
     }
@@ -336,6 +355,12 @@ object TournamentModeConfirmation {
     internal fun classifyWildTitleVisual(image: BufferedImage): Boolean {
         val template = wildTitleTemplate ?: return false
         return matchesModeTitleTemplate(image, template, WILD_TITLE_MAX_MEAN_RGB_DELTA)
+    }
+
+    /** Exact current-client title-bar fallback for Casual when OCR misreads the Chinese glyphs. */
+    internal fun classifyCasualTitleVisual(image: BufferedImage): Boolean {
+        val template = casualTitleTemplate ?: return false
+        return matchesModeTitleTemplate(image, template, CASUAL_TITLE_MAX_MEAN_RGB_DELTA)
     }
 
     /** OCR only the configured mode button rectangle on a fresh selector capture. */
