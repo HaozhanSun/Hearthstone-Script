@@ -571,13 +571,20 @@ function Get-RcProtectedState {
         [Parameter(Mandatory = $true)]$Manifest
     )
     Assert-RcProtectedDirectories -Root $Root
+    $strategyPluginLib = (Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\')
     $managedPluginPaths = @(
         (Get-PropertyText $Manifest 'strategyPlugin').Replace('/', '\'),
-        (Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\'),
-        # build-and-deploy.ps1 replaces this exact bundled payload during RC
-        # installation. Other plugin files remain protected user state.
-        'plugin\hs-script-base-card-plugin.jar'
+        $strategyPluginLib,
+        # build-and-deploy.ps1 stages these exact bundled payload names under
+        # plugin/. Arbitrary/custom plugin files remain protected user state.
+        'plugin\hs-script-base-strategy-plugin.jar',
+        'plugin\hs-script-base-card-plugin.jar',
+        'plugin\hs-script-base-card-plugin-1.1.4.jar'
     )
+    $strategyPluginLibName = [System.IO.Path]::GetFileName($strategyPluginLib)
+    if ($strategyPluginLibName -match '^hs-script-base-strategy-plugin-[^\\]+\.jar$') {
+        $managedPluginPaths += "plugin\$strategyPluginLibName"
+    }
     $state = [System.Collections.Generic.List[object]]::new()
     foreach ($directory in @('config', 'data', 'log', 'plugin')) {
         $directoryRoot = Join-Path $Root $directory

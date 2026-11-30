@@ -263,6 +263,9 @@ Add-Content -LiteralPath $log -Value (Get-Date).ToString('o')
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $root 'plugin') -Force | Out-Null
 [System.IO.File]::WriteAllText((Join-Path $root 'plugin\hs-script-base-card-plugin.jar'), 'new-managed-card-plugin')
+[System.IO.File]::WriteAllText((Join-Path $root 'plugin\hs-script-base-card-plugin-1.1.4.jar'), 'new-versioned-card-plugin')
+[System.IO.File]::WriteAllText((Join-Path $root 'plugin\hs-script-base-strategy-plugin.jar'), 'new-managed-strategy-plugin')
+[System.IO.File]::WriteAllText((Join-Path $root 'plugin\hs-script-base-strategy-plugin-1.1.13.jar'), 'new-versioned-strategy-plugin')
 $timestamp = '2026-10-23 16:00:00 PDT'
 $jar = Join-Path $root 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -440,10 +443,19 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'log\user.log') -Value 'keep-log' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\custom-plugin.jar') -Value 'keep-plugin' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin.jar') -Value 'old-managed-card-plugin' -NoNewline
+    Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin-1.1.4.jar') -Value 'old-versioned-card-plugin' -NoNewline
+    Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin.jar') -Value 'old-managed-strategy-plugin' -NoNewline
+    Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin-1.1.13.jar') -Value 'old-versioned-strategy-plugin' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'rollback-backups\old.bak') -Value 'keep-backup' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'hs_cards.db.backup-legacy.bak') -Value 'keep-card-backup' -NoNewline
     $legacyJarName = 'hs-script_v4.16.669-local-20261022-181002PDT.jar'
     $legacyManifest = New-TestRuntimeManifest -Root $legacyRcRuntime -JarName $legacyJarName -Channel 'release-candidate' -RuntimeName 'Hearthstone Script Release Candidate' -SourceBranch 'beta/test-promotion' -SourceCommit $betaHead -Timestamp '2026-10-22 18:10:02 PDT'
+    $legacyManifest.strategyPlugin = 'plugin\hs-script-base-strategy-plugin.jar'
+    $legacyManifest.strategyPluginLib = 'lib\hs-script-base-strategy-plugin-1.1.13.jar'
+    New-Item -ItemType Directory -Path (Join-Path $legacyRcRuntime 'lib') -Force | Out-Null
+    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'strategy-plugin.jar') -Destination (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin.jar')
+    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'strategy-lib.jar') -Destination (Join-Path $legacyRcRuntime 'lib\hs-script-base-strategy-plugin-1.1.13.jar')
+    $legacyManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'deployment-manifest.json') -Encoding UTF8
     New-TestRcLaunchersAndShortcuts -Root $legacyRcRuntime -ShortcutBase $legacyShortcutBase
     $legacySentinels = @(
         (Join-Path $legacyRcRuntime 'config\user.ini'),
@@ -475,6 +487,9 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     if ((Get-FileHash -LiteralPath (Join-Path $priorCompleteSnapshot 'sentinel.txt') -Algorithm SHA256).Hash -cne $priorSnapshotHash) { throw 'Existing complete C-side rollback snapshot was changed' }
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath $legacyJarName) -PathType Leaf)) { throw 'Legacy RC old application JAR was not snapshotted' }
     if ((Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin.jar') -Raw) -cne 'new-managed-card-plugin') { throw 'Deployment-managed bundled card plugin was not allowed to update' }
+    if ((Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin-1.1.4.jar') -Raw) -cne 'new-versioned-card-plugin') { throw 'Deployment-managed versioned card plugin was not allowed to update' }
+    if ((Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin.jar') -Raw) -cne 'new-managed-strategy-plugin') { throw 'Deployment-managed bundled strategy plugin was not allowed to update' }
+    if ((Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin-1.1.13.jar') -Raw) -cne 'new-versioned-strategy-plugin') { throw 'Manifest-matched versioned strategy plugin was not allowed to update' }
     foreach ($sentinel in $legacySentinels) {
         if (-not (Test-Path -LiteralPath $sentinel -PathType Leaf)) { throw "Legacy RC sentinel disappeared: $sentinel" }
         if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacySentinelHashes[$sentinel]) { throw "Legacy RC sentinel changed: $sentinel" }
