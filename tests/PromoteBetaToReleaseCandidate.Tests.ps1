@@ -261,6 +261,8 @@ $root = $env:PROMOTION_TEST_RC_ROOT
 $log = $env:PROMOTION_TEST_INVOCATION
 Add-Content -LiteralPath $log -Value (Get-Date).ToString('o')
 New-Item -ItemType Directory -Path $root -Force | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $root 'plugin') -Force | Out-Null
+[System.IO.File]::WriteAllText((Join-Path $root 'plugin\hs-script-base-card-plugin.jar'), 'new-managed-card-plugin')
 $timestamp = '2026-10-23 16:00:00 PDT'
 $jar = Join-Path $root 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
 Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -437,6 +439,7 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'data\user.db') -Value 'keep-data' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'log\user.log') -Value 'keep-log' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\custom-plugin.jar') -Value 'keep-plugin' -NoNewline
+    Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin.jar') -Value 'old-managed-card-plugin' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'rollback-backups\old.bak') -Value 'keep-backup' -NoNewline
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'hs_cards.db.backup-legacy.bak') -Value 'keep-card-backup' -NoNewline
     $legacyJarName = 'hs-script_v4.16.669-local-20261022-181002PDT.jar'
@@ -471,6 +474,7 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath 'rollback-manifest.json') -PathType Leaf)) { throw 'Legacy RC rollback manifest is missing' }
     if ((Get-FileHash -LiteralPath (Join-Path $priorCompleteSnapshot 'sentinel.txt') -Algorithm SHA256).Hash -cne $priorSnapshotHash) { throw 'Existing complete C-side rollback snapshot was changed' }
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath $legacyJarName) -PathType Leaf)) { throw 'Legacy RC old application JAR was not snapshotted' }
+    if ((Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-card-plugin.jar') -Raw) -cne 'new-managed-card-plugin') { throw 'Deployment-managed bundled card plugin was not allowed to update' }
     foreach ($sentinel in $legacySentinels) {
         if (-not (Test-Path -LiteralPath $sentinel -PathType Leaf)) { throw "Legacy RC sentinel disappeared: $sentinel" }
         if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacySentinelHashes[$sentinel]) { throw "Legacy RC sentinel changed: $sentinel" }

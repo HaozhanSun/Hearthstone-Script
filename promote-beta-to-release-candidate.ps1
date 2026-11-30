@@ -573,7 +573,10 @@ function Get-RcProtectedState {
     Assert-RcProtectedDirectories -Root $Root
     $managedPluginPaths = @(
         (Get-PropertyText $Manifest 'strategyPlugin').Replace('/', '\'),
-        (Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\')
+        (Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\'),
+        # build-and-deploy.ps1 replaces this exact bundled payload during RC
+        # installation. Other plugin files remain protected user state.
+        'plugin\hs-script-base-card-plugin.jar'
     )
     $state = [System.Collections.Generic.List[object]]::new()
     foreach ($directory in @('config', 'data', 'log', 'plugin')) {
