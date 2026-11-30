@@ -5,6 +5,8 @@ import club.xiaojiawei.hsscriptbase.config.log
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -94,16 +96,26 @@ internal fun LocalDateTime.toPacificInstantFromStoredRecord(): Instant =
 
 data class TelemetryArchiveRepository(val isPrivate: Boolean, val defaultBranch: String)
 
+data class TelemetryArchiveTreeSnapshot(
+    val headSha: String,
+    val treeSha: String,
+    /** Git blob SHA-1 values for every file on the selected branch. */
+    val files: Map<String, String>,
+)
+
+data class TelemetryArchiveBatchFile(val path: String, val content: ByteArray)
+
 /** Only read and create operations are exposed: there is no update, delete, or force-push API. */
 interface TelemetryArchiveRemoteClient {
     fun repository(repository: String): TelemetryArchiveRepository
-    fun readFile(repository: String, branch: String, path: String): ByteArray?
-    fun createFile(repository: String, branch: String, path: String, content: ByteArray)
+    fun tree(repository: String, branch: String): TelemetryArchiveTreeSnapshot
+    /** Creates one commit and updates the branch only as a non-force fast-forward. */
+    fun appendBatch(repository: String, branch: String, snapshot: TelemetryArchiveTreeSnapshot, files: List<TelemetryArchiveBatchFile>): Boolean
 }
 
 class TelemetryArchiveSyncException(message: String) : IllegalStateException(message)
 
-/** Private, create-only GitHub Contents API adapter backed by the user's `gh` keyring login. */
+/** Private, create-only Git Data API adapter backed by the user's `gh` keyring login. */
 class GhCliTelemetryArchiveRemoteClient(
     private val executable: String = "gh",
     private val timeoutSeconds: Long = 30,
@@ -115,25 +127,66 @@ class GhCliTelemetryArchiveRemoteClient(
         return TelemetryArchiveRepository(parts[0].equals("true", ignoreCase = true), parts[1])
     }
 
-    override fun readFile(repository: String, branch: String, path: String): ByteArray? {
-        val encodedPath = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, StandardCharsets.UTF_8) }
-        val (exitCode, output) = execute(listOf("api", "repos/$repository/contents/$encodedPath?ref=$branch", "--jq", ".content"))
-        if (exitCode == 0) return runCatching {
-            val encoded = runCatching { Json.parseToJsonElement(output.trim()).jsonPrimitive.content }.getOrDefault(output.trim())
-            java.util.Base64.getMimeDecoder().decode(encoded)
+    override fun tree(repository: String, branch: String): TelemetryArchiveTreeSnapshot {
+        val ref = requestJson("api", "repos/$repository/git/ref/heads/$branch")
+        val head = ref["object"]?.jsonObject?.get("sha")?.jsonPrimitive?.content
+            ?: throw TelemetryArchiveSyncException("GitHub branch ref response was malformed")
+        val commit = requestJson("api", "repos/$repository/git/commits/$head")
+        val treeSha = commit["tree"]?.jsonObject?.get("sha")?.jsonPrimitive?.content
+            ?: throw TelemetryArchiveSyncException("GitHub commit tree response was malformed")
+        val tree = requestJson("api", "repos/$repository/git/trees/$treeSha?recursive=1")
+        if (tree["truncated"]?.jsonPrimitive?.content?.toBooleanStrictOrNull() == true) {
+            throw TelemetryArchiveSyncException("GitHub archive tree was truncated; refusing incomplete reconciliation")
         }
-            .getOrElse { throw TelemetryArchiveSyncException("GitHub file response was not valid base64") }
-        if (output.contains("HTTP 404", ignoreCase = true)) return null
+        val files = tree["tree"]?.jsonArray?.associateNotNull { entry ->
+            val item = entry.jsonObject
+            val path = item["path"]?.jsonPrimitive?.content
+            val sha = item["sha"]?.jsonPrimitive?.content
+            val type = item["type"]?.jsonPrimitive?.content
+            if (path != null && sha != null && type == "blob") path to sha else null
+        } ?: throw TelemetryArchiveSyncException("GitHub tree response was malformed")
+        return TelemetryArchiveTreeSnapshot(head, treeSha, files)
+    }
+
+    override fun appendBatch(
+        repository: String,
+        branch: String,
+        snapshot: TelemetryArchiveTreeSnapshot,
+        files: List<TelemetryArchiveBatchFile>,
+    ): Boolean {
+        require(files.isNotEmpty())
+        if (files.any { it.path in snapshot.files }) {
+            throw TelemetryArchiveSyncException("Refusing to add an archive path already present in the base tree")
+        }
+        val treeEntries = files.map { file ->
+            val text = runCatching { StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(file.content)).toString() }
+                .getOrElse { throw TelemetryArchiveSyncException("Archive file is not valid UTF-8") }
+            GitTreeInput(path = file.path, mode = "100644", type = "blob", content = text)
+        }
+        val treePayload = Json.encodeToString(GitTreeRequest(snapshot.treeSha, treeEntries))
+        val newTree = requestJson("api", "--method", "POST", "repos/$repository/git/trees", "--input", "-", stdin = treePayload)
+        val newTreeSha = newTree["sha"]?.jsonPrimitive?.content
+            ?: throw TelemetryArchiveSyncException("GitHub tree creation response was malformed")
+        val commitMessage = "Append telemetry archive batch (${files.size} files)"
+        val commitPayload = Json.encodeToString(GitCommitRequest(commitMessage, newTreeSha, listOf(snapshot.headSha)))
+        val newCommit = requestJson("api", "--method", "POST", "repos/$repository/git/commits", "--input", "-", stdin = commitPayload)
+        val newCommitSha = newCommit["sha"]?.jsonPrimitive?.content
+            ?: throw TelemetryArchiveSyncException("GitHub commit creation response was malformed")
+        val refPayload = Json.encodeToString(GitRefUpdate(newCommitSha, force = false))
+        val (exitCode, output) = execute(
+            listOf("api", "--method", "PATCH", "repos/$repository/git/refs/heads/$branch", "--input", "-"),
+            refPayload,
+        )
+        if (exitCode == 0) return true
+        if (output.contains("HTTP 409", true) || output.contains("HTTP 422", true) || output.contains("fast-forward", true)) return false
         throw TelemetryArchiveSyncException(sanitize(output))
     }
 
-    override fun createFile(repository: String, branch: String, path: String, content: ByteArray) {
-        val encodedPath = path.split('/').joinToString("/") { java.net.URLEncoder.encode(it, StandardCharsets.UTF_8) }
-        val b64 = java.util.Base64.getEncoder().encodeToString(content)
-        val filename = path.substringAfterLast('/').replace(Regex("[^A-Za-z0-9._-]"), "_")
-        val payload = "{\"message\":\"Add telemetry archive $filename\",\"content\":\"$b64\",\"branch\":\"$branch\"}"
-        val (exitCode, output) = execute(listOf("api", "--method", "PUT", "repos/$repository/contents/$encodedPath", "--input", "-"), payload)
+    private fun requestJson(vararg arguments: String, stdin: String? = null): kotlinx.serialization.json.JsonObject {
+        val (exitCode, output) = execute(arguments.toList(), stdin)
         if (exitCode != 0) throw TelemetryArchiveSyncException(sanitize(output))
+        return runCatching { Json.parseToJsonElement(output).jsonObject }
+            .getOrElse { throw TelemetryArchiveSyncException("GitHub API returned malformed JSON") }
     }
 
     private fun run(arguments: List<String>): String {
@@ -171,13 +224,24 @@ class GhCliTelemetryArchiveRemoteClient(
         .take(500)
 }
 
+@Serializable private data class GitTreeRequest(val base_tree: String, val tree: List<GitTreeInput>)
+@Serializable private data class GitTreeInput(val path: String, val mode: String, val type: String, val content: String)
+@Serializable private data class GitCommitRequest(val message: String, val tree: String, val parents: List<String>)
+@Serializable private data class GitRefUpdate(val sha: String, val force: Boolean)
+
+private inline fun <T, K, V> Iterable<T>.associateNotNull(transform: (T) -> Pair<K, V>?): Map<K, V> =
+    mapNotNull(transform).toMap()
+
 /** Idempotent uploader; existing identical paths are accepted, differing content is never overwritten. */
 class TelemetryArchiveOutboxSync(
     private val root: Path,
     private val repository: String = System.getenv("HS_SCRIPT_TELEMETRY_ARCHIVE_REPO")
         ?.takeIf(String::isNotBlank) ?: "HaozhanSun/Hearthstone-Telemetry-Archive",
     private val client: TelemetryArchiveRemoteClient = GhCliTelemetryArchiveRemoteClient(),
+    private val progress: (String) -> Unit = { message -> log.info { message } },
 ) {
+    private data class LocalFile(val relative: String, val remotePath: String, val bytes: ByteArray, val sha256: String)
+
     fun syncPending(): Int {
         require(repository.matches(Regex("[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+"))) { "Invalid telemetry archive repository name" }
         require(repository.equals("HaozhanSun/Hearthstone-Telemetry-Archive", ignoreCase = true)) {
@@ -195,37 +259,85 @@ class TelemetryArchiveOutboxSync(
                 .sorted().toList()
         }
         if (files.isEmpty()) return 0
-        val pending = files.map { file ->
-            file to MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(file)).toHex()
-        }.filter { (file, hash) ->
+        val localFiles = files.map { file ->
             val relative = root.relativize(file).joinToString("/") { it.toString() }
-            syncedState.getProperty(relative) != hash
+            val bytes = Files.readAllBytes(file)
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).toHex()
+            LocalFile(relative, "telemetry-archive/$relative", bytes, hash)
         }
-        if (pending.isEmpty()) return 0
+        if (localFiles.isEmpty()) return 0
         val metadata = client.repository(repository)
         if (!metadata.isPrivate || metadata.defaultBranch != "main") {
             throw TelemetryArchiveSyncException("Archive target must be private and use default branch main")
         }
-        var synced = 0
-        for ((file, localHash) in pending) {
-            val relative = root.relativize(file).joinToString("/") { it.toString() }
-            val remotePath = "telemetry-archive/$relative"
-            val bytes = Files.readAllBytes(file)
-            val existing = client.readFile(repository, "main", remotePath)
-            if (existing != null) {
-                if (!existing.contentEquals(bytes)) {
-                    throw TelemetryArchiveSyncException("Refusing to overwrite a different existing archive file: $remotePath")
+        var uploaded = 0
+        var reconciled = 0
+        var remaining = localFiles
+        progress("TELEMETRY_ARCHIVE_REMOTE_SYNC_PROGRESS phase=scan localFiles=${localFiles.size} repository=$repository branch=main")
+        var consecutiveRefRaces = 0
+        var batchNumber = 0
+        while (remaining.isNotEmpty()) {
+            val snapshot = client.tree(repository, "main")
+            val missing = mutableListOf<LocalFile>()
+            val verifiedPaths = mutableSetOf<String>()
+            for (local in remaining) {
+                when (val remoteBlob = snapshot.files[local.remotePath]) {
+                    null -> missing += local
+                    gitBlobSha1(local.bytes) -> {
+                        syncedState.setProperty(local.relative, local.sha256)
+                        reconciled++
+                        verifiedPaths += local.relative
+                    }
+                    else -> throw TelemetryArchiveSyncException("Refusing to overwrite a different existing archive file: ${local.remotePath} (blob=$remoteBlob)")
                 }
-                syncedState.setProperty(relative, localHash)
-                persistSyncState(syncedStatePath, syncedState)
+            }
+            persistSyncState(syncedStatePath, syncedState)
+            remaining = remaining.filterNot { it.relative in verifiedPaths }
+            progress("TELEMETRY_ARCHIVE_REMOTE_SYNC_PROGRESS phase=reconciled verified=$reconciled missing=${missing.size} total=${localFiles.size} refRaces=$consecutiveRefRaces")
+            if (remaining.isEmpty()) break
+            val group = batch(missing).first()
+            val appended = client.appendBatch(repository, "main", snapshot, group.map { TelemetryArchiveBatchFile(it.remotePath, it.bytes) })
+            if (!appended) {
+                consecutiveRefRaces++
+                progress("TELEMETRY_ARCHIVE_REMOTE_SYNC_PROGRESS phase=ref-raced retry=$consecutiveRefRaces")
+                if (consecutiveRefRaces >= MAX_REF_RETRIES) {
+                    throw TelemetryArchiveSyncException("Archive branch kept advancing; retryable sync deferred with ${remaining.size} files remaining")
+                }
                 continue
             }
-            client.createFile(repository, "main", remotePath, bytes)
-            syncedState.setProperty(relative, localHash)
+            consecutiveRefRaces = 0
+            group.forEach { syncedState.setProperty(it.relative, it.sha256) }
             persistSyncState(syncedStatePath, syncedState)
-            synced++
+            val committedPaths = group.mapTo(HashSet()) { it.relative }
+            remaining = remaining.filterNot { it.relative in committedPaths }
+            uploaded += group.size
+            batchNumber++
+            progress("TELEMETRY_ARCHIVE_REMOTE_SYNC_PROGRESS phase=batch-committed batch=$batchNumber batchSize=${group.size} committed=$uploaded verified=$reconciled total=${localFiles.size}")
         }
-        return synced
+        return uploaded
+    }
+
+    private fun batch(files: List<LocalFile>): List<List<LocalFile>> {
+        val batches = mutableListOf<List<LocalFile>>()
+        var group = mutableListOf<LocalFile>()
+        var bytes = 0L
+        for (file in files) {
+            if (group.isNotEmpty() && (group.size >= MAX_BATCH_FILES || bytes + file.bytes.size > MAX_BATCH_BYTES)) {
+                batches += group
+                group = mutableListOf()
+                bytes = 0
+            }
+            group += file
+            bytes += file.bytes.size
+        }
+        if (group.isNotEmpty()) batches += group
+        return batches
+    }
+
+    private fun gitBlobSha1(bytes: ByteArray): String {
+        val digest = MessageDigest.getInstance("SHA-1")
+        digest.update("blob ${bytes.size}\u0000".toByteArray(StandardCharsets.UTF_8))
+        return digest.digest(bytes).toHex()
     }
 
     private fun persistSyncState(path: Path, properties: Properties) {
@@ -239,6 +351,12 @@ class TelemetryArchiveOutboxSync(
         } finally {
             Files.deleteIfExists(temporary)
         }
+    }
+
+    private companion object {
+        const val MAX_BATCH_FILES = 200
+        const val MAX_BATCH_BYTES = 5_000_000
+        const val MAX_REF_RETRIES = 8
     }
 }
 

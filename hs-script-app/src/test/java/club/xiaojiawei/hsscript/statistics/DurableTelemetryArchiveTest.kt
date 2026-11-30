@@ -213,14 +213,14 @@ class DurableTelemetryArchiveTest {
             val remote = FakeRemote()
             val sync = TelemetryArchiveOutboxSync(directory, client = remote)
 
-            remote.failAfterCreateOnce = true
+            remote.failAfterCommitOnce = true
             assertThrows(TelemetryArchiveSyncException::class.java) { sync.syncPending() }
             assertTrue(Files.exists(directory.resolve("snapshots")), "local outbox remains source of truth after remote failure")
             assertEquals(0, sync.syncPending(), "retry sees the identical remote file and records local acknowledgement")
-            assertEquals(1, remote.createCount)
+            assertEquals(1, remote.committedFiles)
             assertEquals(0, sync.syncPending(), "subsequent retry is served from the local sync index")
             assertTrue(remote.files.keys.single().startsWith("telemetry-archive/snapshots/"))
-            assertFalse(remote.operations.any { it.contains("DELETE") || it.contains("force") })
+            assertFalse(remote.operations.any { it.contains("DELETE") || it.contains("force=true") })
 
             archive.archiveSummary(DailySummary(LocalDate.of(2026, 12, 1), totalGames = 1))
             remote.metadata = TelemetryArchiveRepository(isPrivate = false, defaultBranch = "main")
@@ -245,6 +245,71 @@ class DurableTelemetryArchiveTest {
 
             assertThrows(TelemetryArchiveSyncException::class.java) { TelemetryArchiveOutboxSync(directory, client = remote).syncPending() }
             assertEquals("different", String(remote.files.values.single()))
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `stale local acknowledgement cannot hide a missing remote file`() {
+        val directory = Files.createTempDirectory("telemetry-archive-stale-ack")
+        try {
+            val bytes = "{\"game\":1}\n".toByteArray()
+            Files.write(directory.resolve("game.json"), bytes)
+            val localAck = java.util.Properties().apply {
+                setProperty("game.json", java.security.MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) })
+            }
+            Files.newBufferedWriter(directory.resolve(".remote-sync.properties")).use { localAck.store(it, "test cache") }
+            val remote = FakeRemote()
+
+            assertEquals(1, TelemetryArchiveOutboxSync(directory, client = remote).syncPending())
+            assertEquals(bytes.toList(), remote.files.getValue("telemetry-archive/game.json").toList())
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `large backlog uploads all game and snapshot files in bounded resumable commits`() {
+        val directory = Files.createTempDirectory("telemetry-archive-batch-scale")
+        try {
+            val games = directory.resolve("games/beta")
+            val snapshots = directory.resolve("snapshots/beta")
+            Files.createDirectories(games)
+            Files.createDirectories(snapshots)
+            repeat(3_869) { index -> Files.writeString(games.resolve("game-$index.json"), "{\"n\":$index}\n") }
+            repeat(77) { index -> Files.writeString(snapshots.resolve("day-$index.json"), "{\"day\":$index}\n") }
+
+            val remote = FakeRemote()
+            val progress = mutableListOf<String>()
+            val sync = TelemetryArchiveOutboxSync(directory, client = remote, progress = progress::add)
+
+            assertEquals(3_946, sync.syncPending())
+            assertEquals(3_946, remote.files.size)
+            assertEquals(20, remote.batchCount, "200 files per Git Data commit keeps a 3,946-file backlog to a small number of commits")
+            assertTrue(remote.files.keys.count { it.contains("/games/") } == 3_869)
+            assertTrue(remote.files.keys.count { it.contains("/snapshots/") } == 77)
+            assertTrue(progress.any { it.contains("phase=batch-committed") && it.contains("committed=3946") })
+            assertEquals(0, sync.syncPending(), "restart reconciliation should verify all remote blobs without uploading again")
+            assertEquals(20, remote.batchCount)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `concurrent ref advance retries from fresh tree without overwriting matching paths`() {
+        val directory = Files.createTempDirectory("telemetry-archive-ref-race")
+        try {
+            Files.writeString(directory.resolve("game.json"), "{\"game\":1}\n")
+            val remote = FakeRemote().apply { raceNextBatch = true }
+            val sync = TelemetryArchiveOutboxSync(directory, client = remote)
+
+            assertEquals(1, sync.syncPending())
+            assertEquals(1, remote.files.size)
+            assertTrue(remote.operations.any { it.startsWith("RACE") })
+            assertEquals(0, sync.syncPending())
+            assertEquals(1, remote.files.size)
         } finally {
             directory.toFile().deleteRecursively()
         }
@@ -276,27 +341,53 @@ class DurableTelemetryArchiveTest {
         var metadata = TelemetryArchiveRepository(isPrivate = true, defaultBranch = "main")
         val files = linkedMapOf<String, ByteArray>()
         val operations = mutableListOf<String>()
-        var createCount = 0
-        var failAfterCreateOnce = false
+        var headVersion = 0
+        var batchCount = 0
+        var committedFiles = 0
+        var failAfterCommitOnce = false
+        var raceNextBatch = false
 
         override fun repository(repository: String): TelemetryArchiveRepository {
             operations += "META $repository"
             return metadata
         }
 
-        override fun readFile(repository: String, branch: String, path: String): ByteArray? {
-            operations += "READ $branch $path"
-            return files[path]
+        override fun tree(repository: String, branch: String): TelemetryArchiveTreeSnapshot {
+            operations += "TREE $branch"
+            val fileShas = files.mapValues { (_, bytes) -> gitBlobSha1(bytes) }
+            return TelemetryArchiveTreeSnapshot("head-$headVersion", "tree-$headVersion", fileShas)
         }
 
-        override fun createFile(repository: String, branch: String, path: String, content: ByteArray) {
-            operations += "CREATE $branch $path"
-            files.putIfAbsent(path, content)
-            createCount++
-            if (failAfterCreateOnce) {
-                failAfterCreateOnce = false
-                throw TelemetryArchiveSyncException("simulated timeout after successful create")
+        override fun appendBatch(
+            repository: String,
+            branch: String,
+            snapshot: TelemetryArchiveTreeSnapshot,
+            files: List<TelemetryArchiveBatchFile>,
+        ): Boolean {
+            operations += "BATCH $branch size=${files.size} force=false"
+            if (raceNextBatch) {
+                raceNextBatch = false
+                operations += "RACE concurrent-commit"
+                headVersion++
+                return false
             }
+            if (snapshot.headSha != "head-$headVersion") return false
+            check(files.none { it.path in this.files }) { "batch attempted to overwrite an existing path" }
+            files.forEach { this.files[it.path] = it.content.copyOf() }
+            headVersion++
+            batchCount++
+            committedFiles += files.size
+            if (failAfterCommitOnce) {
+                failAfterCommitOnce = false
+                throw TelemetryArchiveSyncException("simulated timeout after successful batch commit")
+            }
+            return true
+        }
+
+        private fun gitBlobSha1(bytes: ByteArray): String {
+            val digest = java.security.MessageDigest.getInstance("SHA-1")
+            digest.update("blob ${bytes.size}\u0000".toByteArray(Charsets.UTF_8))
+            return digest.digest(bytes).joinToString("") { "%02x".format(it) }
         }
     }
 }
