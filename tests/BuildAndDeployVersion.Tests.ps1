@@ -218,9 +218,18 @@ $runtimeStop = $deployScript.IndexOf('Stop-ManagedHsScriptProcesses', [System.St
 if ($artifactCheck -lt 0 -or $runtimeStop -lt 0 -or $artifactCheck -gt $runtimeStop) {
     throw 'Artifact timestamp must be verified before the deployment process is stopped or runtime is modified'
 }
+$channelScopedStopPattern = '(?s)if \(\$Channel -eq ''beta''\) \{\s*# This stopper is deliberately Beta-only:.*?\$stoppedRuntimeProcesses = @\(Stop-ManagedHsScriptProcesses \$runtimeRoot\)\s*\}\s*else \{\s*Write-Output "CHANNEL_PROCESS_STOP_POLICY=refuse-live-runtime channel=\$Channel"'
+if ($deployScript -notmatch $channelScopedStopPattern -or
+    $deployScript -match '(?m)^\$stoppedRuntimeProcesses\s*=\s*@\(Stop-ManagedHsScriptProcesses') {
+    throw 'Beta-only process stopper must run only for Beta; RC/Stable must use the fail-closed idle assessment'
+}
 $runtimeAssessment = $deployScript.IndexOf('Resolve-HsScriptProcessAssessment', [System.StringComparison]::Ordinal)
 if ($runtimeAssessment -lt $runtimeStop) {
     throw 'Build/deploy must recheck ownership with native identity-aware assessment after stopping'
+}
+if ($deployScript -notmatch '\$remainingAssessment\.Status -ne ''IDLE''' -or
+    $deployScript.IndexOf('CHANNEL_PROCESS_STOP_POLICY=refuse-live-runtime', [System.StringComparison]::Ordinal) -gt $runtimeAssessment) {
+    throw 'Non-Beta deployment must retain the post-stop identity-aware idle fence'
 }
 if ($deployScript -notmatch "-UseNativeCommandLine:\(\`$Channel -eq 'beta'\)") {
     throw 'Native command-line enrichment must be explicitly opt-in for the Beta deployment preflight'

@@ -281,7 +281,15 @@ if ($Channel -eq 'beta') {
     Write-Output 'BETA_RESTART_PREFLIGHT=GAME_ABSENT'
 }
 
-$stoppedRuntimeProcesses = @(Stop-ManagedHsScriptProcesses $runtimeRoot)
+$stoppedRuntimeProcesses = @()
+if ($Channel -eq 'beta') {
+    # This stopper is deliberately Beta-only: it recognizes the Beta marker and
+    # refuses every other channel root. RC and Stable deployments rely on the
+    # identity-aware idle assessment below and fail closed if their app is live.
+    $stoppedRuntimeProcesses = @(Stop-ManagedHsScriptProcesses $runtimeRoot)
+} else {
+    Write-Output "CHANNEL_PROCESS_STOP_POLICY=refuse-live-runtime channel=$Channel"
+}
 if ($stoppedRuntimeProcesses.Count -gt 0) {
     Write-Output "STOPPED_RUNTIME_PROCESSES=$($stoppedRuntimeProcesses -join ',')"
     foreach ($stoppedPid in $stoppedRuntimeProcesses) {
