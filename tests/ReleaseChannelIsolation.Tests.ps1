@@ -1,6 +1,10 @@
 $ErrorActionPreference = 'Stop'
 $projectRoot = [System.IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $config = Get-Content -LiteralPath (Join-Path $projectRoot 'release-channel.json') -Raw | ConvertFrom-Json
+$currentBranch = (& git -C $projectRoot branch --show-current | Out-String).Trim()
+if ($config.branch -ne $currentBranch) {
+    throw "release-channel.json branch '$($config.branch)' does not match current Git branch '$currentBranch'"
+}
 if ($config.channel -ne 'beta' -or $config.branch -notlike 'beta/*' -or $config.branch -like 'beta/release-candidate-*') {
     throw 'Current Beta source metadata does not identify a non-RC Beta branch'
 }
