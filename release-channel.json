@@ -1,11 +1,13 @@
 {
   "schema": 1,
-  "channel": "beta",
-  "branch": "beta/mcts-root-decision-telemetry-20261129",
-  "displayName": "Hearthstone Script Beta",
-  "runtimeDirectoryName": "Hearthstone Script Beta",
-  "shortcutName": "Hearthstone Script Beta.lnk",
-  "iconFileName": "hs-script-beta.ico",
-  "artifactLabel": "beta",
-  "promotionRule": "Only promote a beta commit after the online E2E completion gate passes."
+  "channel": "release-candidate",
+  "branch": "beta/release-candidate-v4.16.868-local-20261130-025052PST",
+  "displayName": "Hearthstone Script Release Candidate",
+  "runtimeDirectoryName": "Hearthstone Script Release Candidate",
+  "shortcutName": "Hearthstone Script Release Candidate.lnk",
+  "iconFileName": "hs-script-release-candidate.ico",
+  "artifactLabel": "release-candidate",
+  "promotionRule": "Only promote a beta commit after the online E2E completion gate passes.",
+  "promotionSourceBranch": "beta/mcts-root-decision-telemetry-20261129",
+  "promotionSourceCommit": "5bcca73a6181de8ed65936cf4c1d0edc561a639f"
 }
