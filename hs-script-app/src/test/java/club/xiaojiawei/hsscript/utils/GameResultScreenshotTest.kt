@@ -1,7 +1,9 @@
 package club.xiaojiawei.hsscript.utils
 
+import club.xiaojiawei.hsscript.status.BetaArtifactStorage
 import club.xiaojiawei.hsscript.status.ScreenWatchdog
 import java.awt.image.BufferedImage
+import java.io.File
 import java.nio.file.Files
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -15,6 +17,7 @@ class GameResultScreenshotTest {
 
     private val previousDirectory = System.getProperty("hs.script.result-screenshot.dir")
     private val previousArtifactRoot = System.getProperty("hs.script.artifact-root")
+    private val previousUsableSpaceOverride = BetaArtifactStorage.usableSpaceOverrideForTest
 
     @AfterTest
     fun restoreProperties() {
@@ -25,6 +28,7 @@ class GameResultScreenshotTest {
         }
         if (previousArtifactRoot == null) System.clearProperty("hs.script.artifact-root")
         else System.setProperty("hs.script.artifact-root", previousArtifactRoot)
+        BetaArtifactStorage.usableSpaceOverrideForTest = previousUsableSpaceOverride
     }
 
     @Test
@@ -32,6 +36,8 @@ class GameResultScreenshotTest {
         val directory = Files.createTempDirectory("game-result-screenshot-").toFile()
         System.setProperty("hs.script.result-screenshot.dir", directory.absolutePath)
         System.setProperty("hs.script.artifact-root", directory.absolutePath)
+        BetaArtifactStorage.usableSpaceOverrideForTest = BetaArtifactStorage.MINIMUM_FREE_BYTES + 1
+        assertTrue(BetaArtifactStorage.canWrite(File(directory, "game-results")), "test storage override must satisfy the production reserve policy")
 
         val file = GameResultScreenshot.save(
             BufferedImage(2, 2, BufferedImage.TYPE_INT_ARGB),
@@ -59,6 +65,7 @@ class GameResultScreenshotTest {
         val directory = Files.createTempDirectory("game-result-menu-").toFile()
         System.setProperty("hs.script.result-screenshot.dir", directory.absolutePath)
         System.setProperty("hs.script.artifact-root", directory.absolutePath)
+        BetaArtifactStorage.usableSpaceOverrideForTest = BetaArtifactStorage.MINIMUM_FREE_BYTES + 1
 
         assertNull(
             GameResultScreenshot.save(screenshot, "win", 2),
