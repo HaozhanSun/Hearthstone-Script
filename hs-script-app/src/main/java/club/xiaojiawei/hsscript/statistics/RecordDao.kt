@@ -12,6 +12,7 @@ import java.sql.ResultSet
 import java.sql.Statement
 import java.time.Instant
 import java.time.LocalDateTime
+import java.util.UUID
 
 /**
  * @author 肖嘉威
@@ -34,6 +35,8 @@ data class Record(
     val experience: Int? = null,
     val startTime: LocalDateTime? = null,
     val endTime: LocalDateTime? = null,
+    /** Stable telemetry identity retained across edits and independent of the SQLite row id. */
+    val telemetryId: String? = null,
 )
 
 /**
@@ -77,8 +80,8 @@ class RecordDao(
         private const val SQL_INSERT = """
             INSERT INTO $TABLE_NAME (
                 game_number, strategy_id, strategy_name, run_mode, result,
-                surrendered, experience, start_time, end_time
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                surrendered, experience, start_time, end_time, telemetry_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """
 
         private const val SQL_UPDATE = """
@@ -114,6 +117,21 @@ class RecordDao(
         if (!hasGameNumberColumn) {
             jdbcTemplate.execute("ALTER TABLE $TABLE_NAME ADD COLUMN game_number INTEGER")
         }
+        val hasTelemetryIdColumn = jdbcTemplate.queryForList("PRAGMA table_info($TABLE_NAME)")
+            .any { it["name"]?.toString() == "telemetry_id" }
+        if (!hasTelemetryIdColumn) {
+            jdbcTemplate.execute("ALTER TABLE $TABLE_NAME ADD COLUMN telemetry_id TEXT")
+        }
+        jdbcTemplate.queryForList("SELECT id, start_time FROM $TABLE_NAME WHERE telemetry_id IS NULL OR telemetry_id = ''")
+            .forEach { row ->
+                val id = row["id"].toString().toInt()
+                val startTime = row["start_time"].toString().toLong()
+                jdbcTemplate.update(
+                    "UPDATE $TABLE_NAME SET telemetry_id = ? WHERE id = ?",
+                    legacyTelemetryId(id, startTime),
+                    id,
+                )
+            }
     }
 
     private val recordMapper =
@@ -129,10 +147,12 @@ class RecordDao(
                 experience = rs.getInt("experience"),
                 startTime = Instant.ofEpochSecond(rs.getLong("start_time")).atZone(ZONE_OFFSET).toLocalDateTime(),
                 endTime = Instant.ofEpochSecond(rs.getLong("end_time")).atZone(ZONE_OFFSET).toLocalDateTime(),
+                telemetryId = rs.getString("telemetry_id"),
             )
         }
 
     fun insert(record: Record): Record {
+        val telemetryId = UUID.randomUUID().toString()
         val keyHolder = GeneratedKeyHolder()
         jdbcTemplate.update({ connection: Connection ->
             val ps = connection.prepareStatement(SQL_INSERT, Statement.RETURN_GENERATED_KEYS)
@@ -145,10 +165,11 @@ class RecordDao(
             ps.setInt(7, record.experience ?: 0)
             ps.setLong(8, record.startTime?.toEpochSecond(ZONE_OFFSET) ?: 0)
             ps.setLong(9, record.endTime?.toEpochSecond(ZONE_OFFSET) ?: 0)
+            ps.setString(10, telemetryId)
             ps
         }, keyHolder)
         val id = keyHolder.key?.toInt() ?: throw RuntimeException("获取生成的ID失败")
-        return record.copy(id = id)
+        return record.copy(id = id, telemetryId = telemetryId)
     }
 
     fun update(record: Record): Int =
@@ -247,4 +268,7 @@ class RecordDao(
         val sql = "$SQL_FIND_ALL WHERE strategy_id = ? AND result = ?"
         return jdbcTemplate.query(sql, recordMapper, strategyId, result)
     }
+
+    private fun legacyTelemetryId(id: Int, startEpochSeconds: Long): String =
+        UUID.nameUUIDFromBytes("legacy-record:$id:$startEpochSeconds".toByteArray(Charsets.UTF_8)).toString()
 }

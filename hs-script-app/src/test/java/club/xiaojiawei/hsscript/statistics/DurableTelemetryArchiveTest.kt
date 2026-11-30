@@ -9,6 +9,7 @@ import java.time.LocalDateTime
 import java.time.ZoneId
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
+import org.junit.jupiter.api.Assertions.assertNotEquals
 import org.junit.jupiter.api.Assertions.assertThrows
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
@@ -43,16 +44,23 @@ class DurableTelemetryArchiveTest {
             assertEquals(2, archive.archiveRecords(dao.findAll()))
             assertFalse(archive.archiveRecord(winner))
             assertFalse(archive.archiveRecord(concession))
-            assertFalse(archive.archiveRecord(winner.copy(experience = 999)), "changed data for the same SQLite id must not create a second game")
+            dao.update(winner.copy(experience = 999))
+            val correctedAfterRestart = RecordDao(directory.resolve("statistics.db").toString()).findById(winner.id!!)!!
+            assertEquals(winner.telemetryId, correctedAfterRestart.telemetryId, "row corrections must retain the telemetry identity across DAO restart")
+            val restartedArchive = DurableTelemetryArchive(directory.resolve("outbox"), "beta")
+            assertTrue(restartedArchive.archiveRecord(correctedAfterRestart), "changed data appends a correction revision")
+            assertFalse(DurableTelemetryArchive(directory.resolve("outbox"), "beta").archiveRecord(correctedAfterRestart), "replay after restart must not append the correction twice")
             assertEquals(0, archive.archiveRecords(dao.findAll()), "replay must stay idempotent")
+            assertEquals(2, restartedArchive.readAllContributions().size, "a correction must not be double-counted")
+            assertEquals(3, restartedArchive.readAllContributionRevisions().size, "the original and correction remain immutable")
 
-            val aggregate = archive.aggregate()
+            val aggregate = restartedArchive.aggregate()
             assertEquals(2, aggregate.totalGames)
             assertEquals(1, aggregate.nonSurrenderGames)
             assertEquals(1, aggregate.wins)
             assertEquals(660L, aggregate.totalGameSeconds)
-            assertEquals(150L, aggregate.experience)
-            assertEquals(150.0 * 60 / 660, aggregate.experiencePerMinute!!, 0.0001)
+            assertEquals(1_049L, aggregate.experience)
+            assertEquals(1_049.0 * 60 / 660, aggregate.experiencePerMinute!!, 0.0001)
             assertTrue(archive.readAllContributions().all {
                 it.date == date.toString() && it.strategy == "Pirate DH" && it.sourceRecordId != null
             })
@@ -142,6 +150,35 @@ class DurableTelemetryArchiveTest {
                 listOf(event(row.id, LocalDate.of(2026, 11, 29), pacificCompletedAt, true, 60, 7)),
             )
             assertEquals(1, summaries.current(LocalDate.of(2026, 11, 29)).totalGames)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `recreated sqlite database can reuse row ids without colliding with archived games`() {
+        val directory = Files.createTempDirectory("telemetry-archive-db-reset")
+        try {
+            val database = directory.resolve("statistics.db")
+            val archive = DurableTelemetryArchive(directory.resolve("outbox"), "beta")
+            val start = LocalDate.of(2026, 11, 29).atTime(21, 0)
+            val firstDao = RecordDao(database.toString())
+            val first = firstDao.insert(record("strategy", "Reset fixture", true, false, 10, start, start.plusMinutes(1)))
+            assertEquals(1, first.id)
+            assertTrue(archive.archiveRecord(first))
+
+            Files.deleteIfExists(database)
+            Files.deleteIfExists(database.resolveSibling("statistics.db-journal"))
+            Files.deleteIfExists(database.resolveSibling("statistics.db-wal"))
+            Files.deleteIfExists(database.resolveSibling("statistics.db-shm"))
+
+            val recreatedDao = RecordDao(database.toString())
+            val recreated = recreatedDao.insert(record("strategy", "Reset fixture", false, false, 20, start.plusHours(1), start.plusHours(1).plusMinutes(1)))
+            assertEquals(first.id, recreated.id, "SQLite AUTOINCREMENT starts over after the database file is recreated")
+            assertNotEquals(first.telemetryId, recreated.telemetryId)
+            assertTrue(archive.archiveRecord(recreated))
+            assertEquals(2, archive.readAllContributions().size)
+            assertEquals(2, archive.aggregate().totalGames)
         } finally {
             directory.toFile().deleteRecursively()
         }

@@ -47,8 +47,11 @@ data class DailyTelemetrySnapshot(
 @Serializable
 data class GameTelemetryContribution(
     val schema: Int = 1,
+    /** Monotonic append-only correction revision for this stable telemetry identity. */
+    val revision: Int = 1,
     val channel: String,
     val sourceRecordId: Int?,
+    val sourceTelemetryId: String,
     val date: String,
     val strategy: String?,
     val surrendered: Boolean?,
@@ -273,8 +276,15 @@ class DurableTelemetryArchive(
         return readJsonFiles("snapshots", DailyTelemetrySnapshot.serializer())
     }
 
-    fun readAllContributions(): List<GameTelemetryContribution> =
+    fun readAllContributionRevisions(): List<GameTelemetryContribution> =
         readJsonFiles("games", GameTelemetryContribution.serializer())
+
+    /** Current view; previous immutable revisions remain available through readAllContributionRevisions. */
+    fun readAllContributions(): List<GameTelemetryContribution> =
+        readAllContributionRevisions()
+            .groupBy { it.channel to it.sourceTelemetryId }
+            .values
+            .mapNotNull { versions -> versions.maxByOrNull(GameTelemetryContribution::revision) }
 
     private fun <T> readJsonFiles(subdirectory: String, serializer: kotlinx.serialization.DeserializationStrategy<T>): List<T> {
         val path = root.resolve(subdirectory)
@@ -345,12 +355,39 @@ class DurableTelemetryArchive(
         writeImmutable(directory, contentHash, body)
     }.onFailure { error -> logArchiveWriteFailure(error, snapshot.date) }.getOrDefault(false)
 
-    private fun writeContribution(contribution: GameTelemetryContribution): Boolean = runCatching {
-        val body = json.encodeToString(contribution)
-        val idPart = contribution.sourceRecordId?.toString() ?: sha256(body)
-        val directory = root.resolve("games").resolve(channelToken).resolve(contribution.date)
-        writeImmutable(directory, "record-$idPart", body)
-    }.onFailure { error -> logArchiveWriteFailure(error, contribution.date) }.getOrDefault(false)
+    private fun writeContribution(contribution: GameTelemetryContribution): Boolean {
+        return try {
+            val idPart = sha256(contribution.sourceTelemetryId).take(32)
+            val directory = root.resolve("games").resolve(channelToken).resolve(idPart)
+            val existing = readContributionRevisions(directory)
+            val latest = existing.maxByOrNull(GameTelemetryContribution::revision)
+            if (latest != null && latest.sameMetricsAs(contribution)) {
+                false
+            } else {
+                val revision = (existing.maxOfOrNull(GameTelemetryContribution::revision) ?: 0) + 1
+                val revised = contribution.copy(revision = revision)
+                val contentHash = sha256(json.encodeToString(revised.copy(revision = 0))).take(24)
+                writeImmutable(directory, "record-$idPart-rev-$revision-$contentHash", json.encodeToString(revised))
+            }
+        } catch (error: Exception) {
+            logArchiveWriteFailure(error, contribution.date)
+            false
+        }
+    }
+
+    private fun readContributionRevisions(directory: Path): List<GameTelemetryContribution> {
+        if (!Files.isDirectory(directory)) return emptyList()
+        return Files.list(directory).use { files ->
+            files.filter { Files.isRegularFile(it) && it.fileName.toString().endsWith(".json") }
+                .map { file -> runCatching { json.decodeFromString(GameTelemetryContribution.serializer(), Files.readString(file)) }.getOrNull() }
+                .filter { it != null }
+                .map { it!! }
+                .toList()
+        }
+    }
+
+    private fun GameTelemetryContribution.sameMetricsAs(other: GameTelemetryContribution): Boolean =
+        copy(revision = 0) == other.copy(revision = 0)
 
     private fun writeImmutable(directory: Path, fileStem: String, body: String): Boolean {
         Files.createDirectories(directory)
@@ -358,7 +395,7 @@ class DurableTelemetryArchive(
         val bytes = (body + "\n").toByteArray(StandardCharsets.UTF_8)
         if (Files.exists(target)) {
             if (Files.readAllBytes(target).contentEquals(bytes)) return false
-            throw IllegalStateException("Immutable telemetry archive identity collision: ${target.fileName}")
+            throw IllegalStateException("Immutable telemetry archive content collision: ${target.fileName}")
         }
         val temporary = directory.resolve(".$fileStem.tmp-${ProcessHandle.current().pid()}")
         Files.write(temporary, bytes, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
@@ -367,7 +404,7 @@ class DurableTelemetryArchive(
             try { Files.move(temporary, target) } catch (_: java.nio.file.FileAlreadyExistsException) {
                 Files.deleteIfExists(temporary)
                 if (Files.readAllBytes(target).contentEquals(bytes)) return false
-                throw IllegalStateException("Immutable telemetry archive identity collision: ${target.fileName}")
+                throw IllegalStateException("Immutable telemetry archive content collision: ${target.fileName}")
             }
             true
         } finally {
@@ -377,11 +414,13 @@ class DurableTelemetryArchive(
 
     private fun Record.toContribution(): GameTelemetryContribution? {
         val end = endTime ?: return null
+        val stableTelemetryId = telemetryId ?: return null
         val seconds = GameExecutionTelemetry.executionDurationSeconds(startTime, end) ?: 0L
         val experienceValue = experience?.coerceAtLeast(0) ?: 0
         return GameTelemetryContribution(
             channel = channelToken,
             sourceRecordId = id,
+            sourceTelemetryId = stableTelemetryId,
             date = end.toPacificInstantFromStoredRecord().atZone(zone).toLocalDate().toString(),
             strategy = strategyName,
             surrendered = surrendered,
