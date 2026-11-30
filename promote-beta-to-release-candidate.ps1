@@ -8,6 +8,7 @@ param(
     [string]$BuildScript = '',
     [string]$VerificationEvidencePath = '',
     [string]$ShortcutRoot = '',
+    [string]$RollbackSnapshotRoot = '',
     [switch]$PreflightOnly,
     [switch]$AllowLegacyRcUpgrade
 )
@@ -613,14 +614,29 @@ function New-RcRollbackSnapshot {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
         [Parameter(Mandatory = $true)]$Manifest,
-        [string]$ShortcutBase = ''
+        [string]$ShortcutBase = '',
+        [string]$SnapshotRoot = ''
     )
     Assert-RcProtectedDirectories -Root $Root
     $deploymentId = Get-PropertyText $Manifest 'deploymentId'
     if ([string]::IsNullOrWhiteSpace($deploymentId)) { throw 'Legacy Release Candidate manifest lacks deploymentId; refusing upgrade snapshot' }
     $token = ($deploymentId -replace '[^A-Za-z0-9._-]', '_')
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
-    $snapshot = Join-Path (Split-Path -Parent $Root) "Hearthstone Script Release Candidate.rollback-$stamp-$token"
+    $snapshotParent = Split-Path -Parent $Root
+    if (-not [string]::IsNullOrWhiteSpace($SnapshotRoot)) {
+        $snapshotParent = [System.IO.Path]::GetFullPath($SnapshotRoot)
+        $snapshotRootForCompare = $snapshotParent.TrimEnd('\')
+        if ($snapshotRootForCompare -match '^[A-Za-z]:$') { $snapshotRootForCompare += '\' }
+        $runtimeRootForCompare = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
+        if ($snapshotRootForCompare.TrimEnd('\') -ieq $runtimeRootForCompare -or
+            $snapshotRootForCompare.TrimEnd('\').StartsWith($runtimeRootForCompare + '\', [StringComparison]::OrdinalIgnoreCase) -or
+            $runtimeRootForCompare.StartsWith($snapshotRootForCompare.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Rollback snapshot root must be separate from the live Release Candidate runtime: root=$snapshotParent runtime=$Root"
+        }
+        if (Test-Path -LiteralPath $snapshotParent -PathType Leaf) { throw "Rollback snapshot root is a file: $snapshotParent" }
+        New-Item -ItemType Directory -Path $snapshotParent -Force | Out-Null
+    }
+    $snapshot = Join-Path $snapshotParent "Hearthstone Script Release Candidate.rollback-$stamp-$token"
     if (Test-Path -LiteralPath $snapshot) { throw "Rollback snapshot path already exists; refusing to overwrite it: $snapshot" }
     New-Item -ItemType Directory -Path $snapshot -Force | Out-Null
 
@@ -785,7 +801,7 @@ if (-not (Test-Path -LiteralPath $BuildScript -PathType Leaf)) { throw "Checked-
 $legacySnapshot = $null
 if ($legacyRcUpgrade) {
     $legacyManifest = Read-JsonFile -Path (Join-Path $rcRoot 'deployment-manifest.json') -Label 'Legacy Release Candidate deployment manifest'
-    $legacySnapshot = New-RcRollbackSnapshot -Root $rcRoot -Manifest $legacyManifest -ShortcutBase $ShortcutRoot
+    $legacySnapshot = New-RcRollbackSnapshot -Root $rcRoot -Manifest $legacyManifest -ShortcutBase $ShortcutRoot -SnapshotRoot $RollbackSnapshotRoot
     Write-Output "RC_ROLLBACK_SNAPSHOT=$($legacySnapshot.Root)"
 }
 Write-Output "BUILD_AND_DEPLOY_INVOCATION=release-candidate worktree=$PromotionWorktree"

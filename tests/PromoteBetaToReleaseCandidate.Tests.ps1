@@ -106,6 +106,7 @@ $rcRuntime = Join-Path $tempRoot 'Hearthstone Script Release Candidate'
 $rcWorktree = Join-Path $tempRoot 'rc-worktree'
 $legacyRcRuntime = Join-Path $tempRoot 'legacy\Hearthstone Script Release Candidate'
 $legacyRcWorktree = Join-Path $tempRoot 'legacy-rc-worktree'
+$legacyRollbackRoot = Join-Path $tempRoot 'external-rc-rollback-root'
 $legacyShortcutBase = Join-Path $tempRoot 'legacy-shortcuts'
 $stableRuntime = Join-Path $tempRoot 'Hearthstone Script'
 $shortcutBase = Join-Path $tempRoot 'shortcuts'
@@ -452,15 +453,23 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     )
     $legacySentinelHashes = @{}
     foreach ($sentinel in $legacySentinels) { $legacySentinelHashes[$sentinel] = (Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash }
+    $priorCompleteSnapshot = Join-Path (Split-Path -Parent $legacyRcRuntime) 'Hearthstone Script Release Candidate.rollback-existing-complete'
+    New-Item -ItemType Directory -Path $priorCompleteSnapshot -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $priorCompleteSnapshot 'rollback-manifest.json') -Value '{"kind":"release-candidate-rollback-snapshot"}' -NoNewline
+    Set-Content -LiteralPath (Join-Path $priorCompleteSnapshot 'sentinel.txt') -Value 'preserve existing complete snapshot' -NoNewline
+    $priorSnapshotHash = (Get-FileHash -LiteralPath (Join-Path $priorCompleteSnapshot 'sentinel.txt') -Algorithm SHA256).Hash
     $env:PROMOTION_TEST_RC_ROOT = $legacyRcRuntime
-    $legacyPreflight = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -AllowLegacyRcUpgrade -PreflightOnly
+    $legacyPreflight = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -RollbackSnapshotRoot $legacyRollbackRoot -AllowLegacyRcUpgrade -PreflightOnly
     if (($legacyPreflight -join "`n") -notmatch 'PREFLIGHT_OK.*legacyRcUpgrade=True') { throw 'Legacy RC preflight did not report the reviewed upgrade path' }
-    if ((Get-ChildItem -LiteralPath (Split-Path -Parent $legacyRcRuntime) -Directory -Filter 'Hearthstone Script Release Candidate.rollback-*' -ErrorAction SilentlyContinue).Count -ne 0) { throw 'Preflight created a rollback snapshot' }
-    $legacyOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -AllowLegacyRcUpgrade
+    if (Test-Path -LiteralPath $legacyRollbackRoot) { throw 'Preflight created the explicit rollback snapshot root' }
+    if ((Get-ChildItem -LiteralPath (Split-Path -Parent $legacyRcRuntime) -Directory -Filter 'Hearthstone Script Release Candidate.rollback-*' -ErrorAction SilentlyContinue).Count -ne 1) { throw 'Preflight changed the existing complete rollback snapshot set' }
+    $legacyOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -RollbackSnapshotRoot $legacyRollbackRoot -AllowLegacyRcUpgrade
     $legacyOutputText = $legacyOutput -join "`n"
     if ($legacyOutputText -notmatch 'RC_ROLLBACK_SNAPSHOT=' -or $legacyOutputText -notmatch 'RC_PROTECTED_STATE_VERIFIED=' -or $legacyOutputText -notmatch 'PROMOTION_COMPLETE') { throw 'Legacy RC upgrade did not report snapshot, protected state, and completion' }
     $legacySnapshotPath = ([regex]::Match($legacyOutputText, 'RC_ROLLBACK_SNAPSHOT=(.+)')).Groups[1].Value.Trim()
+    if (-not $legacySnapshotPath.StartsWith([System.IO.Path]::GetFullPath($legacyRollbackRoot).TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) { throw "Rollback snapshot ignored the explicit external root: $legacySnapshotPath" }
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath 'rollback-manifest.json') -PathType Leaf)) { throw 'Legacy RC rollback manifest is missing' }
+    if ((Get-FileHash -LiteralPath (Join-Path $priorCompleteSnapshot 'sentinel.txt') -Algorithm SHA256).Hash -cne $priorSnapshotHash) { throw 'Existing complete C-side rollback snapshot was changed' }
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath $legacyJarName) -PathType Leaf)) { throw 'Legacy RC old application JAR was not snapshotted' }
     foreach ($sentinel in $legacySentinels) {
         if (-not (Test-Path -LiteralPath $sentinel -PathType Leaf)) { throw "Legacy RC sentinel disappeared: $sentinel" }
