@@ -45,7 +45,8 @@ function Assert-RcBranchProvenance {
         'tests/PromoteBetaToReleaseCandidate.Tests.ps1',
         'tests/BuildAndDeployVersion.Tests.ps1',
         'tests/ReleaseChannelIsolation.Tests.ps1',
-        'hs-script-app/src/test/java/club/xiaojiawei/hsscript/InstanceIdentityIsolationTest.kt'
+        'hs-script-app/src/test/java/club/xiaojiawei/hsscript/InstanceIdentityIsolationTest.kt',
+        'hs-script-app/src/test/java/club/xiaojiawei/hsscript/utils/GameResultScreenshotTest.kt'
     )
     $changedText = Invoke-RcProvenanceGit -Root $Root -Arguments @('diff', '--name-only', '--no-renames', $BetaCommit, $RcCommit, '--')
     $changedPaths = @($changedText -split "`r?`n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })

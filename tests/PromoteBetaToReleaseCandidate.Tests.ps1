@@ -186,9 +186,17 @@ try {
     Set-Content -LiteralPath (Join-Path $provenanceRoot 'tools/focused-test-selector.ps1') -Value 'reviewed channel-specific selector' -NoNewline
     Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'tools/focused-test-selector.ps1') | Out-Null
     Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'reviewed RC selector validation') | Out-Null
+    $screenshotTestRelativePath = 'hs-script-app/src/test/java/club/xiaojiawei/hsscript/utils/GameResultScreenshotTest.kt'
+    $screenshotTestFixturePath = Join-Path $provenanceRoot $screenshotTestRelativePath
+    New-Item -ItemType Directory -Path (Split-Path -Parent $screenshotTestFixturePath) -Force | Out-Null
+    Set-Content -LiteralPath $screenshotTestFixturePath -Value 'deterministic disk-space test seam' -NoNewline
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', '--', $screenshotTestRelativePath) | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'reviewed RC screenshot test fix') | Out-Null
     $validRcHead = Invoke-TestGit -Root $provenanceRoot -Arguments @('rev-parse', 'HEAD')
     $validProvenance = Assert-RcBranchProvenance -Root $provenanceRoot -BetaCommit $provenanceBeta -BetaBranch 'beta/test-promotion' -RcCommit $validRcHead -RcBranch $rcBranchName
-    if ($validProvenance.ChangedPaths.Count -ne 2) { throw "Two-commit RC chain expected 2 permitted changed paths, got $($validProvenance.ChangedPaths.Count)" }
+    if ($validProvenance.ChangedPaths.Count -ne 3 -or $validProvenance.ChangedPaths -cnotcontains $screenshotTestRelativePath) {
+        throw "RC provenance must permit the screenshot test-only validation path; got: $($validProvenance.ChangedPaths -join ', ')"
+    }
 
     $mismatchedMetadata = $validRcMetadata | ConvertFrom-Json
     $mismatchedMetadata.promotionSourceCommit = ('0' * 40)
