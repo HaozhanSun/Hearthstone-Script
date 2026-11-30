@@ -169,6 +169,37 @@ class StartupModeEntryDispatchPolicyTest {
     }
 
     @Test
+    fun `event quest retry wait serializes with a short selector focus transaction`() {
+        val entered = CountDownLatch(1)
+        val modeThread = Thread {
+            StartupModeEntryDispatchPolicy.dispatchTraditionalBattleIfReady(
+                chooserProofFresh = true,
+                paused = false,
+                processId = 33512,
+                hwnd = "game-hwnd",
+            ) {
+                entered.countDown()
+                Thread.sleep(150L)
+                true
+            }
+        }
+        modeThread.start()
+        assertTrue(entered.await(1, TimeUnit.SECONDS))
+
+        assertEquals(
+            "captured",
+            StartupModeEntryDispatchPolicy.withRecoveryCapture(
+                33512,
+                "game-hwnd",
+                waitMillis = ScreenRecoveryFocusRetryPolicy.captureLockWaitMillis("EVENT_QUEST_RETRY"),
+            ) { "captured" },
+            "the event-quest probe waits for the existing foreground transaction; it does not capture concurrently",
+        )
+        modeThread.join(1_000L)
+        assertFalse(modeThread.isAlive)
+    }
+
+    @Test
     fun `bounded final proof capture times out and interruption fail closed`() {
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)

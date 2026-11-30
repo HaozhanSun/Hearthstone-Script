@@ -559,6 +559,12 @@ class EventQuestOverlayRecoveryPolicyTest {
             "a startup-purpose capture remains read-only until the existing exact empty-session proof passes")
         assertTrue(retry.contains("activeQueue") && retry.contains("activeGame") && retry.contains("reconnectDialogVisual"),
             "queue, active-game, and reconnect fences remain in the retry decision")
+        val capture = source.substringAfter("private fun captureVerifiedGameScreen(")
+            .substringBefore("private fun applyWithVerifiedForeground(")
+        assertTrue(
+            capture.contains("captureLockWaitMillis = ScreenRecoveryFocusRetryPolicy.captureLockWaitMillis(captureContext)"),
+            "the event-quest consumer must wait briefly for a competing capture without weakening its authority checks",
+        )
         assertTrue(source.contains(
             "SCREEN_RECOVERY_CAPTURE_BLOCKED context=\$captureContext reason=\$preflightRejection",
         ), "the capture log must name the gate and purpose that rejected the retry")

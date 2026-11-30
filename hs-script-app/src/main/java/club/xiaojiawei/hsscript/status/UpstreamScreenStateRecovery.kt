@@ -1352,7 +1352,10 @@ object UpstreamScreenStateRecovery {
             return null
         }
         var authorityRejected = false
-        val foregroundResult = MouseUtil.withRecoveryForeground(gameWindow) {
+        val foregroundResult = MouseUtil.withRecoveryForeground(
+            gameWindow,
+            captureLockWaitMillis = ScreenRecoveryFocusRetryPolicy.captureLockWaitMillis(captureContext),
+        ) {
                 val currentWindow = resolveVerifiedGameWindow()
                 val evidence = ScreenRecoveryAuthorityEvidence(
                     processAlive = GameUtil.isAliveOfGame(),
