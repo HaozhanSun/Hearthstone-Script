@@ -320,6 +320,21 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     if ((Get-Content -LiteralPath (Join-Path $stableRuntime 'stable-marker.txt') -Raw) -cne $stableMarkerBefore) { throw 'Promotion modified the Stable runtime' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Initial promotion did not invoke the build path exactly once' }
 
+    $unrelatedEmptyWorkingDirectory = Join-Path (Join-Path $shortcutBase 'Taskbar') 'unrelated-empty-working-directory.lnk'
+    $unrelatedMalformedShortcut = Join-Path (Join-Path $shortcutBase 'Desktop') 'unrelated-malformed.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    try {
+        $unrelatedShortcut = $shell.CreateShortcut($unrelatedEmptyWorkingDirectory)
+        $unrelatedShortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
+        $unrelatedShortcut.Arguments = '"C:\tools\other-script.vbs"'
+        # Deliberately leave WorkingDirectory empty; this is common for user shortcuts.
+        $unrelatedShortcut.Save()
+    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
+    [System.IO.File]::WriteAllText($unrelatedMalformedShortcut, 'not a Windows shortcut')
+    $unrelatedShortcutPreflight = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase -PreflightOnly
+    if (($unrelatedShortcutPreflight -join "`n") -notmatch 'PREFLIGHT_OK') { throw 'An unrelated empty-working-directory or malformed shortcut blocked preflight' }
+    Remove-Item -LiteralPath $unrelatedEmptyWorkingDirectory, $unrelatedMalformedShortcut -Force
+
     $preflightOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase -PreflightOnly
     if (($preflightOutput -join "`n") -notmatch 'PREFLIGHT_OK') { throw 'Preflight did not report success' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Preflight invoked the build path' }
@@ -360,13 +375,20 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
         $staleShortcut = $shell.CreateShortcut($extraShortcut)
         $staleShortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
         $staleShortcut.Arguments = '"' + (Join-Path $rcRuntime 'launch-as-admin.vbs') + '"'
-        $staleShortcut.WorkingDirectory = $rcRuntime
+        # The launcher argument still identifies this stale RC link if its working directory is blank.
         $staleShortcut.Save()
     } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
     Assert-Throws -Action {
         & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
     } -MessageFragment 'duplicate or stale shortcuts'
     Remove-Item -LiteralPath $extraShortcut -Force
+
+    $malformedRcShortcut = Join-Path (Join-Path $shortcutBase 'Desktop') 'Hearthstone Script Release Candidate broken.lnk'
+    [System.IO.File]::WriteAllText($malformedRcShortcut, 'not a Windows shortcut')
+    Assert-Throws -Action {
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase -PreflightOnly | Out-Null
+    } -MessageFragment 'RC shortcut is malformed and cannot be verified'
+    Remove-Item -LiteralPath $malformedRcShortcut -Force
 
     $staleRuntime = Join-Path $tempRoot 'stale-rc-parent\Hearthstone Script Release Candidate'
     New-Item -ItemType Directory -Path $staleRuntime -Force | Out-Null

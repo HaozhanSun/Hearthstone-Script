@@ -332,9 +332,15 @@ function Assert-ShortcutContract {
         if (-not $expectedArguments.Equals($shortcut.Arguments, [StringComparison]::OrdinalIgnoreCase)) {
             throw "$Label shortcut arguments $path mismatch: expected '$expectedArguments', actual '$($shortcut.Arguments)'"
         }
-        $workingDirectory = [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\')
-        if (-not $Root.TrimEnd('\').Equals($workingDirectory, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label shortcut working directory $path mismatch: expected '$Root', actual '$workingDirectory'"
+        if (-not [string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) {
+            try {
+                $workingDirectory = [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\')
+            } catch {
+                throw "$Label shortcut working directory $path is invalid: '$($shortcut.WorkingDirectory)'"
+            }
+            if (-not $Root.TrimEnd('\').Equals($workingDirectory, [StringComparison]::OrdinalIgnoreCase)) {
+                throw "$Label shortcut working directory $path mismatch: expected '$Root', actual '$workingDirectory'"
+            }
         }
         if (-not $shortcut.IconLocation.StartsWith($IconPath, [StringComparison]::OrdinalIgnoreCase)) {
             throw "$Label shortcut icon $path mismatch: expected '$IconPath', actual '$($shortcut.IconLocation)'"
@@ -346,9 +352,33 @@ function Assert-ShortcutContract {
     foreach ($directory in $directories) {
         foreach ($candidate in @(Get-ChildItem -LiteralPath $directory -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
             $candidateFullPath = [System.IO.Path]::GetFullPath($candidate.FullName)
-            $shortcut = Read-ShortcutContract -Path $candidate.FullName
-            $sameRuntime = ([System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') -ieq $runtimeMarker) -or
-                $shortcut.Arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            $looksLikeRcShortcut = $candidate.Name -match '(?i)Hearthstone Script Release Candidate'
+            try {
+                $shortcut = Read-ShortcutContract -Path $candidate.FullName
+            } catch {
+                if ($looksLikeRcShortcut) {
+                    throw "$Label RC shortcut is unreadable and cannot be verified: $($candidate.FullName). $($_.Exception.Message)"
+                }
+                continue
+            }
+            $candidateWorkingDirectory = ''
+            if (-not [string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) {
+                try {
+                    $candidateWorkingDirectory = [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\')
+                } catch {
+                    if ($looksLikeRcShortcut) {
+                        throw "$Label RC shortcut has an invalid working directory: $($candidate.FullName)"
+                    }
+                }
+            }
+            $hasRcLauncherArgument = $shortcut.Arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            $hasShortcutIdentity = -not [string]::IsNullOrWhiteSpace($shortcut.TargetPath) -or
+                -not [string]::IsNullOrWhiteSpace($shortcut.Arguments) -or
+                -not [string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)
+            if ($looksLikeRcShortcut -and -not $hasShortcutIdentity) {
+                throw "$Label RC shortcut is malformed and cannot be verified: $($candidate.FullName)"
+            }
+            $sameRuntime = ($candidateWorkingDirectory -ieq $runtimeMarker) -or $hasRcLauncherArgument
             if ($sameRuntime -and $expectedPaths -notcontains $candidateFullPath) { $stale += $candidate.FullName }
         }
     }
