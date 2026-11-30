@@ -136,6 +136,13 @@ internal object StartupInputReadiness {
         reconnectPermit.set(null)
         noticeDismissPermit.set(null)
         betaResultConfirmationPermit.set(null)
+        // A fresh exact deck-title observation proves that the configured mode
+        // is selected. Preserve that independent identity proof across later
+        // UNKNOWN OCR frames, while keeping Start gated by this fresh enabled
+        // deck-page capture. Do not mint/refresh it from UNKNOWN observations.
+        if (observedRunMode == expectedRunMode) {
+            recordSelectedTournamentMode(pid, hwnd, expectedRunMode!!, now)
+        }
         proof.set(Proof(pid, hwnd, DECK_SELECTION_START_SCREEN, now, foregroundVerified = foregroundVerified))
         return true
     }

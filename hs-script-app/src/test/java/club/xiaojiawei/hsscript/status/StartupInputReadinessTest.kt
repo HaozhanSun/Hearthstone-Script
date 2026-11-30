@@ -171,6 +171,95 @@ class StartupInputReadinessTest {
     }
 
     @Test
+    fun `fresh matching casual deck title survives transient unknown probe but remains identity and time bound`() {
+        val pid = 38624
+        val hwnd = "casual-deck-window"
+        assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+            pid = pid,
+            hwnd = hwnd,
+            screen = "DECK_SELECTION",
+            confidence = 96,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            now = 10_000L,
+        ))
+        assertTrue(StartupInputReadiness.hasSelectedTournamentModeStartPermit(
+            pid, hwnd, "CASUAL", now = 10_001L,
+        ), "the explicit configured deck-page title records same-window mode identity")
+
+        // A transient capture/classification miss clears its screen proof but
+        // must retain the separately observed mode identity for a fresh retry.
+        StartupInputReadiness.invalidateScreenProofPreservingSelectedMode(pid, hwnd)
+        assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+            pid = pid,
+            hwnd = hwnd,
+            screen = "DECK_SELECTION",
+            confidence = 96,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "UNKNOWN",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            foregroundVerified = true,
+            now = 10_500L,
+        ))
+        val freshStart = StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(pid, hwnd, 10_501L)
+        assertTrue(freshStart)
+        assertTrue(ActionDispatchGate.allowForState(
+            action = "matchmaking.start",
+            paused = false,
+            working = true,
+            currentSessionReady = false,
+            freshDeckSelectionStartReady = freshStart,
+        ), "the real dispatch gate accepts only the new exact deck-page proof")
+        assertFalse(ActionDispatchGate.allowForState(
+            action = "matchmaking.start",
+            paused = false,
+            working = true,
+            currentSessionReady = false,
+            freshDeckSelectionStartReady = StartupInputReadiness.isDeckSelectionStartReady(999, hwnd, 10_501L),
+        ))
+
+        // A visible contradictory mode, terminal/replacement invalidation, or
+        // age expiry still revokes authority.
+        assertFalse(StartupInputReadiness.recordStartupOnlineScreen(
+            pid = pid,
+            hwnd = hwnd,
+            screen = "DECK_SELECTION",
+            confidence = 96,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "WILD",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            now = 10_600L,
+        ))
+        assertFalse(StartupInputReadiness.hasSelectedTournamentModeStartPermit(pid, hwnd, "CASUAL", 10_601L))
+        assertFalse(StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, 10_601L))
+
+        assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+            pid = pid, hwnd = hwnd, screen = "DECK_SELECTION", confidence = 96,
+            evidence = "deck-selection-start-control-visual", expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL", enabledStartButtonVisible = true, modalVisible = false,
+            now = 20_000L,
+        ))
+        StartupInputReadiness.invalidate(pid, hwnd)
+        assertFalse(StartupInputReadiness.hasSelectedTournamentModeStartPermit(pid, hwnd, "CASUAL", 20_001L))
+        assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+            pid = pid, hwnd = hwnd, screen = "DECK_SELECTION", confidence = 96,
+            evidence = "deck-selection-start-control-visual", expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL", enabledStartButtonVisible = true, modalVisible = false,
+            now = 30_000L,
+        ))
+        assertFalse(StartupInputReadiness.hasSelectedTournamentModeStartPermit(
+            pid, hwnd, "CASUAL", 30_000L + StartupInputReadiness.SELECTED_MODE_START_PERMIT_MAX_AGE_MS + 1,
+        ))
+    }
+
+    @Test
     fun `fresh deck proof can be reminted after the post-result completion chain`() {
         StartupInputReadiness.recordSelectedTournamentMode(101, "hwnd-a", "WILD", now = 10_000L)
         assertTrue(StartupInputReadiness.recordDeckSelectionStart(
