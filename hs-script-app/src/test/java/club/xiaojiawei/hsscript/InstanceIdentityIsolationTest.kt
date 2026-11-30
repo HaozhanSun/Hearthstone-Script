@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript
 
 import club.xiaojiawei.hsscript.utils.ExistingInstanceSignal
 import club.xiaojiawei.hsscript.status.DebugRunHardCapSettingPolicy
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -68,8 +69,8 @@ class InstanceIdentityIsolationTest {
         assertTrue(deploymentContract.contains("function Resolve-HsScriptProcessAssessment"))
         assertTrue(deploymentContract.contains("JVM CommandLine is blank"))
         assertTrue(deploymentContract.contains("Hearthstone process may own an active queue"))
-        val betaReleaseChannel = Files.readString(root.resolve("release-channel.json"))
-        assertTrue(betaReleaseChannel.contains("\"channel\": \"beta\""))
+        val selectedReleaseChannel = Files.readString(root.resolve("release-channel.json"))
+        assertTrue(selectedReleaseChannel.contains("\"channel\": \"${BuildInfo.RELEASE_CHANNEL}\""))
 
         val guardianPolicy = Files.readString(root.resolve(
             "hs-script-app/src/main/resources/bat/launcher-guardian-policy.ps1",
@@ -110,8 +111,13 @@ class InstanceIdentityIsolationTest {
             "intentional AOT shutdown must mark guardian STOPPED before exitProcess")
 
         val channel = Files.readString(root.resolve("release-channel.json"))
-        assertTrue(channel.contains("\"channel\": \"beta\""))
-        assertTrue(channel.contains("\"runtimeDirectoryName\": \"Hearthstone Script Beta\""))
+        assertTrue(channel.contains("\"channel\": \"${BuildInfo.RELEASE_CHANNEL}\""))
+        val expectedRuntimeName = when (BuildInfo.RELEASE_CHANNEL) {
+            "beta" -> "Hearthstone Script Beta"
+            "release-candidate" -> "Hearthstone Script Release Candidate"
+            else -> "Hearthstone Script"
+        }
+        assertTrue(channel.contains("\"runtimeDirectoryName\": \"$expectedRuntimeName\""))
     }
 
     @Test

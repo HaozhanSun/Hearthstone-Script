@@ -2,6 +2,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 . (Join-Path $root 'build-path-utils.ps1')
 . (Join-Path $root 'build-version-utils.ps1')
+. (Join-Path $root 'tools/focused-test-selector.ps1')
 
 function Assert-Equal([string]$Expected, [string]$Actual, [string]$Label) {
     if ($Expected -cne $Actual) { throw "$Label expected '$Expected' but got '$Actual'" }
@@ -82,6 +83,9 @@ Assert-Equal $stampedPom (Set-PomBuildTimestampPacific $stampedPom $buildTimesta
 Assert-Equal $buildTimestamp (Get-BuildInfoTimestampPacific "version=v4.16.504`nbuildTimestampPacific=$buildTimestamp`nchannel=beta") 'JAR build.info timestamp'
 
 $deployScript = [System.IO.File]::ReadAllText((Join-Path $root 'build-and-deploy.ps1'))
+$focusedSelectorScript = [System.IO.File]::ReadAllText((Join-Path $root 'tools/focused-test-selector.ps1'))
+$betaFocusedSelector = Get-FocusedTestSelector -Channel 'beta'
+$rcFocusedSelector = Get-FocusedTestSelector -Channel 'release-candidate'
 $physicalRoot = Resolve-PhysicalDirectoryPath $root
 if (-not (Test-Path -LiteralPath (Join-Path $physicalRoot 'pom.xml') -PathType Leaf)) {
     throw "Physical release root does not contain the root POM: $physicalRoot"
@@ -136,7 +140,6 @@ $requiredFocusedRegressionTests = @(
     'MouseUtilFocusGateTest',
     'BetaCandidateScreenWatchdogTest',
     'IdleWatchdogRestartLaunchIntegrationTest',
-    'BetaCandidateScreenRecoveryIntegrationTest',
     'BetaCandidateRestartFencePolicyTest',
     'ScreenRecoveryCaptureAuthorityTest',
     'WildOnlyMctsStrategyModeTest',
@@ -161,9 +164,28 @@ $requiredFocusedRegressionTests = @(
     'StartupInputReadinessTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
-    if ($deployScript -notmatch "-Dtest=.*$requiredTest") {
-        throw "Release focused test selector must include $requiredTest"
+    if ($betaFocusedSelector -notmatch "(^|,)$requiredTest(,|$)") {
+        throw "Beta focused regression selector must include $requiredTest"
     }
+    if ($rcFocusedSelector -notmatch "(^|,)$requiredTest(,|#|$)") {
+        throw "RC focused regression selector must include channel-valid coverage for $requiredTest"
+    }
+}
+if ($betaFocusedSelector -notmatch '(^|,)BetaCandidateScreenRecoveryIntegrationTest(,|$)' -or
+    $rcFocusedSelector -match '(^|,)BetaCandidateScreenRecoveryIntegrationTest(,|$)') {
+    throw 'Beta-only candidate screen integration suite must remain in Beta and be excluded from RC'
+}
+foreach ($channel in @('LifecycleTraceTest', 'ScreenWatchdogTest', 'MandatoryRankSurrenderRecoveryPolicyTest')) {
+    if ($betaFocusedSelector -notmatch "(^|,)$channel(,|$)" -or $rcFocusedSelector -notmatch "(^|,)$channel#") {
+        throw "$channel must remain a full Beta suite and a method-filtered RC suite"
+    }
+}
+if ($rcFocusedSelector -notmatch 'InstanceIdentityIsolationTest' -or
+    $focusedSelectorScript -notmatch 'Get-FocusedTestSelector' -or
+    $deployScript -notmatch "focused-test-selector\.ps1" -or
+    $deployScript -notmatch 'Get-FocusedTestSelector\s+-Channel\s+\$Channel' -or
+    $deployScript -notmatch '\$focusedTestSelector') {
+    throw 'Build must use the shared channel-aware selector and preserve RC instance-isolation coverage'
 }
 if ($deployScript -notmatch "set-beta-selector\.ps1") {
     throw 'Beta deployment must copy set-beta-selector.ps1 into the runtime root'

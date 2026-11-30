@@ -5,20 +5,41 @@ $currentBranch = (& git -C $projectRoot branch --show-current | Out-String).Trim
 if ($config.branch -ne $currentBranch) {
     throw "release-channel.json branch '$($config.branch)' does not match current Git branch '$currentBranch'"
 }
-if ($config.channel -ne 'beta' -or $config.branch -notlike 'beta/*' -or $config.branch -like 'beta/release-candidate-*') {
-    throw 'Current Beta source metadata does not identify a non-RC Beta branch'
-}
-if ($config.runtimeDirectoryName -ne 'Hearthstone Script Beta' -or
-    $config.shortcutName -ne 'Hearthstone Script Beta.lnk' -or
-    $config.iconFileName -ne 'hs-script-beta.ico') {
-    throw 'Beta runtime, shortcut, or icon identity is incorrect'
+if ($config.channel -eq 'beta') {
+    if ($config.branch -notlike 'beta/*' -or $config.branch -like 'beta/release-candidate-*' -or
+        $config.runtimeDirectoryName -ne 'Hearthstone Script Beta' -or
+        $config.shortcutName -ne 'Hearthstone Script Beta.lnk' -or
+        $config.iconFileName -ne 'hs-script-beta.ico') {
+        throw 'Current Beta source metadata does not identify the isolated Beta runtime and shortcut'
+    }
+} elseif ($config.channel -eq 'release-candidate') {
+    if ($config.branch -notlike 'beta/release-candidate-*' -or
+        $config.runtimeDirectoryName -ne 'Hearthstone Script Release Candidate' -or
+        $config.shortcutName -ne 'Hearthstone Script Release Candidate.lnk' -or
+        $config.iconFileName -ne 'hs-script-release-candidate.ico') {
+        throw 'Current Release Candidate metadata does not identify the isolated RC runtime and shortcut'
+    }
+} else {
+    throw "Release channel isolation test does not support channel '$($config.channel)'"
 }
 
-& (Join-Path $projectRoot '.github/scripts/verify-release-channel.ps1') -BranchName $config.branch | Out-Null
+$rootPom = Get-Content -LiteralPath (Join-Path $projectRoot 'pom.xml') -Raw
+$rootVersionMatch = [regex]::Match($rootPom, '<version>([^<]+)</version>')
+if (-not $rootVersionMatch.Success) { throw 'Root POM has no project version' }
+$rootVersion = $rootVersionMatch.Groups[1].Value
+if ($config.channel -eq 'beta' -or $rootVersion -match '^v\d+\.\d+\.\d+$') {
+    & (Join-Path $projectRoot '.github/scripts/verify-release-channel.ps1') -BranchName $config.branch | Out-Null
+} else {
+    # A promoted RC worktree is intentionally in a pre-build state until the
+    # release script stamps its numeric artifact version. The exact RC verifier
+    # contract is exercised against the isolated numeric fixture below.
+    if ($config.channel -ne 'release-candidate' -or $rootVersion -notmatch '^v\d+\.\d+\.\d+-local-') {
+        throw "Unexpected pre-build release-channel version: $rootVersion"
+    }
+}
 
-# This test runs on Beta.  Validate the shared verifier's RC path with an
-# isolated synthetic RC metadata fixture instead of pretending this checkout
-# is any real or historical RC branch.
+# Validate the shared verifier's RC path with an isolated synthetic RC fixture
+# as well as the actual selected checkout's channel metadata.
 $rcMetadataRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hs-rc-channel-metadata-" + [guid]::NewGuid().ToString('N'))
 try {
     $rcVerifierDirectory = Join-Path $rcMetadataRoot '.github/scripts'
