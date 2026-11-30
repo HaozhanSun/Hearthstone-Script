@@ -343,7 +343,6 @@ class DurableTelemetryArchive(
     }
 
     private fun writeSnapshot(snapshot: DailyTelemetrySnapshot): Boolean = runCatching {
-        val body = json.encodeToString(snapshot)
         val revision = listOf(
             snapshot.channel, snapshot.date, snapshot.epoch, snapshot.totalGames,
             snapshot.nonSurrenderGames, snapshot.totalGameSeconds, snapshot.wins,
@@ -352,8 +351,26 @@ class DurableTelemetryArchive(
         val contentHash = sha256(revision)
         val epochHash = sha256(snapshot.epoch).take(16)
         val directory = root.resolve("snapshots").resolve(channelToken).resolve(snapshot.date).resolve(epochHash)
-        writeImmutable(directory, contentHash, body)
+        val target = directory.resolve("$contentHash.json")
+        if (Files.exists(target)) {
+            val existing = runCatching { json.decodeFromString(DailyTelemetrySnapshot.serializer(), Files.readString(target)) }.getOrNull()
+            if (existing != null && existing.sameMetricsAs(snapshot)) return@runCatching false
+            throw IllegalStateException("Immutable telemetry snapshot content collision: ${target.fileName}")
+        }
+        try {
+            writeImmutable(directory, contentHash, json.encodeToString(snapshot))
+        } catch (error: Exception) {
+            // Another app instance may have persisted the same metrics with a
+            // different observation timestamp after our initial existence check.
+            val existing = if (Files.exists(target)) {
+                runCatching { json.decodeFromString(DailyTelemetrySnapshot.serializer(), Files.readString(target)) }.getOrNull()
+            } else null
+            if (existing != null && existing.sameMetricsAs(snapshot)) false else throw error
+        }
     }.onFailure { error -> logArchiveWriteFailure(error, snapshot.date) }.getOrDefault(false)
+
+    private fun DailyTelemetrySnapshot.sameMetricsAs(other: DailyTelemetrySnapshot): Boolean =
+        copy(snapshotAt = "") == other.copy(snapshotAt = "")
 
     private fun writeContribution(contribution: GameTelemetryContribution): Boolean {
         return try {

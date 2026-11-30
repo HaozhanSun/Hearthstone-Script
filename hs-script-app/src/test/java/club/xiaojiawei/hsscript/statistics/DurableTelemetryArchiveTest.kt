@@ -126,6 +126,26 @@ class DurableTelemetryArchiveTest {
     }
 
     @Test
+    fun `identical daily snapshot metrics are idempotent after restart with a later observation time`() {
+        val directory = Files.createTempDirectory("telemetry-archive-snapshot-replay")
+        try {
+            val summary = DailySummary(LocalDate.of(2026, 11, 30), totalGames = 4, realGames = 3, wins = 2, experience = 120)
+            val firstTime = Instant.parse("2026-11-30T18:00:00Z")
+            val replayTime = firstTime.plusSeconds(600)
+            val firstWriter = DurableTelemetryArchive(directory, "stable", Clock.fixed(firstTime, ZoneId.of("UTC")))
+            val restartedWriter = DurableTelemetryArchive(directory, "stable", Clock.fixed(replayTime, ZoneId.of("UTC")))
+
+            assertTrue(firstWriter.archiveSummary(summary))
+            assertFalse(restartedWriter.archiveSummary(summary), "observation timestamp alone must not create a conflicting revision")
+            val snapshots = restartedWriter.readAllSnapshots()
+            assertEquals(1, snapshots.size)
+            assertEquals(firstTime.toString(), snapshots.single().snapshotAt, "the first immutable observation remains authoritative")
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `database completion dates are converted from stored plus eight offset to pacific day`() {
         val directory = Files.createTempDirectory("telemetry-archive-date-boundary")
         try {
