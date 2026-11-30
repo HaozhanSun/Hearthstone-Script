@@ -1,0 +1,24 @@
+# Telemetry archive
+
+## What is retained
+
+The app keeps an append-only local outbox under `%LOCALAPPDATA%\Hearthstone Script\telemetry-archive` (or `~/.local/share/Hearthstone Script/telemetry-archive` when `LOCALAPPDATA` is unavailable). This is outside versioned runtime folders and the 30-day diagnostic-cleanup roots. The archive has no age-pruning code; its retention is indefinite, exceeding the two-calendar-year minimum.
+
+The `games/<channel>/<Pacific date>/` files contain only one completed game's requested metrics: source SQLite row ID, Pacific date, strategy name, surrender flag, win flag, execution seconds, XP, and timed XP. `snapshots/<channel>/<date>/<reset epoch>/` stores daily aggregate checkpoints. It does not include account names, opponent data, card data, or raw logs. `Clear Today` appends a new summary epoch and never removes game contributions.
+
+At app startup, existing SQLite records and loaded daily summaries are backfilled idempotently. Each completed game is also written to the outbox. If a local write fails, the record/database remains available and startup replay retries it. The remote sync acknowledgement file is only a cache; a missing or stale acknowledgement causes a read-and-compare against GitHub before any create.
+
+## Private GitHub sync
+
+The default destination is `HaozhanSun/Hearthstone-Telemetry-Archive`, branch `main`, directory `telemetry-archive/`. The app uses the user's existing `gh` CLI keyring session; no token is stored in source or config. Before upload, it verifies the repository is private and its default branch is `main`. The client exposes only metadata/read/create operations. It creates immutable, content-addressed paths, never updates an existing file, deletes a file, or force-pushes. A path collision with different content fails closed. Offline, permission, repository-visibility, or branch errors leave the local outbox untouched and log a retryable pending state; next startup or later telemetry activity retries.
+
+GitHub Free does not allow repository ruleset protection for this private repository. The app's uploader therefore uses create-only Contents API calls and relies on the local append-only outbox as the recovery source. Owner-side deletion or history rewriting on GitHub cannot be prevented by the current plan; it does not affect the local copy.
+
+## One-time safe backfill
+
+1. Install a release containing the archive change. No historical data is added to a source-code branch.
+2. Confirm authentication without displaying a token: `gh auth status --hostname github.com`.
+3. Start the app normally. Startup backfills the current runtime's `statistics.db` and `daily-summary.properties`, then asynchronously syncs requested-metrics-only per-game and daily aggregate files to the private archive. Files contain no account/opponent/card data or raw logs. This worker did not run this step or upload live records.
+4. Check logs for `TELEMETRY_ARCHIVE status=backfilled` and `TELEMETRY_ARCHIVE_REMOTE_SYNC status=uploaded`. On `status=pending`, keep the local outbox and retry on next app startup or after the next completed game; do not copy the runtime DB or credentials to GitHub.
+
+To verify local archive content, inspect only the generated JSON under the local outbox. Do not commit runtime outbox files to the source repository.

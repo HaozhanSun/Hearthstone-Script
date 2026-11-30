@@ -9,6 +9,8 @@ import club.xiaojiawei.hsscript.statistics.DailyGameSummaryEvent
 import club.xiaojiawei.hsscript.statistics.DailySummaryService
 import club.xiaojiawei.hsscript.statistics.DailySummaryStore
 import club.xiaojiawei.hsscript.statistics.GameExecutionTelemetry
+import club.xiaojiawei.hsscript.statistics.DurableTelemetryArchiveService
+import club.xiaojiawei.hsscript.statistics.toPacificInstantFromStoredRecord
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscriptbase.config.log
 import java.time.Instant
@@ -22,8 +24,10 @@ import java.time.ZoneId
 object StatisticsListener {
 
     val launch: Unit by lazy {
+        val records = RecordDaoEx.RECORD_DAO.findAll()
+        DurableTelemetryArchiveService.archiveRecords(records)
         DailySummaryService.bootstrap(
-            RecordDaoEx.RECORD_DAO.findAll().mapNotNull { record ->
+            records.mapNotNull { record ->
                 val endTime = record.endTime ?: return@mapNotNull null
                 val durationSeconds = GameExecutionTelemetry.executionDurationSeconds(record.startTime, endTime) ?: 0L
                 DailyGameSummaryEvent(
@@ -32,7 +36,7 @@ object StatisticsListener {
                     surrendered = record.surrendered,
                     durationMinutes = GameExecutionTelemetry.displayDurationMinutes(durationSeconds),
                     experience = record.experience ?: 0,
-                    completedAt = endTime.atZone(DailySummaryStore.PACIFIC_ZONE).toInstant(),
+                    completedAt = endTime.toPacificInstantFromStoredRecord(),
                     durationSeconds = durationSeconds,
                 )
             },
@@ -77,6 +81,7 @@ object StatisticsListener {
                         endTime = endDateTime,
                     )
                 )
+                DurableTelemetryArchiveService.archiveRecord(inserted)
                 DailySummaryService.record(
                     DailyGameSummaryEvent(
                         recordId = inserted.id,

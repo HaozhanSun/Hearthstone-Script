@@ -72,6 +72,9 @@ class DailySummaryStore(
     @Synchronized
     fun current(date: LocalDate): DailySummary = summaries[date] ?: DailySummary(date)
 
+    @Synchronized
+    fun allSummaries(): List<DailySummary> = summaries.values.toList()
+
     /**
      * Reset only the selected local day. The SQLite records remain intact, but
      * the reset marker prevents old records from being rehydrated on restart.
@@ -240,11 +243,17 @@ object DailySummaryService {
 
     fun current(): DailySummary = store.current()
 
-    fun clearToday(): DailySummary = store.clear()
+    fun clearToday(): DailySummary = store.clear().also(DurableTelemetryArchiveService::archiveSummary)
 
-    fun bootstrap(events: Iterable<DailyGameSummaryEvent>) =
-        store.bootstrap(LocalDate.now(DailySummaryStore.PACIFIC_ZONE), events)
+    fun bootstrap(events: Iterable<DailyGameSummaryEvent>) {
+        val byDate = events.groupBy { it.completedAt.atZone(DailySummaryStore.PACIFIC_ZONE).toLocalDate() }
+        byDate.forEach { (date, datedEvents) -> store.bootstrap(date, datedEvents) }
+        DurableTelemetryArchiveService.archiveSummaries(store.allSummaries())
+    }
 
     fun record(event: DailyGameSummaryEvent): DailySummary = store.record(event)
+        .also(DurableTelemetryArchiveService::archiveSummary)
+
+    fun allSummaries(): List<DailySummary> = store.allSummaries()
 
 }
