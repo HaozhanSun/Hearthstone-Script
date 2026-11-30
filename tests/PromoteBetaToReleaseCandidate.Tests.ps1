@@ -1,6 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $promotionScript = Join-Path $root 'promote-beta-to-release-candidate.ps1'
+. (Join-Path $root 'tools/rc-promotion-provenance.ps1')
 
 function Invoke-TestGit {
     param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string[]]$Arguments)
@@ -155,6 +156,74 @@ try {
     Invoke-TestGit -Root $project -Arguments @('add', '--all') | Out-Null
     Invoke-TestGit -Root $project -Arguments @('commit', '-m', 'beta promotion fixture') | Out-Null
     $betaHead = Invoke-TestGit -Root $project -Arguments @('rev-parse', 'HEAD')
+
+    # Promotion provenance permits reviewed metadata/selector commits after
+    # the exact deployed Beta commit, but nothing that changes runtime source.
+    $provenanceRoot = Join-Path $tempRoot 'provenance-valid'
+    New-Item -ItemType Directory -Path $provenanceRoot -Force | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('init', '-b', 'beta/test-promotion') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('config', 'user.email', 'promotion-test@example.invalid') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('config', 'user.name', 'Promotion Test') | Out-Null
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'runtime-source.txt') -Value 'deployed beta source' -NoNewline
+    $betaMetadata = @{
+        schema = 1; channel = 'beta'; branch = 'beta/test-promotion';
+        runtimeDirectoryName = 'Hearthstone Script Beta'; shortcutName = 'Hearthstone Script Beta.lnk'; iconFileName = 'hs-script-beta.ico'
+    } | ConvertTo-Json
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'release-channel.json') -Value $betaMetadata
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', '--all') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'deployed beta source') | Out-Null
+    $provenanceBeta = Invoke-TestGit -Root $provenanceRoot -Arguments @('rev-parse', 'HEAD')
+    $rcBranchName = 'beta/release-candidate-test'
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('switch', '-c', $rcBranchName) | Out-Null
+    $validRcMetadata = @{
+        schema = 1; channel = 'release-candidate'; branch = $rcBranchName;
+        promotionSourceBranch = 'beta/test-promotion'; promotionSourceCommit = $provenanceBeta
+    } | ConvertTo-Json
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'release-channel.json') -Value $validRcMetadata
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'release-channel.json') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'promotion metadata') | Out-Null
+    New-Item -ItemType Directory -Path (Join-Path $provenanceRoot 'tools') -Force | Out-Null
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'tools/focused-test-selector.ps1') -Value 'reviewed channel-specific selector' -NoNewline
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'tools/focused-test-selector.ps1') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'reviewed RC selector validation') | Out-Null
+    $validRcHead = Invoke-TestGit -Root $provenanceRoot -Arguments @('rev-parse', 'HEAD')
+    $validProvenance = Assert-RcBranchProvenance -Root $provenanceRoot -BetaCommit $provenanceBeta -BetaBranch 'beta/test-promotion' -RcCommit $validRcHead -RcBranch $rcBranchName
+    if ($validProvenance.ChangedPaths.Count -ne 2) { throw "Two-commit RC chain expected 2 permitted changed paths, got $($validProvenance.ChangedPaths.Count)" }
+
+    $mismatchedMetadata = $validRcMetadata | ConvertFrom-Json
+    $mismatchedMetadata.promotionSourceCommit = ('0' * 40)
+    $mismatchedMetadata | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $provenanceRoot 'release-channel.json')
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'release-channel.json') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'mismatched Beta source metadata') | Out-Null
+    $badMetadataHead = Invoke-TestGit -Root $provenanceRoot -Arguments @('rev-parse', 'HEAD')
+    Assert-Throws -Action {
+        Assert-RcBranchProvenance -Root $provenanceRoot -BetaCommit $provenanceBeta -BetaBranch 'beta/test-promotion' -RcCommit $badMetadataHead -RcBranch $rcBranchName | Out-Null
+    } -MessageFragment 'promotion metadata does not match'
+
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'release-channel.json') -Value $validRcMetadata
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'release-channel.json') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'restore matching Beta source metadata') | Out-Null
+    Set-Content -LiteralPath (Join-Path $provenanceRoot 'hs-script-app-runtime-source.txt') -Value 'must not enter RC snapshot' -NoNewline
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('add', 'hs-script-app-runtime-source.txt') | Out-Null
+    Invoke-TestGit -Root $provenanceRoot -Arguments @('commit', '-m', 'unexpected runtime source') | Out-Null
+    $unexpectedPathHead = Invoke-TestGit -Root $provenanceRoot -Arguments @('rev-parse', 'HEAD')
+    Assert-Throws -Action {
+        Assert-RcBranchProvenance -Root $provenanceRoot -BetaCommit $provenanceBeta -BetaBranch 'beta/test-promotion' -RcCommit $unexpectedPathHead -RcBranch $rcBranchName | Out-Null
+    } -MessageFragment 'outside the reviewed promotion/validation allowlist'
+
+    $wrongBaseRoot = Join-Path $tempRoot 'provenance-wrong-base'
+    New-Item -ItemType Directory -Path $wrongBaseRoot -Force | Out-Null
+    Invoke-TestGit -Root $wrongBaseRoot -Arguments @('init', '-b', 'beta/release-candidate-test') | Out-Null
+    Invoke-TestGit -Root $wrongBaseRoot -Arguments @('config', 'user.email', 'promotion-test@example.invalid') | Out-Null
+    Invoke-TestGit -Root $wrongBaseRoot -Arguments @('config', 'user.name', 'Promotion Test') | Out-Null
+    Set-Content -LiteralPath (Join-Path $wrongBaseRoot 'release-channel.json') -Value $validRcMetadata
+    Set-Content -LiteralPath (Join-Path $wrongBaseRoot 'unrelated-base.txt') -Value 'not the Beta commit'
+    Invoke-TestGit -Root $wrongBaseRoot -Arguments @('add', '--all') | Out-Null
+    Invoke-TestGit -Root $wrongBaseRoot -Arguments @('commit', '-m', 'unrelated base') | Out-Null
+    $wrongBaseHead = Invoke-TestGit -Root $wrongBaseRoot -Arguments @('rev-parse', 'HEAD')
+    Assert-Throws -Action {
+        Assert-RcBranchProvenance -Root $wrongBaseRoot -BetaCommit $provenanceBeta -BetaBranch 'beta/test-promotion' -RcCommit $wrongBaseHead -RcBranch $rcBranchName | Out-Null
+    } -MessageFragment 'does not contain the deployed Beta source as an ancestor'
 
     $jarName = 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
     $betaManifest = New-TestRuntimeManifest -Root $betaRuntime -JarName $jarName -Channel 'beta' -RuntimeName 'Hearthstone Script Beta' -SourceBranch 'beta/test-promotion' -SourceCommit $betaHead

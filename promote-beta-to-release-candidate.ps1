@@ -17,6 +17,7 @@ $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 [System.Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) { $ProjectRoot = $PSScriptRoot }
 $projectRoot = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
+. (Join-Path $PSScriptRoot 'tools/rc-promotion-provenance.ps1')
 
 function Invoke-GitText {
     param(
@@ -724,8 +725,8 @@ if ($branchRef.ExitCode -ne 0) {
 } else {
     $rcHead = (Invoke-GitText -Root $projectRoot -Arguments @('rev-parse', "refs/heads/$ReleaseCandidateBranch")).Text
     if ($rcHead -ne $betaHead) {
-        $parent = (Invoke-GitText -Root $projectRoot -Arguments @('rev-parse', "$rcHead^") -AllowFailure).Text
-        if ($parent -ne $betaHead) { throw "Existing Release Candidate branch does not derive directly from current Beta source: branch=$rcHead parent=$parent beta=$betaHead" }
+        $provenance = Assert-RcBranchProvenance -Root $projectRoot -BetaCommit $betaHead -BetaBranch $betaBranch -RcCommit $rcHead -RcBranch $ReleaseCandidateBranch
+        Write-Output "RC_BRANCH_PROVENANCE_VALIDATED betaCommit=$betaHead rcCommit=$rcHead changedPaths=$($provenance.ChangedPaths.Count)"
     }
 }
 
