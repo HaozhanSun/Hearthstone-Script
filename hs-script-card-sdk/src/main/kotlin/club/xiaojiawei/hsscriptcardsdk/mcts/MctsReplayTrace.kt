@@ -37,6 +37,15 @@ object MctsReplayTrace {
     @Volatile
     private var visualBridgeLookupAttempted = false
 
+    /** Stable fields shared by dispatch and outcome records for one chosen root action. */
+    fun actionOutcomeDetails(node: MonteCarloTreeNode, outcome: String): Map<String, Any?> =
+        linkedMapOf(
+            "decisionId" to node.rootDecisionId,
+            "outcome" to outcome,
+            "creatorCardId" to node.applyAction.creator?.cardId,
+            "creatorEntityId" to node.applyAction.creator?.entityId,
+        )
+
     /**
      * Optional app-layer bridge for visual evidence. The card SDK cannot
      * depend on the desktop app, so the app registers its Robot-backed

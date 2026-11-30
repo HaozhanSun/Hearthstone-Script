@@ -37,6 +37,9 @@ class MonteCarloTreeNode(
     simulatedSummons: List<CardTriggerSimulator.TriggeredSummon>? = null,
 ) {
 
+    /** Shared correlation key for one root decision and every descendant action. */
+    val rootDecisionId: String = parent?.rootDecisionId ?: UUID.randomUUID().toString()
+
     /**
      * 应用的动作：父节点应用了此动作变成当前节点
      */
@@ -66,6 +69,9 @@ class MonteCarloTreeNode(
     /**
      * 当前所有可执行的动作
      */
+    private var rootActionScanValue: List<Map<String, Any?>> = emptyList()
+    val rootActionScan: List<Map<String, Any?>> get() = rootActionScanValue
+
     val actions: List<Action> = generateActions(war)
 
     /**
@@ -83,7 +89,7 @@ class MonteCarloTreeNode(
         // it is discarded here, EndTurn becomes the only root child and the
         // live executor can replan forever without making progress.
         val deferredTimingActions = mutableListOf<Action>()
-        val rootScan = if (parent == null && arg.debugName.isNotBlank()) mutableListOf<Map<String, Any?>>() else null
+        val rootScan = if (parent == null) mutableListOf<Map<String, Any?>>() else null
 
         fun addScan(details: Map<String, Any?>) {
             rootScan?.add(details)
@@ -126,6 +132,7 @@ class MonteCarloTreeNode(
             opaqueFallback: Boolean = false,
             actionRoute: String = "POLICY_FILTER",
             safeAction: String = "SKIP_POLICY",
+            candidateActions: List<Action> = emptyList(),
         ) {
             val snapshotStatus = MctsCardDiagnostics.snapshotStatus(card)
             val identity = identityFor(card)
@@ -142,9 +149,16 @@ class MonteCarloTreeNode(
                     "cost" to card.cost,
                     "mana" to war.me.usableResource,
                     "uncertain" to card.isUncertain,
+                    "recognition" to when {
+                        card.isUncertain -> "UNCERTAIN"
+                        card.cardId.isBlank() -> "UNKNOWN_CARD_ID"
+                        card.entityName.isBlank() || card.entityName.startsWith("UNKNOWN ENTITY") -> "ID_ONLY"
+                        else -> "IDENTIFIED"
+                    },
                     "sourceZone" to "HAND",
                     "outcome" to outcome,
                     "reason" to reason,
+                    "candidateActions" to candidateActions.take(64).map(::actionDescription),
                     "rawPlayActions" to rawPlayActions,
                     "addedActions" to addedActions,
                     "opaqueFallback" to opaqueFallback,
@@ -318,6 +332,9 @@ class MonteCarloTreeNode(
                     opaqueFallback = opaqueAllowed,
                     actionRoute = route,
                     safeAction = MctsCardDiagnostics.safeAction(route),
+                    candidateActions = actionsToAdd + if (!parserSensitiveGenericAction && opaqueAllowed && playActions.isEmpty()) {
+                        listOf(createOpaquePlayAction(card))
+                    } else emptyList(),
                 )
             }
             for (card in playArea.cards) {
@@ -456,6 +473,7 @@ class MonteCarloTreeNode(
                     ),
                 )
                 rootScan?.let { scan ->
+                    rootActionScanValue = scan.toList()
                     MctsReplayTrace.record(
                         war,
                         "action_scan",
@@ -523,6 +541,7 @@ class MonteCarloTreeNode(
         if (mandatoryActions.isNotEmpty()) {
             addScan(mapOf("kind" to "TREE_FILTER", "outcome" to "MANDATORY_ONLY", "reason" to "decision-model-mandatory-actions", "actions" to mandatoryActions.map(::actionDescription)))
             rootScan?.let { scan ->
+                rootActionScanValue = scan.toList()
                 MctsReplayTrace.record(
                     war,
                     "action_scan",
@@ -581,6 +600,7 @@ class MonteCarloTreeNode(
         }
         addScan(mapOf("kind" to "TREE_FILTER", "outcome" to "FINAL", "reason" to if (arg.experimentalSearch && filteredActions.any { it !== TurnOverAction }) "experimental-end-turn-removed" else "end-turn-retained", "preFilterActionCount" to orderedActions.size, "deferredActionCount" to deferredActions.size, "finalActionCount" to finalActions.size, "finalActions" to finalActions.map(::actionDescription)))
         rootScan?.let { scan ->
+            rootActionScanValue = scan.toList()
             MctsReplayTrace.record(
                 war,
                 "action_scan",

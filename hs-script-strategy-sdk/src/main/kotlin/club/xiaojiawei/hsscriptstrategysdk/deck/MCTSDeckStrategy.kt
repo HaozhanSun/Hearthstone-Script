@@ -520,7 +520,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         war,
                         "action_dispatched",
                         "live executor dispatched the selected MCTS path action",
-                        mapOf(
+                        MctsReplayTrace.actionOutcomeDetails(action, "DISPATCHED") + mapOf(
                             "strategy" to name(),
                             "phase" to i + 1,
                             "action" to describeAction(applyAction),
@@ -535,11 +535,13 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         war,
                         "action_dispatch_returned",
                         "live action callback returned; the next search will re-read state",
-                        mapOf(
+                        MctsReplayTrace.actionOutcomeDetails(action, "CALLBACK_RETURNED") + mapOf(
                             "strategy" to name(),
                             "phase" to i + 1,
                             "action" to describeAction(applyAction),
                             "stateChangedImmediately" to (stateFingerprint(war) != before),
+                            "stateBefore" to before,
+                            "stateAfter" to stateFingerprint(war),
                         ),
                     )
                     waitForBlindeyeJudgeAnimation(applyAction)
@@ -967,7 +969,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 war,
                 "action_dispatched",
                 "experimental MCTS selected and dispatched one receding-horizon action",
-                mapOf(
+                MctsReplayTrace.actionOutcomeDetails(path.first(), "DISPATCHED") + mapOf(
                     "strategy" to name(),
                     "cycle" to cycle,
                     "step" to actionCount + 1,
@@ -1035,7 +1037,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     war,
                     "action_dispatch_returned",
                     "experimental action callback returned",
-                    mapOf(
+                    MctsReplayTrace.actionOutcomeDetails(path.first(), "CALLBACK_RETURNED") + mapOf(
                         "strategy" to name(),
                         "cycle" to cycle,
                         "step" to actionCount + 1,
@@ -1044,6 +1046,8 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "phaseFenceAfter" to phaseFence.snapshot(),
                         "screenshotAfterDispatch" to afterDispatchScreenshot,
                         "stateChangedImmediately" to (stateFingerprint(war) != before),
+                        "stateBefore" to before,
+                        "stateAfter" to stateFingerprint(war),
                     ),
                 )
                 waitForBlindeyeJudgeAnimation(action)
@@ -1092,7 +1096,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     war,
                     "action_unconfirmed",
                     "no observable state change arrived before the bounded re-plan deadline",
-                    mapOf(
+                    MctsReplayTrace.actionOutcomeDetails(path.first(), "UNCONFIRMED") + mapOf(
                         "strategy" to name(),
                         "step" to actionCount,
                         "action" to describeAction(action),
@@ -1100,6 +1104,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "cycle" to cycle,
                         "screenshotAfterUnconfirmed" to unconfirmedScreenshot,
                         "stateBefore" to before,
+                        "stateAfter" to stateFingerprint(war),
                     ),
                 )
                 val creatorId = action.creator?.entityId?.takeIf { it.isNotBlank() }
@@ -1204,7 +1209,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 war,
                 "action_confirmed",
                 "Power.log/state fingerprint confirmed the dispatched action",
-                mapOf(
+                MctsReplayTrace.actionOutcomeDetails(path.first(), "CONFIRMED") + mapOf(
                     "strategy" to name(),
                     "cycle" to cycle,
                     "step" to actionCount,
@@ -1213,6 +1218,8 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "phaseFence" to phaseFence.snapshot(),
                     "screenshotAfterConfirmed" to confirmedScreenshot,
                     "stateChanged" to (stateFingerprint(war) != before),
+                    "stateBefore" to before,
+                    "stateAfter" to stateFingerprint(war),
                 ),
             )
         }

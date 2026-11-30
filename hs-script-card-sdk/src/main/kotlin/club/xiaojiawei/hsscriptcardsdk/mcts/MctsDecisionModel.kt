@@ -153,6 +153,9 @@ interface MctsDecisionModel {
     /** Non-binding action prior used by the experimental expander/rollout. */
     fun actionPrior(action: Action, war: War): Double = 0.0
 
+    /** Optional human-readable explanation for a candidate's numeric prior. */
+    fun actionPriorReason(action: Action, war: War): String? = null
+
     /** Apply deterministic effects that happen before the action resolves. */
     fun beforeSimulatedAction(war: War, action: Action): SimulationResult = SimulationResult()
 

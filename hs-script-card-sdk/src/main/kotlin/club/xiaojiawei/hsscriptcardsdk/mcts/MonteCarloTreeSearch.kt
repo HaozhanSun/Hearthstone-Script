@@ -355,6 +355,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 "search_started",
                 "MCTS created a root from the current live state",
                 mapOf(
+                    "decisionId" to rootNode.rootDecisionId,
                     "strategy" to arg.debugName,
                     "experimentalSearch" to arg.experimentalSearch,
                     "turnCount" to arg.turnCount,
@@ -670,28 +671,113 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                         else -> "best complete simulated path by final state score"
                     }}"
             }
-            MctsReplayTrace.record(
-                war,
-                "search_selected",
-                if (finalResult.isEmpty()) {
-                    "search returned no executable path; the caller must inspect whether only EndTurn or no legal action remained"
-                } else {
-                    "selected the best path using the configured MCTS selection rule"
+        }
+        val selectedRootAction = finalResult.firstOrNull()?.applyAction
+        val rootChildrenByAction = rootNode.children.associateBy { it.applyAction }
+        val rootCandidateLimit = 64
+        val candidateSummary = rootNode.actions.take(rootCandidateLimit).map { action ->
+            val child = rootChildrenByAction[action]
+            linkedMapOf<String, Any?>(
+                "actionId" to describeAction(action),
+                "creatorCardId" to action.creator?.cardId,
+                "creatorName" to action.creator?.entityName,
+                "creatorEntityId" to action.creator?.entityId,
+                "targetEntityId" to (action as? AttackAction)?.targetEntityId,
+                "targetIsHero" to (action as? AttackAction)?.targetIsHero,
+                "selected" to (action === selectedRootAction),
+                "candidateState" to when {
+                    action === selectedRootAction -> "SELECTED"
+                    child == null -> "LEGAL_NOT_EXPANDED"
+                    else -> "LEGAL_SCORED_NOT_SELECTED"
                 },
-                mapOf(
-                    "strategy" to arg.debugName,
-                    "experimentalSearch" to arg.experimentalSearch,
-                    "path" to finalResult
-                        .filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
-                        .map { describeAction(it.applyAction) },
-                    "pathLength" to finalResult.size,
-                    "rootLegalActionCount" to rootNode.actions.size,
-                    "rootLegalActions" to rootNode.actions.map(::describeAction),
-                    "selectedRootAction" to finalResult.firstOrNull()?.let { describeAction(it.applyAction) },
-                    "selectedFinalScore" to finalResult.lastOrNull()?.state?.score,
-                ),
+                "visits" to child?.state?.visitCount,
+                "value" to child?.state?.averageValue(),
+                "stateScore" to child?.state?.score,
+                "actionPrior" to (arg.decisionModel?.actionPrior(action, rootNode.state.war) ?: 0.0),
+                "actionPriorReason" to arg.decisionModel?.actionPriorReason(action, rootNode.state.war),
+                "ucb" to child?.state?.calcUCB(rootNode.state.visitCount),
             )
         }
+        val rootScan = rootNode.rootActionScan
+        val handScanByEntity = rootScan
+            .filter { it["kind"] == "HAND_CARD" }
+            .associateBy { it["entityId"]?.toString().orEmpty() }
+        val liveCardsByEntity = war.me.handArea.cards.associateBy { it.entityId }
+        val inputStateDiscrepancies = rootNode.state.war.me.handArea.cards.mapNotNull { searchCard ->
+            val liveCard = liveCardsByEntity[searchCard.entityId] ?: return@mapNotNull null
+            if (liveCard.isUncertain == searchCard.isUncertain) null else mapOf(
+                "entityId" to searchCard.entityId,
+                "cardId" to searchCard.cardId,
+                "liveUncertain" to liveCard.isUncertain,
+                "searchRootUncertain" to searchCard.isUncertain,
+                "effect" to "search-root-copy-changed-card-uncertainty",
+            )
+        }
+        fun ownHandAudit(cards: List<club.xiaojiawei.hsscriptcardsdk.bean.Card>, attachScan: Boolean) =
+            cards.take(64).map { card ->
+                mapOf(
+                    "cardId" to card.cardId,
+                    "name" to card.entityName,
+                    "entityId" to card.entityId,
+                    "uncertain" to card.isUncertain,
+                    "recognition" to when {
+                        card.isUncertain -> "UNCERTAIN"
+                        card.cardId.isBlank() -> "UNKNOWN_CARD_ID"
+                        card.entityName.isBlank() || card.entityName.startsWith("UNKNOWN ENTITY") -> "ID_ONLY"
+                        else -> "IDENTIFIED"
+                    },
+                    "rootGeneration" to if (attachScan) handScanByEntity[card.entityId]?.let { scan ->
+                        mapOf(
+                            "route" to scan["route"],
+                            "outcome" to scan["outcome"],
+                            "reason" to scan["reason"],
+                            "candidateActions" to scan["candidateActions"],
+                        )
+                    } else null,
+                )
+            }
+        MctsReplayTrace.record(
+            war,
+            "root_decision_summary",
+            "bounded own-hand, root-generation, filtering, and candidate-value audit",
+            mapOf(
+                "decisionId" to rootNode.rootDecisionId,
+                "strategy" to arg.debugName,
+                "liveOwnHand" to ownHandAudit(war.me.handArea.cards, attachScan = false),
+                "searchRootOwnHand" to ownHandAudit(rootNode.state.war.me.handArea.cards, attachScan = true),
+                "inputStateDiscrepancies" to inputStateDiscrepancies.take(64),
+                "inputStateDiscrepanciesTruncated" to (inputStateDiscrepancies.size > 64),
+                "liveHandTruncated" to (war.me.handArea.cards.size > 64),
+                "searchRootHandTruncated" to (rootNode.state.war.me.handArea.cards.size > 64),
+                "candidateCount" to rootNode.actions.size,
+                "candidateLimit" to rootCandidateLimit,
+                "candidatesTruncated" to (rootNode.actions.size > rootCandidateLimit),
+                "candidates" to candidateSummary,
+                "filterDecisions" to rootScan.take(128),
+                "filterDecisionLimit" to 128,
+                "filterDecisionsTruncated" to (rootScan.size > 128),
+                "selectedActionId" to selectedRootAction?.let(::describeAction),
+            ),
+        )
+        MctsReplayTrace.record(
+            war,
+            "search_selected",
+            if (finalResult.isEmpty()) {
+                "search returned no executable path; the caller must inspect whether only EndTurn or no legal action remained"
+            } else "selected the best path using the configured MCTS selection rule",
+            mapOf(
+                "decisionId" to rootNode.rootDecisionId,
+                "strategy" to arg.debugName,
+                "experimentalSearch" to arg.experimentalSearch,
+                "path" to finalResult.filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
+                    .map { describeAction(it.applyAction) },
+                "pathLength" to finalResult.size,
+                "rootLegalActionCount" to rootNode.actions.size,
+                "rootLegalActions" to rootNode.actions.map(::describeAction),
+                "selectedRootAction" to selectedRootAction?.let(::describeAction),
+                "selectedFinalScore" to finalResult.lastOrNull()?.state?.score,
+            ),
+        )
         return finalResult
     }
 

@@ -1,0 +1,24 @@
+# MCTS root decision telemetry
+
+Each MCTS search writes a bounded `root_decision_summary` JSONL record
+to that game's `log/mcts-replay/game-*/decisions.jsonl` file. The record
+correlates with `search_started`, `search_selected`, and live outcome records
+through `decisionId`.
+
+The summary keeps the parser's live own hand separate from the cloned search
+root hand, including card ID, display name, entity ID, uncertainty, and
+recognition classification. It records uncertainty changes between those
+snapshots as `inputStateDiscrepancies`, so clone/parser drift is visible rather
+than silently attributed to card recognition. Per-card root scan data records the generated
+route (`PARSED`, `OPAQUE_FALLBACK`, `BLOCKED`, or `NO_ACTION_ROUTE`), candidate
+action identifiers, and the filter reason. Candidate rows are drawn from the
+actual root action set and include selection state, visits, value, state score,
+prior, prior reason, and UCB when expanded. Hand and candidate details are
+capped at 64; filter decisions are capped at 128.
+
+Dispatch, callback-returned, confirmed, and unconfirmed records carry the same
+decision ID plus creator card/entity identity. The live strategy also records
+before/after state fingerprints where it waits for confirmation. A dispatch
+record means the script attempted an action; only the separate confirmed
+record means an observable game-state transition was seen. The summary does
+not serialize the opponent's hidden hand.
