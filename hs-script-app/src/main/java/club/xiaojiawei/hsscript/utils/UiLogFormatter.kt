@@ -50,6 +50,9 @@ object UiLogFormatter {
         "MCTS_DEBUG_CANDIDATE",
         "MCTS_DEBUG_BEST_PATH",
         "MCTS_DEBUG_GLOBAL_PLAN",
+        // The startup-failure monitor owns this deferred recovery; repeated
+        // handoff diagnostics add no operator action and remain in the file log.
+        "NO_PROGRESS_RECOVERY_DELEGATED",
     )
 
     fun isHiddenFromUi(message: String?): Boolean =
@@ -62,6 +65,12 @@ object UiLogFormatter {
         if (betaRoutineUiPrefixes.any(raw::startsWith)) return true
         if (raw.startsWith("BETA_CANDIDATE_SCREEN_OBSERVATION") && raw.contains("reason=manual-pause")) return true
         if (raw.startsWith("SURRENDER_POLICY_BYPASS") && raw.contains("reason=never-surrender")) return true
+        // This is the expected wait while startup recovery owns an unbound
+        // Power.log. Keep non-wait recovery decisions visible to operators.
+        if (raw.startsWith("NO_PROGRESS_OBSERVED") &&
+            raw.contains("action=WAIT_EXPECTED") &&
+            raw.contains("reason=process-missing-unbound-log-grace")
+        ) return true
         return false
     }
 

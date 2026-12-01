@@ -228,6 +228,32 @@ class UiLogFormatterTest {
     }
 
     @Test
+    fun `Beta UI hides repeated delegated startup waits but keeps actual recovery decisions`() {
+        val appender = ExtraLogAppender()
+        val delegated =
+            "NO_PROGRESS_RECOVERY_DELEGATED reason=process-missing-unbound-log-grace " +
+                "owner=beta-startup-failure-monitor dispatch=false"
+        val routineWait =
+            "NO_PROGRESS_OBSERVED action=WAIT_EXPECTED " +
+                "reason=process-missing-unbound-log-grace suppressedRepeats=5"
+
+        assertFalse(appender.shouldShowInUi(delegated, Level.INFO_INT, betaNoiseReduction = true))
+        assertFalse(appender.shouldShowInUi(routineWait, Level.WARN_INT, betaNoiseReduction = true))
+        assertTrue(
+            appender.shouldShowInUi(
+                "NO_PROGRESS_OBSERVED action=REBIND reason=process-missing-unbound-power-log",
+                Level.WARN_INT,
+                betaNoiseReduction = true,
+            ),
+            "a recovery decision that may require operator attention stays visible",
+        )
+        assertTrue(
+            appender.shouldShowInUi(routineWait, Level.WARN_INT, betaNoiseReduction = false),
+            "RC and Stable retain their existing warning presentation",
+        )
+    }
+
+    @Test
     fun `surrender decision feed includes the rule and reason`() {
         val message = UiLogFormatter.format(
             "SURRENDER_POLICY_TRIGGERED stage=CURRENT_RANK_RESOLVED " +
