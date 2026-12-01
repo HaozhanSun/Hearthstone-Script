@@ -4,6 +4,8 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
+import ch.qos.logback.classic.Level
+import club.xiaojiawei.hsscript.appender.ExtraLogAppender
 
 class UiLogFormatterTest {
 
@@ -176,6 +178,53 @@ class UiLogFormatterTest {
                 "RANK_POLICY_SKIP reason=opponent-hero-surrender-already-requested action=SKIP"
             )
         )
+    }
+
+    @Test
+    fun `Beta appender hides routine noise but keeps outcomes and safety blocks`() {
+        val appender = ExtraLogAppender()
+
+        assertFalse(appender.shouldShowInUi("LIFECYCLE_HEARTBEAT pause=true", Level.INFO_INT, betaNoiseReduction = true))
+        assertFalse(appender.shouldShowInUi(
+            "BETA_CANDIDATE_SCREEN_OBSERVATION action=DEFER_MANUAL_PAUSE reason=manual-pause",
+            Level.WARN_INT,
+            betaNoiseReduction = true,
+        ))
+        assertFalse(appender.shouldShowInUi("MCTS_DEBUG_CANDIDATE rank=1 score=1.0", Level.INFO_INT, betaNoiseReduction = true))
+        assertFalse(appender.shouldShowInUi(
+            "MCTS_DEBUG_GLOBAL_PLAN strategy=pirate rootAction=play-card",
+            Level.INFO_INT,
+            betaNoiseReduction = true,
+        ))
+        assertFalse(appender.shouldShowInUi(
+            "E2E_INPUT_SENDINPUT_SENT pos=(1,2) accepted=true",
+            Level.INFO_INT,
+            betaNoiseReduction = true,
+        ), "low-level dispatch details remain in file evidence, not the operator feed")
+        assertTrue(appender.shouldShowInUi(
+            "MCTS_EXPERIMENT_ACTION_SKIPPED reason=live-legality-changed-before-dispatch",
+            Level.WARN_INT,
+            betaNoiseReduction = true,
+        ))
+        assertTrue(appender.shouldShowInUi(
+            "SURRENDER_ACTION_BLOCKED source=rank rule=mandatory",
+            Level.WARN_INT,
+            betaNoiseReduction = true,
+        ))
+    }
+
+    @Test
+    fun `Beta-only UI noise policy leaves RC and Stable logging path unchanged`() {
+        val appender = ExtraLogAppender()
+
+        val manualPause = "BETA_CANDIDATE_SCREEN_OBSERVATION action=DEFER_MANUAL_PAUSE reason=manual-pause"
+        assertFalse(appender.shouldShowInUi(manualPause, Level.WARN_INT, betaNoiseReduction = true))
+        assertTrue(appender.shouldShowInUi(manualPause, Level.WARN_INT, betaNoiseReduction = false))
+        assertFalse(appender.shouldShowInUi(
+            "E2E_INPUT_SENDINPUT_SENT accepted=true",
+            Level.INFO_INT,
+            betaNoiseReduction = false,
+        ), "non-Beta retains the previous E2E input UI filtering")
     }
 
     @Test

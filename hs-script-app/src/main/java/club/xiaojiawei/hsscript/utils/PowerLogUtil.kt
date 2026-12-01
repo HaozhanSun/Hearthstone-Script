@@ -23,6 +23,8 @@ import club.xiaojiawei.hsscript.utils.CardUtil.exchangeAreaOfCard
 import club.xiaojiawei.hsscript.utils.CardUtil.setCardAction
 import club.xiaojiawei.hsscript.utils.CardUtil.updateCardByExtraEntity
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptbase.util.RandomUtil
 import club.xiaojiawei.hsscriptbase.util.isTrue
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
@@ -46,12 +48,20 @@ import java.util.function.BiConsumer
  */
 object PowerLogUtil {
 
+    private inline fun logRoutineE2eInput(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
+
     private fun delayAfterChoice() {
         // The E2E harness already serializes real Robot input.  Holding the
         // global mouse lock while sleeping here can make the next click wait
         // at the last CLICK_ATTEMPT marker and look like a process exit.
         if (System.getProperty("hs.script.e2e") == "true") {
-            log.info { "E2E_INPUT_LOCK_DELAY_SKIPPED" }
+            logRoutineE2eInput { "E2E_INPUT_LOCK_DELAY_SKIPPED" }
             return
         }
         DRIVER_LOCK.lock()

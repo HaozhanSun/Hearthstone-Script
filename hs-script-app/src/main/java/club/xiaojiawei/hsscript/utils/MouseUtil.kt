@@ -25,6 +25,7 @@ import club.xiaojiawei.hsscript.status.StartupModeEntryDispatchPolicy
 import club.xiaojiawei.hsscript.status.BetaStartupResultConfirmationPolicy
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscript.status.StartupNoticeRecoveryPolicy
 import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissAuthorization
 import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissPermitStore
@@ -67,6 +68,14 @@ import kotlin.math.sin
  * @date 2022/11/24 11:18
  */
 object MouseUtil {
+
+    private inline fun logRoutineE2eInput(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
 
     // A SetForegroundWindow request can be rejected while another process
     // owns the foreground lock. A bounded topmost -> normal z-order pulse is
@@ -156,7 +165,7 @@ object MouseUtil {
                     User32.INSTANCE.IsWindow(refreshed)
                 ) {
                     ScriptStatus.gameHWND = refreshed
-                    log.info {
+                    logRoutineE2eInput {
                         "E2E_INPUT_WINDOW_REFRESH old=$hwnd refreshed=$refreshed " +
                             "reason=invalid-window-before-input"
                     }
@@ -250,7 +259,7 @@ object MouseUtil {
             Pointer.nativeValue(actual.pointer) == Pointer.nativeValue(hwnd.pointer)
         val targetPid = windowProcessId(hwnd)
         val foregroundPid = actual?.let(::windowProcessId) ?: 0
-        log.info {
+        logRoutineE2eInput {
             "E2E_INPUT_ROBOT_FOREGROUND_RESULT hwnd=$hwnd requested=$lastRequested " +
                 "focused=$focused actual=$actual exact=$exact " +
                 "targetVisible=${User32.INSTANCE.IsWindowVisible(hwnd)} " +
@@ -389,7 +398,7 @@ object MouseUtil {
             val raised = setTopmostAndVerify(hwnd, flags)
             val restored = setWindowPosRaw(hwnd, HWND_NOTOPMOST, flags)
             User32.INSTANCE.BringWindowToTop(hwnd)
-            log.info {
+            logRoutineE2eInput {
                 "E2E_INPUT_FOREGROUND_FORCE hwnd=$hwnd raised=$raised " +
                     "styleTopmost=${isTopmost(hwnd)} restored=$restored"
             }
@@ -1053,7 +1062,7 @@ object MouseUtil {
         val task: Future<Boolean> = e2eRobotExecutor.submit<Boolean> {
             synchronized(e2eRobotLock) {
                 if (!ActionDispatchGate.allow(dispatchAction, recoveryCapability)) return@submit false
-                log.info { "E2E_INPUT_ROBOT_BEGIN client=(${pos.x},${pos.y}) hwnd=$hwnd" }
+                logRoutineE2eInput { "E2E_INPUT_ROBOT_BEGIN client=(${pos.x},${pos.y}) hwnd=$hwnd" }
                 val foregroundFocused = focusE2EWindow(hwnd)
                 if (Thread.currentThread().isInterrupted) {
                     log.info { "E2E_INPUT_ROBOT_CANCELLED_AFTER_FOCUS client=(${pos.x},${pos.y}) hwnd=$hwnd" }
@@ -1084,11 +1093,11 @@ object MouseUtil {
                     x = windowRect.left + pos.x
                     y = windowRect.top + pos.y
                 }
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_ROBOT_RECT client=(${pos.x},${pos.y}) screen=(${screenPoint.x},${screenPoint.y}) " +
                         "window=(${windowRect.left},${windowRect.top})-(${windowRect.right},${windowRect.bottom})"
                 }
-                log.info { "E2E_INPUT_ROBOT_FOREGROUND_REQUESTED hwnd=$hwnd confirmed=$foregroundFocused" }
+                logRoutineE2eInput { "E2E_INPUT_ROBOT_FOREGROUND_REQUESTED hwnd=$hwnd confirmed=$foregroundFocused" }
                 if (Thread.currentThread().isInterrupted) {
                     log.info { "E2E_INPUT_ROBOT_CANCELLED_BEFORE_MOVE client=(${pos.x},${pos.y}) hwnd=$hwnd" }
                     return@submit false
@@ -1096,7 +1105,7 @@ object MouseUtil {
                 val movementStartedAt = System.nanoTime()
                 val sampleCount = moveRobotAlongCurve(e2eRobot, Point(screenPoint.x, screenPoint.y))
                 val movementMs = (System.nanoTime() - movementStartedAt) / 1_000_000L
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_ROBOT_MOVED screen=(${screenPoint.x},${screenPoint.y}) " +
                         "samples=$sampleCount durationMs=$movementMs"
                 }
@@ -1115,7 +1124,7 @@ object MouseUtil {
                 ) {
                     e2eRobot.apply {
                         mousePress(buttonMask)
-                        log.info { "E2E_INPUT_ROBOT_PRESSED" }
+                        logRoutineE2eInput { "E2E_INPUT_ROBOT_PRESSED" }
                         delay(RandomUtil.getInteractionDelay(35))
                         mouseRelease(buttonMask)
                     }
@@ -1508,7 +1517,7 @@ object MouseUtil {
         ) return false
         val environmentValid = validateEnv(hwnd)
         if (e2eInputEnabled()) {
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_CLICK_ATTEMPT pos=(${pos.x},${pos.y}) hwnd=$hwnd hwndValid=${hwndIsValid(hwnd)} " +
                     "foreground=robot-requested mode=$mouseMode working=${WorkTimeListener.working} " +
                     "mouseEnabled=${ConfigUtil.getBoolean(ConfigEnum.ENABLE_MOUSE)} envValid=$environmentValid"
@@ -1521,7 +1530,7 @@ object MouseUtil {
         if (validatePoint(pos)) {
             val lockWaitStartedAt = if (e2eInputEnabled()) System.nanoTime() else 0L
             val lockAcquired = if (e2eInputEnabled()) {
-                log.info { "E2E_INPUT_LOCK_WAIT pos=(${pos.x},${pos.y})" }
+                logRoutineE2eInput { "E2E_INPUT_LOCK_WAIT pos=(${pos.x},${pos.y})" }
                 try {
                     DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS)
                 } catch (error: InterruptedException) {
@@ -1537,7 +1546,7 @@ object MouseUtil {
                 true
             }
             if (e2eInputEnabled() && lockAcquired) {
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_LOCK_ACQUIRED pos=(${pos.x},${pos.y}) waitMs=" +
                         "${((System.nanoTime() - lockWaitStartedAt) / 1_000_000L).coerceAtLeast(0L)}"
                 }
@@ -1575,7 +1584,7 @@ object MouseUtil {
                             )
                         ) return false
                         val foregroundFocused = focusE2EWindow(hwnd)
-                        log.info {
+                        logRoutineE2eInput {
                             "E2E_INPUT_SENDINPUT_FOREGROUND hwnd=$hwnd confirmed=$foregroundFocused"
                         }
                         if (E2EInputRecoveryPolicy.decide(

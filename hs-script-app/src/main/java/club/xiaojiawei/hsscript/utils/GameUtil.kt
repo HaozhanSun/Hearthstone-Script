@@ -49,6 +49,7 @@ import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscriptbase.enums.StepEnum
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
@@ -91,6 +92,14 @@ import javafx.beans.value.ChangeListener
  * @date 2022/11/27 1:42
  */
 object GameUtil {
+
+    private inline fun logE2eWindowGeometry(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
 
     private val e2eWindowDiscoveryLogGate = E2EWindowDiscoveryLogGate()
     private val betaTerminalCleanupProbeInFlight = AtomicBoolean(false)
@@ -2758,7 +2767,7 @@ object GameUtil {
                 bottom = screenSize.height
             }
             val rect = ScriptStatus.GAME_RECT
-            log.info {
+            logE2eWindowGeometry {
                 "E2E_WINDOW_RECT native-check-skipped hwnd=$gameHWND " +
                     "client=(${rect.left},${rect.top})-(${rect.right},${rect.bottom}) " +
                     "size=${rect.width()}x${rect.height()}"
@@ -2768,7 +2777,7 @@ object GameUtil {
         SystemUtil.updateRECT(gameHWND, ScriptStatus.GAME_RECT)
         if (System.getProperty("hs.script.e2e") == "true") {
             val rect = ScriptStatus.GAME_RECT
-            log.info {
+            logE2eWindowGeometry {
                 "E2E_WINDOW_RECT hwnd=$gameHWND valid=${gameHWND != null && User32.INSTANCE.IsWindow(gameHWND)} " +
                     "client=(${rect.left},${rect.top})-(${rect.right},${rect.bottom}) " +
                     "size=${rect.width()}x${rect.height()}"

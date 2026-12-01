@@ -43,8 +43,27 @@ object UiLogFormatter {
         "RANK_POLICY_SKIP",
     )
 
+    private val betaRoutineUiPrefixes = setOf(
+        "LIFECYCLE_HEARTBEAT",
+        "E2E_WINDOW_RECT",
+        "MCTS_DEBUG_RANKING",
+        "MCTS_DEBUG_CANDIDATE",
+        "MCTS_DEBUG_BEST_PATH",
+        "MCTS_DEBUG_GLOBAL_PLAN",
+    )
+
     fun isHiddenFromUi(message: String?): Boolean =
         message?.trim()?.let { raw -> hiddenUiPrefixes.any(raw::startsWith) } == true
+
+    /** Beta-only routine diagnostics stay in the file/debug trace, not the operator feed. */
+    fun isBetaRoutineNoiseFromUi(message: String?): Boolean {
+        val raw = message?.trim().orEmpty()
+        if (raw.isEmpty()) return false
+        if (betaRoutineUiPrefixes.any(raw::startsWith)) return true
+        if (raw.startsWith("BETA_CANDIDATE_SCREEN_OBSERVATION") && raw.contains("reason=manual-pause")) return true
+        if (raw.startsWith("SURRENDER_POLICY_BYPASS") && raw.contains("reason=never-surrender")) return true
+        return false
+    }
 
     /**
      * Returns the local file represented by a screenshot diagnostic, if one

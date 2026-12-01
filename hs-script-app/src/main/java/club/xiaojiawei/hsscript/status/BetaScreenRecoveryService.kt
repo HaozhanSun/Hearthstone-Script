@@ -21,6 +21,8 @@ import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogRateLimiter
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import java.util.concurrent.ScheduledExecutorService
@@ -65,6 +67,7 @@ internal object BetaScreenRecoveryService {
     /** RC and non-Beta channels retain the legacy optional watchdog policy. */
     private val legacyNoProgressWatchdog = NoProgressWatchdog()
     private val candidateScreenWatchdog = BetaCandidateScreenWatchdog()
+    private val noProgressLogRateLimiter = DiagnosticLogRateLimiter(intervalMs = 60_000L)
     private val startupHandoffActivity = StartupHandoffActivityTracker()
     private val startupFailurePolicy = BetaStartupFailureRecoveryPolicy()
     private val missingGameRecoveryDispatchInFlight = AtomicBoolean(false)
@@ -400,7 +403,14 @@ internal object BetaScreenRecoveryService {
         }
         val snapshot = candidateSnapshot(now, observation)
         val decision = candidateScreenWatchdog.observe(snapshot)
-        if (decision.action != BetaCandidateScreenWatchdog.Action.WAIT &&
+        if (decision.action == BetaCandidateScreenWatchdog.Action.DEFER_MANUAL_PAUSE &&
+            DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)
+        ) {
+            log.debug {
+                "BETA_CANDIDATE_SCREEN_OBSERVATION screen=${snapshot.screen ?: "UNKNOWN"} " +
+                    "action=${decision.action} reason=${decision.reason} suppressedByManualPause=true"
+            }
+        } else if (decision.action != BetaCandidateScreenWatchdog.Action.WAIT &&
             decision.action != BetaCandidateScreenWatchdog.Action.DEFER_HEALTHY_SCREEN
         ) {
             log.warn {
@@ -2361,13 +2371,25 @@ internal object BetaScreenRecoveryService {
         )
         if (decision.action != NoProgressWatchdog.RecoveryAction.WAIT) {
             if (!isNoProgressMonitorCurrent(recoveryToken)) return
-            log.warn {
+            val expectedMode = Mode.nextMode?.name ?: Mode.currMode?.name ?: "NONE"
+            val mode = Mode.currMode?.name ?: "NONE"
+            val logKey = listOf(currentPid, powerLogPath, expectedMode, mode, decision.action, decision.reason).joinToString("|")
+            fun message(suppressedRepeats: Int) =
                 "NO_PROGRESS_OBSERVED elapsedMs=${decision.elapsedNoProgressMs} " +
-                    "expectedMode=${Mode.nextMode?.name ?: Mode.currMode?.name ?: "NONE"} " +
-                    "mode=${Mode.currMode?.name ?: "NONE"} pid=${currentPid ?: "none"} " +
+                    "expectedMode=$expectedMode mode=$mode pid=${currentPid ?: "none"} " +
                     "boundPid=${noProgressBoundPid ?: "none"} window=${ScriptStatus.gameHWND ?: "none"} " +
                     "powerLog=${powerLogPath ?: "none"} position=$powerLogPosition length=$powerLogLength " +
-                    "ageMs=$powerLogAge screen=$screen action=${decision.action} reason=${decision.reason}"
+                    "ageMs=$powerLogAge screen=$screen action=${decision.action} reason=${decision.reason} " +
+                    "suppressedRepeats=$suppressedRepeats"
+            if (!DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+                log.warn { message(0) }
+            } else {
+                val logDecision = noProgressLogRateLimiter.observe(logKey)
+                if (logDecision.emit) {
+                    log.warn {
+                        message(logDecision.suppressedSinceLastEmission)
+                    }
+                }
             }
         }
         if (isNoProgressMonitorCurrent(recoveryToken)) {

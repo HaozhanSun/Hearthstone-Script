@@ -11,6 +11,7 @@ import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.Path
@@ -85,7 +86,11 @@ object LifecycleTrace {
                     log.info { "LIFECYCLE_STATE $state" }
                     lastState = state
                 } else {
-                    log.info { "LIFECYCLE_HEARTBEAT $state" }
+                    if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+                        log.debug { "LIFECYCLE_HEARTBEAT $state" }
+                    } else {
+                        log.info { "LIFECYCLE_HEARTBEAT $state" }
+                    }
                 }
                 try {
                     Thread.sleep(10_000)

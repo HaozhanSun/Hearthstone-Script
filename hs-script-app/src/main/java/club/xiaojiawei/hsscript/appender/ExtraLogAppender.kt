@@ -5,6 +5,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.UnsynchronizedAppenderBase
 import club.xiaojiawei.hsscript.utils.UiLogFormatter
 import club.xiaojiawei.hsscript.utils.E2EWindowDiscoveryUiGate
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import java.util.concurrent.ArrayBlockingQueue
 
 /**
@@ -27,7 +29,9 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
     }
 
     override fun append(event: ILoggingEvent) {
-        if (event.level.levelInt >= Level.INFO_INT && shouldShowInUi(event)) {
+        if (event.level.levelInt >= Level.INFO_INT &&
+            shouldShowInUi(event.formattedMessage ?: "", event.level.levelInt)
+        ) {
             // The file appender receives every event.  The UI queue is only a
             // concise operational feed; dropping the oldest item is safer
             // than throwing when a noisy card/parser burst fills the queue.
@@ -38,13 +42,17 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
         }
     }
 
-    private fun shouldShowInUi(event: ILoggingEvent): Boolean {
-        val message = event.formattedMessage ?: ""
+    internal fun shouldShowInUi(
+        message: String,
+        levelInt: Int,
+        betaNoiseReduction: Boolean = DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL),
+    ): Boolean {
         if (UiLogFormatter.isHiddenFromUi(message)) return false
+        if (betaNoiseReduction && UiLogFormatter.isBetaRoutineNoiseFromUi(message)) return false
         // Successful Robot details belong to DEBUG/file evidence. Do not
         // suppress WARN/ERROR input failures from the operator-facing feed.
-        if (message.contains("E2E_INPUT_") && event.level.levelInt < Level.WARN_INT) return false
-        if (message.contains("行为类-解析卡牌") && event.level.levelInt <= Level.WARN_INT) return false
+        if (message.contains("E2E_INPUT_") && levelInt < Level.WARN_INT) return false
+        if (message.contains("行为类-解析卡牌") && levelInt <= Level.WARN_INT) return false
 
         // A phase handler can process many Power.log batches while the game
         // remains in one phase. The detailed batches stay in hs_script.log;
@@ -60,8 +68,8 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
             }
         }
 
-        if (event.level.levelInt >= Level.ERROR_INT) return true
-        if (event.level.levelInt >= Level.WARN_INT) return true
+        if (levelInt >= Level.ERROR_INT) return true
+        if (levelInt >= Level.WARN_INT) return true
         if (!e2eWindowDiscoveryUiGate.shouldShow(message)) return false
 
         val importantMarkers = arrayOf(

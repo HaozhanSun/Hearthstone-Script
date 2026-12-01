@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscript.status
 
+import club.xiaojiawei.hsscript.statistics.TelemetryArchivePath
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -267,6 +268,30 @@ class DiagnosticRetentionTest {
         assertFalse(DiagnosticRetentionPolicy.allowsFile(root, root.path.resolve("plugin/plugin.jar")))
         assertFalse(DiagnosticRetentionPolicy.allowsFile(root, root.path.resolve("data/statistics.db")))
         assertFalse(DiagnosticRetentionPolicy.allowsFile(root, root.path.resolve("config/config.json")))
+    }
+
+    @Test
+    fun `diagnostic cleanup never traverses the durable telemetry archive`() {
+        val localAppData = temp.resolve("local-app-data")
+        val archiveRoot = TelemetryArchivePath.resolve(localAppData.toString(), temp.toString())
+        val archived = archiveRoot.resolve("games/2026/01/game.json").also(::writeOld)
+        val diagnosticRoot = temp.resolve("beta-runtime")
+        val roots = DiagnosticRetentionPolicy.rootsForChannel(
+            "beta", diagnosticRoot, diagnosticRoot.resolve("app"), diagnosticRoot.resolve("artifacts"),
+        )
+
+        assertTrue(archiveRoot !in roots.map { it.path })
+        val report = DiagnosticRetentionCleaner(isOpenOrLocked = { false }).clean("beta", roots, NOW)
+        assertEquals(0, report.deleted)
+        assertTrue(Files.exists(archived), "two-year-plus telemetry remains outside disposable diagnostic cleanup")
+    }
+
+    @Test
+    fun `rolling app log config has explicit bounded size and history`() {
+        val config = javaClass.getResource("/logback.xml")!!.readText()
+        assertTrue(config.contains("<MaxFileSize>5MB</MaxFileSize>"))
+        assertTrue(config.contains("<MaxHistory>3</MaxHistory>"))
+        assertTrue(config.contains("<TotalSizeCap>1GB</TotalSizeCap>"))
     }
 
     @Test

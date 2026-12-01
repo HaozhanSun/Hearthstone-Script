@@ -12,6 +12,8 @@ import club.xiaojiawei.hsscriptcardsdk.bean.TurnOverAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptbase.config.CALC_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptbase.util.randomSelect
 import java.util.*
 import java.util.concurrent.CompletableFuture
@@ -30,6 +32,14 @@ import kotlin.math.min
 const val MCTS_DEFAULT_DEPTH = 10
 
 class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
+
+    private inline fun logRoutineMctsDetail(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
 
     private fun select(rootNode: MonteCarloTreeNode, endTime: Long): MonteCarloTreeNode {
         if (rootNode.arg.experimentalSearch) {
@@ -275,7 +285,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             )
         }
         if (rootNode.arg.debugName.isNotBlank() && hasExecutableRootChild && candidates.size < rootNode.children.size) {
-            log.info {
+            logRoutineMctsDetail {
                 "MCTS_DEBUG_GLOBAL_PLAN_END_TURN_FILTERED strategy=${rootNode.arg.debugName} " +
                     "reason=executable-root-action-present rootChildren=${rootNode.children.size} " +
                     "candidateChildren=${candidates.size}"
@@ -290,7 +300,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             candidates.sortedByDescending { it.score }.take(12).forEachIndexed { index, candidate ->
                 val terminal = candidate.path.last()
                 val adjustment = candidate.score - terminal.state.score
-                log.info {
+                logRoutineMctsDetail {
                     "MCTS_DEBUG_GLOBAL_PLAN strategy=${rootNode.arg.debugName} " +
                         "rank=${index + 1} rootAction=${describeAction(candidate.rootChild.applyAction)} " +
                         "planScore=${"%.3f".format(candidate.score)} " +
@@ -493,7 +503,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                         .thenByDescending { it.state.visitCount },
                 )
                 .take(12)
-            log.info {
+            logRoutineMctsDetail {
                 "MCTS_DEBUG_RANKING strategy=${arg.debugName} " +
                     "legal=${rootNode.actions.size} expanded=${rootNode.children.size} " +
                     "rootVisits=$rootTotal ranking=即时状态评分↓,访问次数↓"
@@ -502,7 +512,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 val visits = child.state.visitCount
                 val winRate = if (visits == 0) 0.0 else child.state.winCount.toDouble() / visits
                 val ucb = child.state.calcUCB(rootTotal)
-                    log.info {
+                    logRoutineMctsDetail {
                         "MCTS_DEBUG_CANDIDATE strategy=${arg.debugName} rank=${index + 1} " +
                             "action=${describeAction(child.applyAction)} " +
                             "stateScore=${"%.3f".format(child.state.score)} " +
@@ -659,7 +669,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             }
         }
         if (arg.debugName.isNotBlank()) {
-            log.info {
+            logRoutineMctsDetail {
                 "MCTS_DEBUG_BEST_PATH strategy=${arg.debugName} " +
                     "path=${finalResult.filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
                         .joinToString(" -> ") { describeAction(it.applyAction) }

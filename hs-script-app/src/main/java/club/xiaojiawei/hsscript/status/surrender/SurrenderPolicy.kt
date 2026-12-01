@@ -16,6 +16,7 @@ import club.xiaojiawei.hsscript.statistics.RecordDaoEx
 import club.xiaojiawei.hsscript.status.DebugRunController
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.strategy.phase.ReplaceCardPhaseStrategy
 import club.xiaojiawei.hsscript.enums.ConfigEnum
@@ -134,6 +135,14 @@ private data class SurrenderRule(
  * surrender wins, while every rule still emits a structured diagnostic line.
  */
 object SurrenderPolicy {
+
+    private inline fun logRoutinePolicyEvent(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
 
     /** No script-originated surrender is allowed when the selected queue is Casual. */
     internal fun isAutomatedSurrenderAllowed(): Boolean =
@@ -568,7 +577,7 @@ object SurrenderPolicy {
         enforcePersistentStreakGuard()?.let { result ->
             val applied = applyNeverSurrenderStreakPolicy(result, NeverSurrenderPolicy.enabled())
             if (applied == null) {
-                log.info {
+                logRoutinePolicyEvent {
                     "SURRENDER_POLICY_BYPASS reason=never-surrender rule=${result.ruleId} " +
                         "action=CONTINUE dispatch=false queue=false retry=false replan=false"
                 }
@@ -635,7 +644,7 @@ object SurrenderPolicy {
             return null
         }
         if (NeverSurrenderPolicy.enabled()) {
-            log.info { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} action=CONTINUE" }
+            logRoutinePolicyEvent { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} action=CONTINUE" }
             return null
         }
         if (war.currentPhase !in setOf(
@@ -870,7 +879,7 @@ object SurrenderPolicy {
     @Synchronized
     fun evaluateCurrentRankBeforeMulligan(): SurrenderRuleResult? {
         if (!isRankEnforcementApplicable()) {
-            log.info {
+            logRoutinePolicyEvent {
                 "RANK_POLICY_SKIP reason=selected-casual-mode action=CONTINUE rankDetector=false " +
                     "surrender=false barrier=false"
             }
@@ -899,7 +908,7 @@ object SurrenderPolicy {
         when (opponentHeroInspectionState) {
             OpponentHeroInspectionState.ORIGINAL_HERO_ALLOWED -> Unit
             OpponentHeroInspectionState.SURRENDER_REQUESTED -> {
-                log.info {
+                logRoutinePolicyEvent {
                     "RANK_POLICY_SKIP reason=opponent-hero-surrender-already-requested " +
                         "action=SKIP rankDetector=false"
                 }
@@ -1387,7 +1396,7 @@ object SurrenderPolicy {
             return null
         }
         if (NeverSurrenderPolicy.enabled()) {
-            log.info { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.TURN_START.name} action=CONTINUE" }
+            logRoutinePolicyEvent { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.TURN_START.name} action=CONTINUE" }
             return null
         }
 

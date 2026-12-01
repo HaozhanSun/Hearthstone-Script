@@ -113,6 +113,8 @@ if ($deployScript -notmatch '\$projectRoot\s*=\s*Resolve-PhysicalDirectoryPath\s
 $requiredFocusedRegressionTests = @(
     'MctsReplayTraceTest',
     'MctsRootDecisionTelemetryTest',
+    'DiagnosticLogRateLimiterTest',
+    'DiagnosticRetentionTest',
     'StartupModeEntryDispatchPolicyTest',
     'BetaNeverSurrenderOverrideTest',
     'MandatoryRankSurrenderGuardTest',

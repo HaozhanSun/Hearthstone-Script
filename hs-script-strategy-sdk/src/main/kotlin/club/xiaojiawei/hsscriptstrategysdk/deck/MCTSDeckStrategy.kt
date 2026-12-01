@@ -14,6 +14,9 @@ import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.CardAction
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogRateLimiter
 import club.xiaojiawei.hsscriptbase.util.RandomUtil
 import club.xiaojiawei.hsscriptcardsdk.mcts.MonteCarloTreeSearch
 import club.xiaojiawei.hsscriptcardsdk.mcts.CardTimingPolicy
@@ -78,6 +81,7 @@ internal class ImmediateLocationFenceState {
  * @date 2025/1/22 17:04
  */
 abstract class MCTSDeckStrategy : DeckStrategy() {
+    private val actionSkipLogRateLimiter = DiagnosticLogRateLimiter(intervalMs = 60_000L)
     private val maxEmptySearchRescans = 3
     // Power.log can lag the hero-attack confirmation by roughly 700ms in a
     // real Cliffside turn. Keep this retry budget separate from ordinary MCTS
@@ -92,6 +96,17 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
 
     @Volatile
     private var activeDecisionModel: MctsDecisionModel? = null
+
+    private fun logSkippedAction(action: Action, step: Int, reason: String, warning: Boolean) {
+        val beta = DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)
+        val actionKey = listOf(reason, action.javaClass.simpleName, action.creator?.cardId.orEmpty()).joinToString("|")
+        val repeat = if (beta) actionSkipLogRateLimiter.observe(actionKey) else null
+        if (repeat?.emit == false) return
+        val suppressed = repeat?.suppressedSinceLastEmission ?: 0
+        val message = "MCTS_EXPERIMENT_ACTION_SKIPPED strategy=${name()} " +
+            "action=${describeAction(action)} step=$step reason=$reason suppressedRepeats=$suppressed"
+        if (warning) log.warn { message } else log.info { message }
+    }
 
     private val experimentalTurnState = MctsTurnSessionState()
 
@@ -904,11 +919,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             // end inspection instead of spinning on the same action.
             val creatorId = action.creator?.entityId?.takeIf { it.isNotBlank() }
             if (creatorId != null && creatorId in blockedCreatorIds) {
-                log.info {
-                    "MCTS_EXPERIMENT_ACTION_SKIPPED strategy=${name()} " +
-                        "action=${describeAction(action)} step=${actionCount + 1} " +
-                        "reason=blocked-after-unconfirmed-dispatch"
-                }
+                logSkippedAction(action, actionCount + 1, "blocked-after-unconfirmed-dispatch", warning = false)
                 MctsReplayTrace.record(
                     war,
                     "controller_branch",
@@ -926,11 +937,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             if (!CardTimingPolicy.isActionLegal(action, war) ||
                 template.decisionModel?.isActionLegal(action, war) == false
             ) {
-                log.warn {
-                    "MCTS_EXPERIMENT_ACTION_SKIPPED strategy=${name()} " +
-                        "action=${describeAction(action)} step=${actionCount + 1} " +
-                        "reason=live-legality-changed-before-dispatch"
-                }
+                logSkippedAction(action, actionCount + 1, "live-legality-changed-before-dispatch", warning = true)
                 MctsReplayTrace.record(
                     war,
                     "controller_branch",
