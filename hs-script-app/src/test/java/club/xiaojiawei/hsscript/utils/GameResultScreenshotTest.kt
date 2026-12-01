@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscript.utils
 
 import club.xiaojiawei.hsscript.status.ScreenWatchdog
+import club.xiaojiawei.hsscript.status.BetaArtifactStorage
 import java.awt.image.BufferedImage
 import java.nio.file.Files
 import kotlin.test.AfterTest
@@ -15,6 +16,7 @@ class GameResultScreenshotTest {
 
     private val previousDirectory = System.getProperty("hs.script.result-screenshot.dir")
     private val previousArtifactRoot = System.getProperty("hs.script.artifact-root")
+    private val previousUsableSpaceOverride = BetaArtifactStorage.usableSpaceOverrideForTest
 
     @AfterTest
     fun restoreProperties() {
@@ -25,10 +27,12 @@ class GameResultScreenshotTest {
         }
         if (previousArtifactRoot == null) System.clearProperty("hs.script.artifact-root")
         else System.setProperty("hs.script.artifact-root", previousArtifactRoot)
+        BetaArtifactStorage.usableSpaceOverrideForTest = previousUsableSpaceOverride
     }
 
     @Test
     fun `result evidence filename preserves the reserved completed game ordinal`() {
+        BetaArtifactStorage.usableSpaceOverrideForTest = BetaArtifactStorage.MINIMUM_FREE_BYTES + 1
         val directory = Files.createTempDirectory("game-result-screenshot-").toFile()
         System.setProperty("hs.script.result-screenshot.dir", directory.absolutePath)
         System.setProperty("hs.script.artifact-root", directory.absolutePath)
