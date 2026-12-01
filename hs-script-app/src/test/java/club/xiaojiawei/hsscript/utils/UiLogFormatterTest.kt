@@ -181,7 +181,7 @@ class UiLogFormatterTest {
     }
 
     @Test
-    fun `Beta appender hides routine noise but keeps outcomes and safety blocks`() {
+    fun `Beta appender admits only explicit player action requests`() {
         val appender = ExtraLogAppender()
 
         assertFalse(appender.shouldShowInUi("LIFECYCLE_HEARTBEAT pause=true", Level.INFO_INT, betaNoiseReduction = true))
@@ -201,14 +201,25 @@ class UiLogFormatterTest {
             Level.INFO_INT,
             betaNoiseReduction = true,
         ), "low-level dispatch details remain in file evidence, not the operator feed")
-        assertTrue(appender.shouldShowInUi(
+        assertFalse(appender.shouldShowInUi(
             "MCTS_EXPERIMENT_ACTION_SKIPPED reason=live-legality-changed-before-dispatch",
             Level.WARN_INT,
             betaNoiseReduction = true,
-        ))
-        assertTrue(appender.shouldShowInUi(
+        ), "internal action-safety diagnostics remain in the file log")
+        assertFalse(appender.shouldShowInUi(
             "SURRENDER_ACTION_BLOCKED source=rank rule=mandatory",
             Level.WARN_INT,
+            betaNoiseReduction = true,
+        ), "automatic safety blocks remain in the detailed log, not as an operator request")
+        assertFalse(appender.shouldShowInUi("当前处于：游戏回合阶段", Level.INFO_INT, betaNoiseReduction = true))
+        assertFalse(appender.shouldShowInUi(
+            "GAME_RESULT_SCREENSHOT outcome=win game=123 path=game-123.png",
+            Level.INFO_INT,
+            betaNoiseReduction = true,
+        ))
+        assertTrue(appender.shouldShowInUi(
+            "USER_ACTION_REQUIRED message=请登录战网后再继续",
+            Level.INFO_INT,
             betaNoiseReduction = true,
         ))
     }
@@ -239,18 +250,82 @@ class UiLogFormatterTest {
 
         assertFalse(appender.shouldShowInUi(delegated, Level.INFO_INT, betaNoiseReduction = true))
         assertFalse(appender.shouldShowInUi(routineWait, Level.WARN_INT, betaNoiseReduction = true))
-        assertTrue(
-            appender.shouldShowInUi(
-                "NO_PROGRESS_OBSERVED action=REBIND reason=process-missing-unbound-power-log",
-                Level.WARN_INT,
-                betaNoiseReduction = true,
-            ),
-            "a recovery decision that may require operator attention stays visible",
+        listOf(
+            "NO_PROGRESS_OBSERVED action=REBIND reason=process-missing-unbound-power-log",
+            "NO_PROGRESS_OBSERVED action=RESTART reason=process-missing-unbound-power-log-retry-exhausted-rearmed",
+            "NO_PROGRESS_OBSERVED action=WAIT_EXPECTED reason=retry-backoff",
+        ).forEach { automaticRecovery ->
+            assertFalse(
+                appender.shouldShowInUi(automaticRecovery, Level.WARN_INT, betaNoiseReduction = true),
+                "automatic recovery decisions are diagnostic, not player action requests",
+            )
+        }
+        val exhaustedRecovery = "STARTUP_STAGE_BLOCKED name=GameStarter action=STOP_STAGE_NO_PAUSE"
+        assertTrue(appender.shouldShowInUi(exhaustedRecovery, Level.ERROR_INT, betaNoiseReduction = true))
+        assertEquals(
+            "自动恢复未能继续，请检查炉石客户端后点击“开始”重试。",
+            UiLogFormatter.format(exhaustedRecovery),
         )
         assertTrue(
             appender.shouldShowInUi(routineWait, Level.WARN_INT, betaNoiseReduction = false),
             "RC and Stable retain their existing warning presentation",
         )
+    }
+
+    @Test
+    fun `Beta UI suppresses technical warning and error details but retains explicit user actions`() {
+        val appender = ExtraLogAppender()
+        val technical = listOf(
+            "DEBUG_OVERRIDE_STARTUP_REFUSED reason=debug-run-hard-cap-refused action=NO_AUTO_REARM",
+            "NO_PROGRESS_OBSERVED pid=none window=none powerLog=none position=-1 ageMs=999 " +
+                "action=REBIND reason=process-missing-unbound-power-log",
+            "NO_PROGRESS_OBSERVED pid=none window=none powerLog=none position=-1 ageMs=999 " +
+                "action=RESTART reason=process-missing-unbound-power-log-retry-exhausted-rearmed",
+            "STARTUP_SCREEN_PROBE_FAILED attempt=2 provider=OCR reason=timeout",
+            "当前处于：游戏回合阶段",
+            "GAME_RESULT_SCREENSHOT outcome=win game=123 path=game-123.png",
+            "SCREEN_RECOVERY state=GAMEPLAY action=CONTINUE",
+        )
+
+        assertTrue(technical.all { message ->
+            appender.shouldShowInUi(message, Level.ERROR_INT, betaNoiseReduction = true).not()
+        })
+        val seasonalReward = "SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED action=MANUAL_PAUSE_NO_INPUT_NO_RESTART"
+        val wrongMode = "MATCHMAKING_WRONG_MODE_NOTICE expectedMode=CASUAL operatorRequired=true"
+        val login = "BATTLE_NET_LOGIN_REQUIRED reason=session-expired"
+        val config = "CONFIGURATION_REQUIRED path=game-and-platform"
+
+        assertTrue(appender.shouldShowInUi(seasonalReward, Level.WARN_INT, betaNoiseReduction = true))
+        assertEquals("检测到赛季奖励页面，请手动关闭后恢复脚本。", UiLogFormatter.format(seasonalReward))
+        assertTrue(appender.shouldShowInUi(wrongMode, Level.ERROR_INT, betaNoiseReduction = true))
+        assertEquals("牌组模式与所选对战模式不匹配，请检查模式并重新选择牌组。", UiLogFormatter.format(wrongMode))
+        assertTrue(appender.shouldShowInUi(login, Level.ERROR_INT, betaNoiseReduction = true))
+        assertEquals("请登录战网后再继续。", UiLogFormatter.format(login))
+        assertTrue(appender.shouldShowInUi(config, Level.ERROR_INT, betaNoiseReduction = true))
+        assertEquals("请在设置中填写炉石与战网路径。", UiLogFormatter.format(config))
+        val missingPath = "炉石传说路径为空"
+        assertTrue(appender.shouldShowInUi(missingPath, Level.ERROR_INT, betaNoiseReduction = true))
+        assertEquals("请在设置中填写炉石与战网路径。", UiLogFormatter.format(missingPath))
+        val missingStrategy = "未配置卡组策略"
+        assertTrue(appender.shouldShowInUi(missingStrategy, Level.WARN_INT, betaNoiseReduction = true))
+        assertEquals("尚未配置卡组策略，请在设置中选择策略后再开始。", UiLogFormatter.format(missingStrategy))
+
+        val pluginFailure = "插件加载失败"
+        assertTrue(appender.shouldShowInUi(pluginFailure, Level.WARN_INT, betaNoiseReduction = true))
+        assertEquals("插件加载失败，请检查插件设置或禁用故障插件后重试。", UiLogFormatter.format(pluginFailure))
+        val pluginFailureCode = "PLUGIN_LOAD_FAILED plugin=custom-example"
+        assertTrue(appender.shouldShowInUi(pluginFailureCode, Level.WARN_INT, betaNoiseReduction = true))
+        assertEquals("插件加载失败，请检查插件设置或禁用故障插件后重试。", UiLogFormatter.format(pluginFailureCode))
+    }
+
+    @Test
+    fun `Beta technical error filtering does not change RC or Stable admission`() {
+        val appender = ExtraLogAppender()
+        val technicalError =
+            "DEBUG_OVERRIDE_STARTUP_REFUSED reason=debug-run-hard-cap-refused action=NO_AUTO_REARM"
+
+        assertFalse(appender.shouldShowInUi(technicalError, Level.ERROR_INT, betaNoiseReduction = true))
+        assertTrue(appender.shouldShowInUi(technicalError, Level.ERROR_INT, betaNoiseReduction = false))
     }
 
     @Test

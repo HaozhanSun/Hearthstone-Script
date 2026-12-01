@@ -43,35 +43,43 @@ object UiLogFormatter {
         "RANK_POLICY_SKIP",
     )
 
-    private val betaRoutineUiPrefixes = setOf(
-        "LIFECYCLE_HEARTBEAT",
-        "E2E_WINDOW_RECT",
-        "MCTS_DEBUG_RANKING",
-        "MCTS_DEBUG_CANDIDATE",
-        "MCTS_DEBUG_BEST_PATH",
-        "MCTS_DEBUG_GLOBAL_PLAN",
-        // The startup-failure monitor owns this deferred recovery; repeated
-        // handoff diagnostics add no operator action and remain in the file log.
-        "NO_PROGRESS_RECOVERY_DELEGATED",
+    private val betaUserActionPrefixes = setOf(
+        "SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED",
+        "MATCHMAKING_WRONG_MODE_NOTICE",
+        "STARTUP_STAGE_BLOCKED",
+        "SCREEN_RECOVERY_UNKNOWN_RESTART_EXHAUSTED",
+        "SCREEN_RECOVERY_RECONNECT_RESTART_EXHAUSTED",
+        "USER_ACTION_REQUIRED",
+        "OPERATOR_ACTION_REQUIRED",
+        "MANUAL_INTERVENTION_REQUIRED",
+        "LOGIN_REQUIRED",
+        "PLATFORM_LOGIN_REQUIRED",
+        "BATTLE_NET_LOGIN_REQUIRED",
+        "AUTHENTICATION_REQUIRED",
+        "CONFIGURATION_REQUIRED",
+        "CONFIG_REQUIRED",
+        "PLUGIN_LOAD_FAILED",
+        "GAME_PATH_MISSING",
+        "PLATFORM_PATH_MISSING",
     )
 
     fun isHiddenFromUi(message: String?): Boolean =
         message?.trim()?.let { raw -> hiddenUiPrefixes.any(raw::startsWith) } == true
 
-    /** Beta-only routine diagnostics stay in the file/debug trace, not the operator feed. */
-    fun isBetaRoutineNoiseFromUi(message: String?): Boolean {
+    /** Beta entries shown to the operator must request a human action. */
+    fun isBetaUserActionRequest(message: String?): Boolean {
         val raw = message?.trim().orEmpty()
         if (raw.isEmpty()) return false
-        if (betaRoutineUiPrefixes.any(raw::startsWith)) return true
-        if (raw.startsWith("BETA_CANDIDATE_SCREEN_OBSERVATION") && raw.contains("reason=manual-pause")) return true
-        if (raw.startsWith("SURRENDER_POLICY_BYPASS") && raw.contains("reason=never-surrender")) return true
-        // This is the expected wait while startup recovery owns an unbound
-        // Power.log. Keep non-wait recovery decisions visible to operators.
-        if (raw.startsWith("NO_PROGRESS_OBSERVED") &&
-            raw.contains("action=WAIT_EXPECTED") &&
-            raw.contains("reason=process-missing-unbound-log-grace")
-        ) return true
-        return false
+        if (betaUserActionPrefixes.any(raw::startsWith)) return true
+        return raw.startsWith("插件加载失败") ||
+            raw.startsWith("未配置卡组策略") ||
+            raw.startsWith("需要配置炉石传说和战网路径") ||
+            raw.startsWith("炉石传说路径为空") ||
+            raw.startsWith("战网路径为空") ||
+            raw.contains("程序路径读取失败，脚本无法正常运行") ||
+            raw.contains("安装路径读取失败，脚本无法正常运行") ||
+            raw.contains("程序路径无效") ||
+            raw.contains("安装路径无效")
     }
 
     /**
@@ -97,6 +105,40 @@ object UiLogFormatter {
         if (raw.isEmpty()) return ""
 
         return when {
+            raw.startsWith("SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED") ->
+                "检测到赛季奖励页面，请手动关闭后恢复脚本。"
+            raw.startsWith("MATCHMAKING_WRONG_MODE_NOTICE") ->
+                "牌组模式与所选对战模式不匹配，请检查模式并重新选择牌组。"
+            raw.startsWith("STARTUP_STAGE_BLOCKED") ||
+                raw.startsWith("SCREEN_RECOVERY_UNKNOWN_RESTART_EXHAUSTED") ||
+                raw.startsWith("SCREEN_RECOVERY_RECONNECT_RESTART_EXHAUSTED") ->
+                "自动恢复未能继续，请检查炉石客户端后点击“开始”重试。"
+            raw.startsWith("LOGIN_REQUIRED") ||
+                raw.startsWith("PLATFORM_LOGIN_REQUIRED") ||
+                raw.startsWith("BATTLE_NET_LOGIN_REQUIRED") ||
+                raw.startsWith("AUTHENTICATION_REQUIRED") ->
+                "请登录战网后再继续。"
+            raw.startsWith("CONFIGURATION_REQUIRED") ||
+                raw.startsWith("CONFIG_REQUIRED") ||
+                raw.startsWith("GAME_PATH_MISSING") ||
+                raw.startsWith("PLATFORM_PATH_MISSING") ||
+                raw.startsWith("需要配置炉石传说和战网路径") ||
+                raw.startsWith("炉石传说路径为空") ||
+                raw.startsWith("战网路径为空") ->
+                "请在设置中填写炉石与战网路径。"
+            raw.startsWith("PLUGIN_LOAD_FAILED") || raw.startsWith("插件加载失败") ->
+                "插件加载失败，请检查插件设置或禁用故障插件后重试。"
+            raw.startsWith("未配置卡组策略") ->
+                "尚未配置卡组策略，请在设置中选择策略后再开始。"
+            raw.contains("程序路径读取失败，脚本无法正常运行") ||
+                raw.contains("安装路径读取失败，脚本无法正常运行") ||
+                raw.contains("程序路径无效") || raw.contains("安装路径无效") ->
+                "安装路径无效，请在设置中检查炉石与战网路径。"
+            raw.startsWith("USER_ACTION_REQUIRED") ||
+                raw.startsWith("OPERATOR_ACTION_REQUIRED") ||
+                raw.startsWith("MANUAL_INTERVENTION_REQUIRED") ->
+                value(raw, "message")?.takeIf { it.isNotBlank() }
+                    ?: "需要手动处理，请查看应用通知中的操作提示。"
             raw.startsWith("MULLIGAN_SCREENSHOT_FAILED") ->
                 "换牌截图保存失败 · ${gameAndStage(raw)}"
             raw.startsWith("MULLIGAN_SCREENSHOT") ->

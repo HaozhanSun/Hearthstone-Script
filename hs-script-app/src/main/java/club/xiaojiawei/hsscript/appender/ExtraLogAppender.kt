@@ -48,7 +48,10 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
         betaNoiseReduction: Boolean = DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL),
     ): Boolean {
         if (UiLogFormatter.isHiddenFromUi(message)) return false
-        if (betaNoiseReduction && UiLogFormatter.isBetaRoutineNoiseFromUi(message)) return false
+        // Beta's pane is an action queue rather than a mirror of log severity:
+        // automatic status, metrics, and recovery stay in hs_script.log at
+        // their original level. Only explicit human requests are admitted.
+        if (betaNoiseReduction) return UiLogFormatter.isBetaUserActionRequest(message)
         // Successful Robot details belong to DEBUG/file evidence. Do not
         // suppress WARN/ERROR input failures from the operator-facing feed.
         if (message.contains("E2E_INPUT_") && levelInt < Level.WARN_INT) return false
