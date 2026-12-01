@@ -416,6 +416,32 @@ class EventQuestOverlayRecoveryPolicyTest {
     }
 
     @Test
+    fun `current season rank six continue popup is not an Event Quest or restart candidate`() {
+        listOf(
+            "/offline-ocr/screen-recovery/season-rank-six-result-live-20261201-005849.png" to
+                "8240456D4EF07217365F7F16932B425423E8A739A41A76CB7F7BF9D53AB26D7C",
+            "/offline-ocr/screen-recovery/season-rank-six-result-live-20261201-010014.png" to
+                "A986361A21B529F894372E2CC12FEAFC6322DD438B71334E326288645C295CF6",
+        ).forEach { resource ->
+            val bytes = requireNotNull(javaClass.getResourceAsStream(resource.first)).use { it.readBytes() }
+            assertEquals(resource.second, sha256(bytes), "fixture identity for ${resource.first}")
+            val image = ImageIO.read(bytes.inputStream())
+            val seasonRankEvidence = SeasonRankAwardVisualClassifier.inspect(image)
+            assertTrue(
+                seasonRankEvidence.isSeasonRankAward,
+                "the season-rank Continue popup must be recognized structurally: ${resource.first} $seasonRankEvidence",
+            )
+            assertFalse(StartupQuestOverlayVisualClassifier.isQuestOverlay(image),
+                "a season-rank award cannot enter the Event Quest click ladder: ${resource.first}")
+            val kind = UpstreamScreenStateRecovery.classifyImageForTest("", image)
+            assertEquals("SEASON_RANK_AWARD", kind, "production classifier for ${resource.first}")
+            assertFalse(UpstreamScreenStateRecovery.dispatchEventQuestRecovery(kind) {
+                error("a season-rank result must not dispatch promo close or Event Quest restart")
+            })
+        }
+    }
+
+    @Test
     fun `live event quest overlay fixture is recognized by the upstream Beta classifier`() {
         val image = ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
             "/offline-ocr/screen-recovery/event-quest-overlay-deck-selection-20261029.png",

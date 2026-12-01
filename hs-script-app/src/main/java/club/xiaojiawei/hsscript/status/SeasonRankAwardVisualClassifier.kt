@@ -6,22 +6,31 @@ import java.awt.image.BufferedImage
 internal object SeasonRankAwardVisualClassifier {
     data class Evidence(
         val blueRankMedalRatio: Double,
+        val neutralRankNumeralRatio: Double,
         val continueButtonRatio: Double,
         val centeredParchmentRatio: Double,
         val seasonTitlePlaqueRatio: Double,
     ) {
         val isSeasonRankAward: Boolean
-            get() = blueRankMedalRatio >= .18 && continueButtonRatio >= .32 &&
+            get() = (blueRankMedalRatio >= .18 || neutralRankNumeralRatio >= .24) && continueButtonRatio >= .32 &&
                 centeredParchmentRatio >= .30 && seasonTitlePlaqueRatio >= .34
     }
 
     fun inspect(image: BufferedImage): Evidence {
         if (image.width < 800 || image.height < 450 ||
             image.width.toDouble() / image.height !in 1.65..1.90
-        ) return Evidence(0.0, 0.0, 0.0, 0.0)
+        ) return Evidence(0.0, 0.0, 0.0, 0.0, 0.0)
         return Evidence(
             blueRankMedalRatio = sample(image, .43, .57, .28, .55) { r, g, b ->
                 b >= 95 && b >= r * 1.12 && b >= g * .92
+            },
+            // Rank badges vary by tier; silver/bronze medal numerals are not
+            // blue. Require a centered bright neutral numeral together with
+            // the independent season plaque, parchment, and Continue frame.
+            neutralRankNumeralRatio = sample(image, .475, .525, .45, .535) { r, g, b ->
+                val max = maxOf(r, g, b)
+                val min = minOf(r, g, b)
+                max >= 165 && max - min <= 55
             },
             continueButtonRatio = sample(image, .43, .57, .77, .87) { r, g, b ->
                 r >= 135 && g >= 105 && r >= b * 1.12 && g >= b * 1.04
