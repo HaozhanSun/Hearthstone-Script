@@ -21,7 +21,7 @@ foreach ($required in @('ValidateSet(''ShowLog'', ''CaptureWindow'')', 'Deployme
 if ($command -notmatch 'Assert-HsScriptBetaAcknowledgement[\s\S]*?Get-CimInstance Win32_Process') {
     throw 'Production consumer must require the fresh app-side identity proof before its post-command OS PID/start-time check.'
 }
-foreach ($required in @('GetWindowThreadProcessId', 'PrintWindow', 'IsWindowVisible', 'EnumWindows', 'BitBlt', 'WritePng', 'ownerPid != expectedPid', 'UnobscuredScreenFallback')) {
+foreach ($required in @('GetWindowThreadProcessId', 'PrintWindow', 'IsWindowVisible', 'EnumWindows', 'BitBlt', 'WritePng', 'HasNonBlackPixels', 'stagingOutput', 'ownerPid != expectedPid', 'UnobscuredScreenFallback')) {
     if (-not $module.Contains($required)) { throw "Exact-window capture contract missing: $required" }
 }
 if ($command.Contains('$manifest.version')) { throw 'Beta UI command must not require a version field absent from the deployment manifest.' }
@@ -103,6 +103,10 @@ try {
     $invalidWindowRejected = $false
     try { [HsScriptBetaWindowCapture]::Capture(0, 99999, 'hs-script-beta', (Join-Path $archiveRoot 'invalid.png'), $false) | Out-Null } catch { $invalidWindowRejected = $true }
     if (-not $invalidWindowRejected -or (Test-Path (Join-Path $archiveRoot 'invalid.png'))) { throw 'Native capture must reject an invalid HWND before writing an image.' }
+    $allBlackPixels = [byte[]]::new(4 * 8 * 8)
+    if ([HsScriptBetaWindowCapture]::HasNonBlackPixels($allBlackPixels)) { throw 'An all-black frame must be rejected even when PrintWindow reports success.' }
+    $visiblePixels = [byte[]]::new(4 * 8 * 8); $visiblePixels[1] = 1
+    if (-not [HsScriptBetaWindowCapture]::HasNonBlackPixels($visiblePixels)) { throw 'A captured frame with visible RGB content must pass pixel validation.' }
 } finally {
     Remove-Item -LiteralPath $archiveRoot -Recurse -Force
     if (Test-Path -LiteralPath $archivePath) { Remove-Item -LiteralPath $archivePath -Force }
@@ -148,6 +152,22 @@ try {
     if ((Invoke-HsScriptBetaCaptureWithFallback -PrintWindowCapture $primarySuccess -ScreenFallbackCapture $fallbackMustNotRun) -cne 'PrintWindow') {
         throw 'A successful PrintWindow capture must not invoke the fallback.'
     }
+    $blackFrameStrategy = [System.Collections.Generic.List[string]]::new()
+    $blackFrameFallbackTarget = Join-Path $tempDir 'black-printwindow-fallback.png'
+    $printWindowTrueWithBlackFrame = {
+        $blackFrameStrategy.Add('PrintWindowReturnedTrue') | Out-Null
+        $printWindowReturnedTrue = $true
+        return ($printWindowReturnedTrue -and [HsScriptBetaWindowCapture]::HasNonBlackPixels($allBlackPixels))
+    }.GetNewClosure()
+    $blackFrameScreenFallback = {
+        $blackFrameStrategy.Add('UnobscuredScreenFallback') | Out-Null
+        [System.IO.File]::WriteAllBytes($blackFrameFallbackTarget, [byte[]](137, 80, 78, 71, 13, 10, 26, 10, 3))
+        return $true
+    }.GetNewClosure()
+    $blackFrameSelected = Invoke-HsScriptBetaCaptureWithFallback -PrintWindowCapture $printWindowTrueWithBlackFrame -ScreenFallbackCapture $blackFrameScreenFallback
+    if ($blackFrameSelected -cne 'UnobscuredScreenFallback' -or ($blackFrameStrategy -join ',') -cne 'PrintWindowReturnedTrue,UnobscuredScreenFallback' -or -not (Test-Path -LiteralPath $blackFrameFallbackTarget)) {
+        throw 'A true PrintWindow result with an all-black frame must be rejected and use only the unobscured-screen fallback.'
+    }
     $unsafeFallbackRejected = $false
     try { Invoke-HsScriptBetaCaptureWithFallback -PrintWindowCapture { $false } -ScreenFallbackCapture { $false } | Out-Null } catch { $unsafeFallbackRejected = $true }
     if (-not $unsafeFallbackRejected) { throw 'Capture must fail closed when neither PrintWindow nor safe unobscured-screen capture succeeds.' }
@@ -158,4 +178,4 @@ try {
     Remove-Module beta-ui-window-capture -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tempDir -Recurse -Force
 }
-Write-Output "BetaUiCommand.Tests: PASS (PowerShell $($PSVersionTable.PSVersion); manifest Beta selector; ZipFile host loading; native capture compiles; exact HWND/PID/title; PrintWindow fallback and Beta release packaging)"
+Write-Output "BetaUiCommand.Tests: PASS (PowerShell $($PSVersionTable.PSVersion); manifest Beta selector; ZipFile host loading; native capture compiles; exact HWND/PID/title; black-frame validation; PrintWindow fallback and Beta release packaging)"

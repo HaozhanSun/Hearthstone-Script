@@ -94,6 +94,14 @@ public static class HsScriptBetaWindowCapture {
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr hwnd, IntPtr dc);
     static readonly uint SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000, DIB_RGB_COLORS = 0;
 
+    public static bool HasNonBlackPixels(byte[] bgra) {
+        if (bgra == null) return false;
+        for (int i = 0; i + 2 < bgra.Length; i += 4) {
+            if (bgra[i] != 0 || bgra[i + 1] != 0 || bgra[i + 2] != 0) return true;
+        }
+        return false;
+    }
+
     static RECT ValidateWindow(IntPtr hwnd, int expectedPid, string expectedTitle) {
         if (!IsWindow(hwnd) || !IsWindowVisible(hwnd)) throw new InvalidOperationException("Target Beta window is unavailable or hidden.");
         uint ownerPid; GetWindowThreadProcessId(hwnd, out ownerPid);
@@ -154,10 +162,14 @@ public static class HsScriptBetaWindowCapture {
                     byte[] cropped = new byte[frameWidth * frameHeight * 4];
                     for (int y=0;y<frameHeight;y++) Buffer.BlockCopy(fullPixels, ((offsetY+y)*width+offsetX)*4, cropped, y*frameWidth*4, frameWidth*4);
                     bgra=cropped; width=frameWidth; height=frameHeight;
+                    captured = HasNonBlackPixels(bgra);
                 }
             } else {
                 captured = PrintWindow(hwnd, memory, 2);
-                if (captured) Marshal.Copy(bits, bgra, 0, bgra.Length);
+                if (captured) {
+                    Marshal.Copy(bits, bgra, 0, bgra.Length);
+                    captured = HasNonBlackPixels(bgra);
+                }
             }
             if (!captured) return false;
         } finally {
@@ -218,11 +230,17 @@ function Capture-HsScriptBetaWindowNative {
     $fullOutput = [System.IO.Path]::GetFullPath($OutputPath)
     $parent = Split-Path -Parent $fullOutput
     if (-not (Test-Path -LiteralPath $parent -PathType Container)) { throw "Screenshot output directory does not exist: $parent" }
-    $primary = { [HsScriptBetaWindowCapture]::Capture($WindowHandle, $ProcessId, $WindowTitle, $fullOutput, $false) }.GetNewClosure()
-    $fallback = { [HsScriptBetaWindowCapture]::Capture($WindowHandle, $ProcessId, $WindowTitle, $fullOutput, $true) }.GetNewClosure()
-    $null = Invoke-HsScriptBetaCaptureWithFallback -PrintWindowCapture $primary -ScreenFallbackCapture $fallback
-    if (-not (Test-Path -LiteralPath $fullOutput -PathType Leaf) -or (Get-Item -LiteralPath $fullOutput).Length -le 0) {
-        throw "Window capture did not write a screenshot: $fullOutput"
+    $stagingOutput = Join-Path $parent ('.' + [System.IO.Path]::GetFileName($fullOutput) + '.' + [guid]::NewGuid().ToString('N') + '.capture.tmp.png')
+    try {
+        $primary = { [HsScriptBetaWindowCapture]::Capture($WindowHandle, $ProcessId, $WindowTitle, $stagingOutput, $false) }.GetNewClosure()
+        $fallback = { [HsScriptBetaWindowCapture]::Capture($WindowHandle, $ProcessId, $WindowTitle, $stagingOutput, $true) }.GetNewClosure()
+        $null = Invoke-HsScriptBetaCaptureWithFallback -PrintWindowCapture $primary -ScreenFallbackCapture $fallback
+        if (-not (Test-Path -LiteralPath $stagingOutput -PathType Leaf) -or (Get-Item -LiteralPath $stagingOutput).Length -le 0) {
+            throw "Window capture did not write a screenshot: $fullOutput"
+        }
+        Move-Item -LiteralPath $stagingOutput -Destination $fullOutput -Force
+    } finally {
+        if (Test-Path -LiteralPath $stagingOutput -PathType Leaf) { Remove-Item -LiteralPath $stagingOutput -Force }
     }
     return $fullOutput
 }
