@@ -82,6 +82,10 @@ object UiLogFormatter {
             raw.contains("安装路径无效")
     }
 
+    /** Deterministic MCTS explanations are concise operational output, not a request for user action. */
+    fun isMctsDecisionExplanation(message: String?): Boolean =
+        message?.trim()?.startsWith("MCTS_DECISION_EXPLANATION ") == true
+
     /**
      * Returns the local file represented by a screenshot diagnostic, if one
      * is present. The compact UI deliberately hides absolute paths, but the

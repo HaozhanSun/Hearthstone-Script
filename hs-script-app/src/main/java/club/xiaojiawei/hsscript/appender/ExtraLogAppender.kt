@@ -48,6 +48,7 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
         betaNoiseReduction: Boolean = DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL),
     ): Boolean {
         if (UiLogFormatter.isHiddenFromUi(message)) return false
+        if (UiLogFormatter.isMctsDecisionExplanation(message)) return true
         // Beta's pane is an action queue rather than a mirror of log severity:
         // automatic status, metrics, and recovery stay in hs_script.log at
         // their original level. Only explicit human requests are admitted.

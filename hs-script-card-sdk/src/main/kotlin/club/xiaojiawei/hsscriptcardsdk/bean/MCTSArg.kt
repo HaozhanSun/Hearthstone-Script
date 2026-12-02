@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscriptcardsdk.bean
 
 import java.util.function.Function
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionModel
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionExplanation
 
 /**
  * @author 肖嘉威
@@ -59,4 +60,6 @@ data class MCTSArg(
     val experimentalActionBudgetMillis: Long = 1_800L,
     /** Root-child policy used only by experimental MCTS strategies. */
     val rootSelectionPolicy: MctsRootSelectionPolicy = MctsRootSelectionPolicy.VISITS_THEN_VALUE,
+    /** Receives exact selection evidence after the final root action is known. */
+    val selectionExplanationObserver: ((MctsDecisionExplanation) -> Unit)? = null,
 )

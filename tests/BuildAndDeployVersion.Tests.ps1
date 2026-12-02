@@ -111,6 +111,7 @@ if ($deployScript -notmatch '\$projectRoot\s*=\s*Resolve-PhysicalDirectoryPath\s
     throw 'Build/deploy must canonicalize the project root before invoking Maven'
 }
 $requiredFocusedRegressionTests = @(
+    'MctsDecisionExplanationTest',
     'MctsReplayTraceTest',
     'MctsRootDecisionTelemetryTest',
     'DiagnosticLogRateLimiterTest',

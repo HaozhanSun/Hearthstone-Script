@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
+import club.xiaojiawei.hsscriptcardsdk.bean.MctsRootSelectionPolicy
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
@@ -16,12 +17,61 @@ import kotlin.test.assertTrue
 
 class MctsRootDecisionTelemetryTest {
     @Test
+    fun `global plan explanation uses distinct root actions and preserves separate plan continuations`() {
+        val rootDir = Files.createTempDirectory("mcts-global-explanation-").toFile()
+        val oldRoot = System.getProperty("hs.script.mcts-replay.dir")
+        System.setProperty("hs.script.mcts-replay.dir", rootDir.absolutePath)
+        try {
+            val war = testWar().apply {
+                me.resources = 2
+                me.turn = 3
+                startTime = 987656L
+            }
+            war.addCard(minion("TEST_GLOBAL_A", "Global A", "global-a", 1), war.me.handArea)
+            war.addCard(minion("TEST_GLOBAL_B", "Global B", "global-b", 1), war.me.handArea)
+            var explanation: MctsDecisionExplanation? = null
+            val result = MonteCarloTreeSearch().searchBestNode(
+                war,
+                MCTSArg(
+                    endMillisTime = System.currentTimeMillis() + 1_500L,
+                    turnCount = 1,
+                    turnFactor = 0.5,
+                    countPerTurn = 100,
+                    scoreCalculator = Function { it.me.playArea.cards.size.toDouble() },
+                    enableMultiThread = false,
+                    debugName = "global-explanation-test",
+                    experimentalSearch = true,
+                    experimentalActionBudgetMillis = 1_500L,
+                    rootSelectionPolicy = MctsRootSelectionPolicy.GLOBAL_TURN_PLAN,
+                    selectionExplanationObserver = { explanation = it },
+                ),
+            )
+
+            assertTrue(result.isNotEmpty())
+            assertEquals("GLOBAL_TURN_PLAN", explanation?.selectionMode)
+            assertEquals("LOWER_GLOBAL_PLAN_COMPARATOR_RANK", explanation?.runnerUpReasonCode)
+            val replay = rootDir.walkTopDown().first { it.name == "decisions.jsonl" }.readLines()
+            val summary = replay.first { it.contains("\"event\":\"root_decision_summary\"") }
+            val selectedActionId = Regex("\\\"selectedActionId\\\":\\\"([^\\\"]+)\\\"")
+                .find(summary)?.groupValues?.get(1)
+            assertEquals(selectedActionId, explanation?.selectedAction)
+            assertTrue(!explanation?.runnerUpAction.isNullOrBlank())
+            assertTrue(explanation?.runnerUpAction != explanation?.selectedAction)
+        } finally {
+            if (oldRoot == null) System.clearProperty("hs.script.mcts-replay.dir")
+            else System.setProperty("hs.script.mcts-replay.dir", oldRoot)
+            rootDir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun `root summary distinguishes identified generated and blocked own-hand cards and correlates selected dispatch outcome`() {
         val rootDir = Files.createTempDirectory("mcts-root-decision-").toFile()
         val oldRoot = System.getProperty("hs.script.mcts-replay.dir")
         System.setProperty("hs.script.mcts-replay.dir", rootDir.absolutePath)
         try {
             val war = testWar()
+            var explanation: MctsDecisionExplanation? = null
             war.me.resources = 2
             war.me.turn = 4
             war.startTime = 987654L
@@ -55,6 +105,7 @@ class MctsRootDecisionTelemetryTest {
                 },
                 experimentalSearch = true,
                 experimentalActionBudgetMillis = 2_500L,
+                selectionExplanationObserver = { explanation = it },
             )
             val result = MonteCarloTreeSearch().searchBestNode(war, arg)
             assertTrue(result.isNotEmpty())
@@ -81,6 +132,16 @@ class MctsRootDecisionTelemetryTest {
             assertTrue(!decisionId.isNullOrBlank())
             val selected = replay.first { it.contains("\"event\":\"search_selected\"") }
             assertTrue(selected.contains("\"decisionId\":\"$decisionId\""))
+            assertEquals(decisionId, explanation?.decisionId)
+            assertEquals("VISITS_THEN_VALUE", explanation?.selectionMode)
+            val selectedActionId = Regex("\\\"selectedActionId\\\":\\\"([^\\\"]+)\\\"")
+                .find(summary)?.groupValues?.get(1)
+            assertEquals(selectedActionId, explanation?.selectedAction)
+            assertTrue(!explanation?.runnerUpAction.isNullOrBlank())
+            assertTrue(explanation?.runnerUpReasonCode == "LOWER_VISITS_VALUE_COMPARATOR_RANK")
+            val explanationRecord = replay.first { it.contains("\"event\":\"search_decision_explanation\"") }
+            assertTrue(explanationRecord.contains("\"decisionId\":\"$decisionId\""))
+            assertTrue(explanationRecord.contains("\"reasonSource\":\"MCTS_SELECTION_COMPARATOR\""))
 
             val action = result.first()
             val dispatch = MctsReplayTrace.actionOutcomeDetails(action, "DISPATCHED")

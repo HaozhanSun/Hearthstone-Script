@@ -22,3 +22,21 @@ before/after state fingerprints where it waits for confirmation. A dispatch
 record means the script attempted an action; only the separate confirmed
 record means an observable game-state transition was seen. The summary does
 not serialize the opponent's hidden hand.
+
+## Deterministic selection explanation
+
+`search_decision_explanation` records candidate 1 (the selected root action),
+candidate 2 (the best distinct root action under the exact active selector),
+the selector reason code, numerical policy evidence, the selected plan's next
+action, and the runner-up plan's next action. `filteredAlternatives` remain a
+separate list and are never described as lower-ranked legal candidates. If a
+second candidate cannot be proven, the record distinguishes
+`NO_SECOND_LEGAL_CANDIDATE` from `NO_RUNNER_UP_EVIDENCE`. The record explicitly
+sets `llmUsed=false`; no explanatory text is inferred from an unrelated score.
+
+The concise `MCTS_DECISION_EXPLANATION` line is admitted to the Beta log pane.
+For the receding-horizon executor it is emitted only after state confirmation;
+for the legacy path the line says “dispatched” and does not claim the client
+accepted the action. Dispatch, unconfirmed, and recovery records retain the
+same decision ID in JSONL. `selectedPlanPath` and `currentPlanActionIndex`
+separate later actions in a chosen plan from the runner-up alternative.
