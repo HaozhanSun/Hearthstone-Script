@@ -9,7 +9,9 @@ class MainLayoutTest {
 
     @Test
     fun `log pane places shared telemetry above a resizable log stream`() {
-        val fxml = Files.readString(Path.of("src/main/resources/fxml/main.fxml"))
+        val fxmlUrl = requireNotNull(MainLayoutTest::class.java.getResource("/fxml/main.fxml"))
+        val fxmlPath = Path.of(fxmlUrl.toURI())
+        val fxml = Files.readString(fxmlPath)
         val logPaneStart = fxml.indexOf("<TitledPane text=\"日志\"")
         assertTrue(logPaneStart >= 0)
         val logPane = fxml.substring(logPaneStart)
@@ -29,7 +31,13 @@ class MainLayoutTest {
         assertTrue(logPane.contains("fx:id=\"logWinningPercentage\""))
         assertTrue(logPane.contains("fx:id=\"logGameTime\""))
         assertTrue(logPane.contains("fx:id=\"logExp\""))
-        val controller = Files.readString(Path.of("src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt"))
+        // Resolve from the classpath resource so the assertion works both
+        // with hs-script-app as the Maven working directory and with the
+        // reactor root used by the checked-in Beta release selector.
+        val appModuleRoot = fxmlPath.parent.parent.parent.parent
+        val controller = Files.readString(
+            appModuleRoot.resolve("src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt"),
+        )
         assertTrue(controller.contains("label.isWrapText = true"), "Narrow log entries must wrap instead of clipping or scrolling horizontally")
     }
 }
