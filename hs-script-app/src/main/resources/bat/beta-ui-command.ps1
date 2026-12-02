@@ -20,6 +20,8 @@ if ([string]$manifest.releaseChannel -cne 'beta' -or
     [string]$manifest.deploymentId -cne $DeploymentId) { throw 'Requested deployment identity does not match the Beta manifest.' }
 $jarPath = [System.IO.Path]::GetFullPath((Join-Path $root ([string]$manifest.appJar)))
 if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) { throw "Beta JAR unavailable: $jarPath" }
+$manifestJarName = [System.IO.Path]::GetFileName([string]$manifest.appJar)
+if ([System.IO.Path]::GetFileName($jarPath) -cne $manifestJarName) { throw 'Manifest appJar must name a single JAR in the Beta runtime root.' }
 $jarHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($jarHash -cne ([string]$manifest.appJarSha256).ToLowerInvariant()) { throw 'Beta JAR hash does not match its manifest.' }
 $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
@@ -37,11 +39,8 @@ try {
     try { $buildInfo = @{}; foreach ($line in ($reader.ReadToEnd() -split "`r?`n")) { if ($line -match '^([^=]+)=(.*)$') { $buildInfo[$Matches[1]] = $Matches[2] } } }
     finally { $reader.Dispose() }
 } finally { $zip.Dispose() }
-if ([string]$buildInfo.channel -cne 'beta' -or
-    [string]$buildInfo.version -cne [string]$manifest.version -or
-    [string]$buildInfo.buildTimestampPacific -cne [string]$manifest.buildTimestampPacific) {
-    throw 'Manifest and embedded Beta build identity do not match.'
-}
+Import-Module (Join-Path $PSScriptRoot 'beta-ui-window-capture.psm1') -Force
+Assert-HsScriptBetaBuildIdentity -Manifest $manifest -BuildInfo $buildInfo
 $requestId = [guid]::NewGuid().ToString('N')
 $requestPath = Join-Path $root 'beta-ui.request'
 $responsePath = Join-Path $root 'beta-ui.response'
@@ -85,6 +84,5 @@ if ($Operation -eq 'ShowLog') {
 }
 if ([string]$response.windowTitle -cne 'hs-script-beta') { throw 'Acknowledged HWND is not the hs-script-beta window.' }
 if ([string]$response.hwnd -notmatch '^\d+$') { throw 'Beta app did not return a valid HWND.' }
-Import-Module (Join-Path $PSScriptRoot 'beta-ui-window-capture.psm1') -Force
 $savedPath = Invoke-HsScriptBetaWindowCapture -WindowHandle ([long]$response.hwnd) -ProcessId $ProcessId -WindowTitle ([string]$response.windowTitle) -OutputPath $OutputPath
 Write-Output "Beta app window screenshot saved: $savedPath (PID=$ProcessId deployment=$DeploymentId)."
