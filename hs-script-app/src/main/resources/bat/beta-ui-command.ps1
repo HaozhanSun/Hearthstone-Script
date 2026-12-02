@@ -25,6 +25,7 @@ if ([System.IO.Path]::GetFileName($jarPath) -cne $manifestJarName) { throw 'Mani
 $jarHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($jarHash -cne ([string]$manifest.appJarSha256).ToLowerInvariant()) { throw 'Beta JAR hash does not match its manifest.' }
 Import-Module (Join-Path $PSScriptRoot 'beta-ui-window-capture.psm1') -Force
+Initialize-HsScriptBetaArchiveSupport
 $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
 if ($null -eq $process -or [string]$process.Name -cne 'javaw.exe') { throw "Requested Beta PID is not a running javaw.exe: $ProcessId" }
 $startTime = (Get-Process -Id $ProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks
