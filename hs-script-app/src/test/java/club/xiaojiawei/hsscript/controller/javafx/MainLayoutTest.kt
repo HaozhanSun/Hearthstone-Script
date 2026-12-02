@@ -29,5 +29,7 @@ class MainLayoutTest {
         assertTrue(logPane.contains("fx:id=\"logWinningPercentage\""))
         assertTrue(logPane.contains("fx:id=\"logGameTime\""))
         assertTrue(logPane.contains("fx:id=\"logExp\""))
+        val controller = Files.readString(Path.of("src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt"))
+        assertTrue(controller.contains("label.isWrapText = true"), "Narrow log entries must wrap instead of clipping or scrolling horizontally")
     }
 }

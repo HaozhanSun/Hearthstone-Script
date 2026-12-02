@@ -156,6 +156,12 @@ $requiredFocusedRegressionTests = @(
     'RecordDaoGameNumberTest',
     'GameExecutionTelemetryTest',
     'MainStatisticsSnapshotTest',
+    'MctsDecisionExplanationTest',
+    'MctsActionUiTextTest',
+    'UiLogFormatterTest',
+    'MainLayoutTest',
+    'BetaUiCommandPolicyTest',
+    'BetaUiCommandWatcherIntegrationTest',
     'BetaSelectorCommandPolicyTest',
     'BetaSelectorCommandIntegrationTest',
     'BetaSelectorRuntimeSelectionApplyPolicyTest',
@@ -174,6 +180,11 @@ if ($deployScript -notmatch "set-beta-selector\.ps1") {
 }
 if ($deployScript -notmatch "BetaSelectorCommand\.Tests\.ps1") {
     throw 'Beta release preflight must run the selector command contract test'
+}
+if ($deployScript -notmatch "BetaUiCommand\.Tests\.ps1" -or
+    $deployScript -notmatch "beta-ui-command\.ps1" -or
+    $deployScript -notmatch "beta-ui-window-capture\.psm1") {
+    throw 'Beta release must test and package the PID-bound UI command and exact-window capture module'
 }
 $metadataCall = $deployScript.IndexOf('$releaseMetadata = Get-ReleaseBuildMetadata', [System.StringComparison]::Ordinal)
 $deployedVersionGuard = $deployScript.IndexOf('if (-not [string]::IsNullOrWhiteSpace($deployedVersion))', [System.StringComparison]::Ordinal)

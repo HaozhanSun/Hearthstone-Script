@@ -92,6 +92,11 @@ private const val LOG_CONTENT_PADDING = 10.0
 
 class MainController : MainView() {
 
+    /** Called by the Beta-only diagnostics IPC on the JavaFX thread. */
+    fun showLogPanelFromCommand() {
+        accordion.expandedPane = titledPaneLog
+    }
+
     @FXML
     private lateinit var debugRunModeCheckBox: ConfigCheckBox
 

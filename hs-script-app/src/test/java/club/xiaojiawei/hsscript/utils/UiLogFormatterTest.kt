@@ -342,12 +342,35 @@ class UiLogFormatterTest {
 
     @Test
     fun `Beta pane admits concise deterministic MCTS card explanations`() {
-        val line = "MCTS_DECISION_EXPLANATION MCTS决策[GLOBAL_TURN_PLAN] " +
-            "#1选中=打出(TOY_518:宝藏经销商)；#2候选=打出(COIN:幸运币)；未选原因=完整计划排序较低"
+        val line = "MCTS_DECISION_EXPLANATION 出牌：恩佐斯的副官 — 本回合计划收益最高\n" +
+            "备选：出牌：锈水海盗 — 计划排序较低\n后续动作：出牌：伞降咒符"
         val appender = ExtraLogAppender()
 
         assertTrue(UiLogFormatter.isMctsDecisionExplanation(line))
         assertTrue(appender.shouldShowInUi(line, Level.INFO_INT, betaNoiseReduction = true))
-        assertTrue(UiLogFormatter.format(line).contains("#2候选=打出(COIN"))
+        val formatted = UiLogFormatter.format(line, releaseChannel = "beta")
+        assertEquals("出牌：恩佐斯的副官 — 本回合计划收益最高\n备选：出牌：锈水海盗 — 计划排序较低\n后续动作：出牌：伞降咒符", formatted)
+        assertFalse(formatted.contains("MCTS_DECISION_EXPLANATION"))
+        assertFalse(formatted.contains("GLOBAL_TURN_PLAN"))
+        assertFalse(formatted.contains("TOY_518"))
+        assertFalse(formatted.contains("entity="))
+        assertFalse(formatted.contains("cost="))
+    }
+
+    @Test
+    fun `MCTS hero attack and missing alternative stay concise`() {
+        val formatted = UiLogFormatter.format(
+            "MCTS_DECISION_EXPLANATION 攻击敌方英雄\n备选：没有可验证的备选",
+            releaseChannel = "beta",
+        )
+        assertEquals("攻击敌方英雄\n备选：没有可验证的备选", formatted)
+        assertFalse(formatted.contains("MCTS_DECISION_EXPLANATION"))
+    }
+
+    @Test
+    fun `RC and Stable retain their existing raw MCTS pane text`() {
+        val raw = "MCTS_DECISION_EXPLANATION MCTS决策[GLOBAL_TURN_PLAN] #1选中=打出(TEST_001:测试牌)"
+        assertEquals(raw, UiLogFormatter.format(raw, releaseChannel = "release-candidate"))
+        assertEquals(raw, UiLogFormatter.format(raw, releaseChannel = "stable"))
     }
 }
