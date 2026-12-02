@@ -13,8 +13,11 @@ $module = Get-Content -LiteralPath $modulePath -Raw
 $watcher = Get-Content -LiteralPath $watcherPath -Raw
 $protocol = Get-Content -LiteralPath $protocolPath -Raw
 $deploy = Get-Content -LiteralPath $deployPath -Raw
-foreach ($required in @('ValidateSet(''ShowLog'', ''CaptureWindow'')', 'DeploymentId', 'ProcessId', 'beta-ui.request', 'beta-ui.response', 'deployment-manifest.json', 'appJarSha256', 'hs-script-beta', 'Invoke-HsScriptBetaWindowCapture')) {
+foreach ($required in @('ValidateSet(''ShowLog'', ''CaptureWindow'')', 'DeploymentId', 'ProcessId', 'beta-ui.request', 'beta-ui.response', 'deployment-manifest.json', 'appJarSha256', 'hs-script-beta', 'Invoke-HsScriptBetaWindowCapture', 'Get-HsScriptBetaCommandLineStatus', 'Assert-HsScriptBetaAcknowledgement', 'commandLineStatus -eq ''MISMATCH''', 'commandLineAvailable')) {
     if (-not $command.Contains($required)) { throw "Beta UI command lacks identity/operation contract: $required" }
+}
+if ($command -notmatch 'Assert-HsScriptBetaAcknowledgement[\s\S]*?Get-CimInstance Win32_Process') {
+    throw 'Production consumer must require the fresh app-side identity proof before its post-command OS PID/start-time check.'
 }
 foreach ($required in @('GetWindowThreadProcessId', 'PrintWindow', 'IsWindowVisible', 'bitmap.Save(outputPath', 'ownerPid != expectedPid')) {
     if (-not $module.Contains($required)) { throw "Exact-window capture contract missing: $required" }
@@ -30,6 +33,40 @@ $realShapeManifest = [pscustomobject][ordered]@{
 }
 $embeddedBuildInfo = [ordered]@{ version = 'v4.16.883-local-20261202-010229PST'; artifactId = 'hs-script-app'; channel = 'beta'; buildTimestampPacific = '2026-12-02T01:02:29-08:00' }
 Assert-HsScriptBetaBuildIdentity -Manifest $realShapeManifest -BuildInfo $embeddedBuildInfo
+$expectedJar = Join-Path $env:TEMP 'Hearthstone Script Beta\hs-script-beta.jar'
+if ((Get-HsScriptBetaCommandLineStatus -CommandLine '' -JarPath $expectedJar) -cne 'UNAVAILABLE') {
+    throw 'An elevated JVM with blank CIM CommandLine must continue to the app-side identity handshake.'
+}
+if ((Get-HsScriptBetaCommandLineStatus -CommandLine "javaw.exe -jar `"$expectedJar`"" -JarPath $expectedJar) -cne 'MATCH') {
+    throw 'A visible command line for the manifest JAR should pass the OS preflight.'
+}
+if ((Get-HsScriptBetaCommandLineStatus -CommandLine 'javaw.exe -jar C:\stale\old.jar' -JarPath $expectedJar) -cne 'MISMATCH') {
+    throw 'A visible command line for a different JAR must remain rejected.'
+}
+$ack = [ordered]@{
+    requestId = 'fresh-request'; accepted = 'true'; processId = '9876'; deploymentId = $realShapeManifest.deploymentId
+    buildVersion = $embeddedBuildInfo.version; artifactId = $embeddedBuildInfo.artifactId
+    buildTimestampPacific = $realShapeManifest.buildTimestampPacific; appJarSha256 = $realShapeManifest.appJarSha256
+}
+Assert-HsScriptBetaAcknowledgement -Response $ack -RequestId 'fresh-request' -ProcessId 9876 -DeploymentId $realShapeManifest.deploymentId -Manifest $realShapeManifest -BuildInfo $embeddedBuildInfo
+foreach ($mutation in @(
+    @{ field = 'requestId'; value = 'stale-request' },
+    @{ field = 'processId'; value = '9875' },
+    @{ field = 'deploymentId'; value = 'wrong-deployment' },
+    @{ field = 'buildVersion'; value = 'old-version' },
+    @{ field = 'artifactId'; value = 'wrong-artifact' },
+    @{ field = 'buildTimestampPacific'; value = 'old-build' },
+    @{ field = 'appJarSha256'; value = ('b' * 64) }
+)) {
+    $badAck = @{}; foreach ($key in $ack.Keys) { $badAck[$key] = $ack[$key] }; $badAck[$mutation.field] = $mutation.value
+    $rejectedAck = $false
+    try { Assert-HsScriptBetaAcknowledgement -Response $badAck -RequestId 'fresh-request' -ProcessId 9876 -DeploymentId $realShapeManifest.deploymentId -Manifest $realShapeManifest -BuildInfo $embeddedBuildInfo } catch { $rejectedAck = $true }
+    if (-not $rejectedAck) { throw "Unsafe acknowledgement mutation was accepted: $($mutation.field)" }
+}
+$negativeAck = @{}; foreach ($key in $ack.Keys) { $negativeAck[$key] = $ack[$key] }; $negativeAck.accepted = 'false'; $negativeAck.reason = 'runtime-identity-unavailable'
+$negativeAckRejected = $false
+try { Assert-HsScriptBetaAcknowledgement -Response $negativeAck -RequestId 'fresh-request' -ProcessId 9876 -DeploymentId $realShapeManifest.deploymentId -Manifest $realShapeManifest -BuildInfo $embeddedBuildInfo } catch { $negativeAckRejected = $true }
+if (-not $negativeAckRejected) { throw 'An app-side rejection must not be accepted as identity proof.' }
 $mismatchRejected = $false
 $mismatchedBuildInfo = [ordered]@{ version = $embeddedBuildInfo.version; artifactId = $embeddedBuildInfo.artifactId; channel = $embeddedBuildInfo.channel }
 $mismatchedBuildInfo['buildTimestampPacific'] = 'wrong'
@@ -65,4 +102,4 @@ try {
     Remove-Module beta-ui-window-capture -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $tempDir -Recurse -Force
 }
-Write-Output 'BetaUiCommand.Tests: PASS (Beta PID/deployment binding, two operations, exact HWND owner/title, explicit screenshot write, deploy packaging)'
+Write-Output 'BetaUiCommand.Tests: PASS (blank elevated CommandLine requires in-app identity proof; stale/wrong PID/deployment/JAR rejected; exact HWND owner/title and deployment packaging)'

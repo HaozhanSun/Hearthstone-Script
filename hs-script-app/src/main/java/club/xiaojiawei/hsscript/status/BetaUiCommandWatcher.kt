@@ -51,17 +51,17 @@ object BetaUiCommandWatcher {
         val reject = if (runtime == null) "runtime-identity-unavailable" else BetaUiCommandPolicy.validate(
             request,
             ProcessHandle.current().pid(),
-            runtime,
+            runtime.deploymentId,
             System.currentTimeMillis(),
         )
         if (reject != null) {
-            write(BetaUiCommandResponse(request.requestId, false, reject, ProcessHandle.current().pid(), runtime.orEmpty()))
+            write(response(request.requestId, false, reject, runtime))
             return
         }
         Platform.runLater {
             val stage = WindowUtil.getStage(WindowEnum.MAIN)
             if (stage == null) {
-                write(BetaUiCommandResponse(request.requestId, false, "beta-window-unavailable", ProcessHandle.current().pid(), runtime!!))
+                write(response(request.requestId, false, "beta-window-unavailable", runtime))
                 return@runLater
             }
             stage.show()
@@ -70,21 +70,21 @@ object BetaUiCommandWatcher {
             if (request.operation == BetaUiCommandPolicy.SHOW_LOG) {
                 (WindowUtil.getController(WindowEnum.MAIN) as? MainController)?.showLogPanelFromCommand()
                     ?: run {
-                        write(BetaUiCommandResponse(request.requestId, false, "log-panel-controller-unavailable", ProcessHandle.current().pid(), runtime!!))
+                        write(response(request.requestId, false, "log-panel-controller-unavailable", runtime))
                         return@runLater
                     }
             }
             val hwnd = WindowUtil.getHWND(stage)
             if (hwnd == 0L) {
-                write(BetaUiCommandResponse(request.requestId, false, "beta-window-hwnd-unavailable", ProcessHandle.current().pid(), runtime!!))
+                write(response(request.requestId, false, "beta-window-hwnd-unavailable", runtime))
             } else {
-                write(BetaUiCommandResponse(request.requestId, true, "ok", ProcessHandle.current().pid(), runtime!!, hwnd, stage.title))
+                write(response(request.requestId, true, "ok", runtime, hwnd, stage.title))
             }
         }
     }
 
     /** Current app JAR must be the exact manifest artifact and checksum. */
-    private fun runtimeIdentity(): String? = runCatching {
+    private fun runtimeIdentity(): BetaUiRuntimeIdentity? = runCatching {
         if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return null
         val root = Path.of(ROOT_PATH).toRealPath()
         val manifestPath = root.resolve("deployment-manifest.json")
@@ -117,8 +117,37 @@ object BetaUiCommandWatcher {
         require(embedded.getProperty("artifactId") == BuildInfo.ARTIFACT_ID)
         require(embedded.getProperty("channel") == "beta")
         require(embedded.getProperty("buildTimestampPacific") == BuildInfo.BUILD_TIMESTAMP_PACIFIC)
-        manifest.path("deploymentId").asText().takeIf(String::isNotBlank)
+        val deploymentId = manifest.path("deploymentId").asText().takeIf(String::isNotBlank)
+            ?: error("manifest-deployment-id-missing")
+        BetaUiRuntimeIdentity(
+            deploymentId = deploymentId,
+            buildVersion = BuildInfo.VERSION,
+            artifactId = BuildInfo.ARTIFACT_ID,
+            buildTimestampPacific = BuildInfo.BUILD_TIMESTAMP_PACIFIC,
+            appJarSha256 = hash,
+        )
     }.getOrElse { log.warn(it) { "BETA_UI_COMMAND_IDENTITY_REJECTED reason=${it.message}" }; null }
+
+    private fun response(
+        requestId: String,
+        accepted: Boolean,
+        reason: String,
+        identity: BetaUiRuntimeIdentity?,
+        hwnd: Long? = null,
+        title: String? = null,
+    ) = BetaUiCommandResponse(
+        requestId = requestId,
+        accepted = accepted,
+        reason = reason,
+        processId = ProcessHandle.current().pid(),
+        deploymentId = identity?.deploymentId.orEmpty(),
+        hwnd = hwnd,
+        windowTitle = title,
+        buildVersion = identity?.buildVersion,
+        artifactId = identity?.artifactId,
+        buildTimestampPacific = identity?.buildTimestampPacific,
+        appJarSha256 = identity?.appJarSha256,
+    )
 
     private fun write(response: BetaUiCommandResponse) {
         val path = responsePath()

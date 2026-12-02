@@ -21,6 +21,36 @@ function Assert-HsScriptBetaBuildIdentity {
     }
 }
 
+function Get-HsScriptBetaCommandLineStatus {
+    param([AllowNull()][string]$CommandLine, [Parameter(Mandatory)][string]$JarPath)
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return 'UNAVAILABLE' }
+    $pattern = '(?i)(?:^|\s)-jar\s+"?' + [regex]::Escape($JarPath) + '"?(?:\s|$)'
+    if ($CommandLine -match $pattern) { return 'MATCH' }
+    return 'MISMATCH'
+}
+
+function Assert-HsScriptBetaAcknowledgement {
+    param(
+        [Parameter(Mandatory)][System.Collections.IDictionary]$Response,
+        [Parameter(Mandatory)][string]$RequestId,
+        [Parameter(Mandatory)][int]$ProcessId,
+        [Parameter(Mandatory)][string]$DeploymentId,
+        [Parameter(Mandatory)][object]$Manifest,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$BuildInfo
+    )
+    if ([string]$Response.requestId -cne $RequestId) { throw 'Beta UI acknowledgement request ID mismatch.' }
+    if ([string]$Response.accepted -ine 'true') { throw "Beta app rejected the UI command: $([string]$Response.reason)" }
+    if ([int]$Response.processId -ne $ProcessId -or [string]$Response.deploymentId -cne $DeploymentId) {
+        throw 'Beta UI acknowledgement PID/deployment identity mismatch.'
+    }
+    if ([string]$Response.buildVersion -cne [string]$BuildInfo['version'] -or
+        [string]$Response.artifactId -cne [string]$BuildInfo['artifactId'] -or
+        [string]$Response.buildTimestampPacific -cne [string]$Manifest.buildTimestampPacific -or
+        [string]$Response.appJarSha256 -cne [string]$Manifest.appJarSha256) {
+        throw 'Beta UI acknowledgement does not prove the manifest-selected embedded build.'
+    }
+}
+
 function Capture-HsScriptBetaWindowNative {
     param(
         [Parameter(Mandatory)][long]$WindowHandle,
@@ -96,4 +126,4 @@ function Invoke-HsScriptBetaWindowCapture {
     return $path
 }
 
-Export-ModuleMember -Function Assert-HsScriptBetaBuildIdentity, Invoke-HsScriptBetaWindowCapture
+Export-ModuleMember -Function Assert-HsScriptBetaBuildIdentity, Get-HsScriptBetaCommandLineStatus, Assert-HsScriptBetaAcknowledgement, Invoke-HsScriptBetaWindowCapture

@@ -16,6 +16,18 @@ data class BetaUiCommandResponse(
     val deploymentId: String,
     val hwnd: Long? = null,
     val windowTitle: String? = null,
+    val buildVersion: String? = null,
+    val artifactId: String? = null,
+    val buildTimestampPacific: String? = null,
+    val appJarSha256: String? = null,
+)
+
+data class BetaUiRuntimeIdentity(
+    val deploymentId: String,
+    val buildVersion: String,
+    val artifactId: String,
+    val buildTimestampPacific: String,
+    val appJarSha256: String,
 )
 
 object BetaUiCommandPolicy {
@@ -62,5 +74,9 @@ object BetaUiCommandCodec {
         "deploymentId=${response.deploymentId}",
         "hwnd=${response.hwnd ?: ""}",
         "windowTitle=${response.windowTitle.orEmpty()}",
+        "buildVersion=${response.buildVersion.orEmpty()}",
+        "artifactId=${response.artifactId.orEmpty()}",
+        "buildTimestampPacific=${response.buildTimestampPacific.orEmpty()}",
+        "appJarSha256=${response.appJarSha256.orEmpty()}",
     ).joinToString("\n", postfix = "\n")
 }

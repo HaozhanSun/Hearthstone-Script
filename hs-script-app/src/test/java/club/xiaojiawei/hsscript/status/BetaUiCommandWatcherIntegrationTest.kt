@@ -23,7 +23,7 @@ class BetaUiCommandWatcherIntegrationTest {
             assertEquals("beta-deploy-hash", request.deploymentId)
             assertNull(BetaUiCommandPolicy.validate(request, 7531, "beta-deploy-hash", 1))
 
-            val ack = BetaUiCommandResponse("abc", true, "ok", 7531, "beta-deploy-hash", 0x1234, "hs-script-beta")
+            val ack = BetaUiCommandResponse("abc", true, "ok", 7531, "beta-deploy-hash", 0x1234, "hs-script-beta", "v4.16.889", "hs-script-app", "2026-12-02T01:02:29-08:00", "a".repeat(64))
             Files.writeString(responsePath, BetaUiCommandCodec.encode(ack))
             val fields = Files.readString(responsePath).lineSequence().mapNotNull { line ->
                 val i = line.indexOf('='); if (i < 1) null else line.substring(0, i) to line.substring(i + 1)
@@ -34,6 +34,10 @@ class BetaUiCommandWatcherIntegrationTest {
             assertEquals("beta-deploy-hash", fields["deploymentId"])
             assertEquals("4660", fields["hwnd"])
             assertEquals("hs-script-beta", fields["windowTitle"])
+            assertEquals("v4.16.889", fields["buildVersion"])
+            assertEquals("hs-script-app", fields["artifactId"])
+            assertEquals("2026-12-02T01:02:29-08:00", fields["buildTimestampPacific"])
+            assertEquals("a".repeat(64), fields["appJarSha256"])
             assertTrue(Files.isRegularFile(requestPath) && Files.isRegularFile(responsePath))
         } finally {
             root.toFile().deleteRecursively()

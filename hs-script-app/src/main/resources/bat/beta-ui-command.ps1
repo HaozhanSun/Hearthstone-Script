@@ -24,13 +24,15 @@ $manifestJarName = [System.IO.Path]::GetFileName([string]$manifest.appJar)
 if ([System.IO.Path]::GetFileName($jarPath) -cne $manifestJarName) { throw 'Manifest appJar must name a single JAR in the Beta runtime root.' }
 $jarHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
 if ($jarHash -cne ([string]$manifest.appJarSha256).ToLowerInvariant()) { throw 'Beta JAR hash does not match its manifest.' }
+Import-Module (Join-Path $PSScriptRoot 'beta-ui-window-capture.psm1') -Force
 $process = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
 if ($null -eq $process -or [string]$process.Name -cne 'javaw.exe') { throw "Requested Beta PID is not a running javaw.exe: $ProcessId" }
 $startTime = (Get-Process -Id $ProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks
-$jarPattern = [regex]::Escape($jarPath)
-if ([string]$process.CommandLine -notmatch "(?i)(?:^|\s)-jar\s+`"?$jarPattern`"?(?:\s|$)") {
+$commandLineStatus = Get-HsScriptBetaCommandLineStatus -CommandLine ([string]$process.CommandLine) -JarPath $jarPath
+if ($commandLineStatus -eq 'MISMATCH') {
     throw 'Requested PID is not running the manifest-selected Beta JAR.'
 }
+$commandLineAvailable = $commandLineStatus -eq 'MATCH'
 $zip = [System.IO.Compression.ZipFile]::OpenRead($jarPath)
 try {
     $entry = $zip.GetEntry('build.info')
@@ -39,7 +41,6 @@ try {
     try { $buildInfo = @{}; foreach ($line in ($reader.ReadToEnd() -split "`r?`n")) { if ($line -match '^([^=]+)=(.*)$') { $buildInfo[$Matches[1]] = $Matches[2] } } }
     finally { $reader.Dispose() }
 } finally { $zip.Dispose() }
-Import-Module (Join-Path $PSScriptRoot 'beta-ui-window-capture.psm1') -Force
 Assert-HsScriptBetaBuildIdentity -Manifest $manifest -BuildInfo $buildInfo
 $requestId = [guid]::NewGuid().ToString('N')
 $requestPath = Join-Path $root 'beta-ui.request'
@@ -69,15 +70,13 @@ while ([DateTimeOffset]::UtcNow -lt $deadline) {
     Start-Sleep -Milliseconds 100
 }
 if ($null -eq $response) { throw "Beta UI command timed out; PID $ProcessId did not acknowledge the request." }
-if ([string]$response.accepted -ine 'true') { throw "Beta app rejected the UI command: $([string]$response.reason)" }
-if ([int]$response.processId -ne $ProcessId -or [string]$response.deploymentId -cne $DeploymentId) {
-    throw 'Beta UI acknowledgement identity mismatch.'
-}
+Assert-HsScriptBetaAcknowledgement -Response $response -RequestId $requestId -ProcessId $ProcessId -DeploymentId $DeploymentId -Manifest $manifest -BuildInfo $buildInfo
 $processAfter = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
 if ($null -eq $processAfter -or [string]$processAfter.Name -cne 'javaw.exe' -or
     (Get-Process -Id $ProcessId -ErrorAction Stop).StartTime.ToUniversalTime().Ticks -ne $startTime) {
     throw 'Beta PID exited or was reused during the command.'
 }
+if (-not $commandLineAvailable) { Write-Verbose 'Elevated process command line unavailable; exact in-app build identity and PID-bound acknowledgement verified.' }
 if ($Operation -eq 'ShowLog') {
     Write-Output "Beta log panel shown (PID=$ProcessId deployment=$DeploymentId)."
     return
