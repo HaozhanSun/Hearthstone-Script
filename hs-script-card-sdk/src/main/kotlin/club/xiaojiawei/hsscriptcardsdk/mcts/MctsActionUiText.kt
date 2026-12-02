@@ -5,6 +5,7 @@ import club.xiaojiawei.hsscriptcardsdk.bean.AttackAction
 import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.PowerAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TurnOverAction
+import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import club.xiaojiawei.hsscriptcardsdk.util.CardDBUtil
 import club.xiaojiawei.hsscriptcardsdk.util.CardIdentityCatalog
 import java.util.concurrent.ConcurrentHashMap
@@ -19,7 +20,12 @@ object MctsActionUiText {
         if (action === TurnOverAction) return "结束回合"
         return when (action) {
             is PlayAction -> "出牌：${cardName(action)}"
-            is AttackAction -> if (action.targetIsHero) "攻击敌方英雄" else "攻击：${cardName(action)}"
+            is AttackAction -> when {
+                action.targetIsHero -> "攻击敌方英雄"
+                action.creator?.cardType === CardTypeEnum.HERO -> "攻击"
+                action.creator?.cardType === CardTypeEnum.MINION -> "攻击：${cardName(action)}"
+                else -> "攻击"
+            }
             is PowerAction -> "使用技能或地标"
             else -> "执行本回合动作"
         }

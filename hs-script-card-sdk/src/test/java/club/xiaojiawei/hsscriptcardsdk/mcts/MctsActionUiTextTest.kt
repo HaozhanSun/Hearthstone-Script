@@ -4,6 +4,7 @@ import club.xiaojiawei.hsscriptcardsdk.bean.AttackAction
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
+import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import club.xiaojiawei.hsscriptcardsdk.util.CardDBUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -44,7 +45,7 @@ class MctsActionUiTextTest {
 
     @Test
     fun `attacks name the target or visible minion without engine details`() {
-        val minion = Card(TestCardAction()).apply { cardId = "GVG_075"; entityId = "77"; entityName = "船载火炮" }
+        val minion = Card(TestCardAction()).apply { cardId = "GVG_075"; entityId = "77"; entityName = "船载火炮"; cardType = CardTypeEnum.MINION }
         val heroAttack = AttackAction({}, {}, minion, targetIsHero = true)
         val minionAttack = AttackAction({}, {}, minion, targetEntityId = "88", targetIsHero = false)
 
@@ -53,5 +54,24 @@ class MctsActionUiTextTest {
         assertEquals("攻击：船载火炮", text)
         assertFalse(text.contains("GVG_075"))
         assertFalse(text.contains("88"))
+    }
+
+    @Test
+    fun `hero attacks never expose the hero name`() {
+        val hero = Card(TestCardAction()).apply {
+            cardId = "HERO_01"
+            entityId = "hero-entity-73"
+            entityName = "征服者安海尔德"
+            cardType = CardTypeEnum.HERO
+        }
+
+        val attackMinion = AttackAction({}, {}, hero, targetEntityId = "enemy-minion-9", targetIsHero = false)
+        val attackHero = AttackAction({}, {}, hero, targetEntityId = "enemy-hero-2", targetIsHero = true)
+
+        assertEquals("攻击", MctsActionUiText.describe(attackMinion))
+        assertEquals("攻击敌方英雄", MctsActionUiText.describe(attackHero))
+        assertFalse(MctsActionUiText.describe(attackMinion).orEmpty().contains("征服者安海尔德"))
+        assertFalse(MctsActionUiText.describe(attackMinion).orEmpty().contains("HERO_01"))
+        assertFalse(MctsActionUiText.describe(attackMinion).orEmpty().contains("hero-entity-73"))
     }
 }
