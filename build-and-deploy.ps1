@@ -65,6 +65,9 @@ $diagnosticRetentionSource = Join-Path $projectRoot 'hs-script-app\src\main\reso
 $deploymentContractSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\deployment-contract.ps1'
 $betaSelectorCommandSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\set-beta-selector.ps1'
 $betaSelectorCommandTest = Join-Path $projectRoot 'hs-script-app\src\test\resources\bat\BetaSelectorCommand.Tests.ps1'
+$betaUiCommandSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\beta-ui-command.ps1'
+$betaUiCaptureModuleSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\beta-ui-window-capture.psm1'
+$betaUiCommandTest = Join-Path $projectRoot 'hs-script-app\src\test\resources\bat\BetaUiCommand.Tests.ps1'
 $paddleXConfigUtilsSource = Join-Path $projectRoot 'paddlex-config-utils.ps1'
 $betaDeploymentProcessUtilsSource = Join-Path $projectRoot 'beta-deployment-process-utils.ps1'
 $manifestPath = Join-Path $runtimeRoot 'deployment-manifest.json'
@@ -92,6 +95,11 @@ if ($Channel -eq 'beta') {
     if (-not (Test-Path -LiteralPath $betaSelectorCommandTest -PathType Leaf)) {
         throw "Required Beta selector command test is missing: $betaSelectorCommandTest"
     }
+    foreach ($requiredBetaUiFile in @($betaUiCommandSource, $betaUiCaptureModuleSource, $betaUiCommandTest)) {
+        if (-not (Test-Path -LiteralPath $requiredBetaUiFile -PathType Leaf)) {
+            throw "Required Beta UI command source/test is missing: $requiredBetaUiFile"
+        }
+    }
 }
 if ($Channel -eq 'beta' -and -not $SkipTests) {
     $pwsh = Get-Command pwsh -ErrorAction SilentlyContinue
@@ -102,6 +110,8 @@ if ($Channel -eq 'beta' -and -not $SkipTests) {
     if ($LASTEXITCODE -ne 0) { throw "Beta diagnostic-root contract test failed with exit code $LASTEXITCODE" }
     & $pwsh.Source -NoProfile -NonInteractive -File $betaSelectorCommandTest
     if ($LASTEXITCODE -ne 0) { throw "Beta selector command contract test failed with exit code $LASTEXITCODE" }
+    & $pwsh.Source -NoProfile -NonInteractive -File $betaUiCommandTest
+    if ($LASTEXITCODE -ne 0) { throw "Beta UI command contract test failed with exit code $LASTEXITCODE" }
 }
 $runtimeGate = $null
 trap {
@@ -240,7 +250,7 @@ Write-Output "BUILD_TIMESTAMP_PACIFIC=$buildTimestampPacific"
 
 $mavenBaseArgs = @('-f', $pomPath, '-pl', 'hs-script-app', '-am', '-Pjvm', '-Djava.version=24', '-Dproject.build.outputTimestamp=0', "-Dbuild-channel=$Channel")
 if (-not $SkipTests) {
-    $testArgs = $mavenBaseArgs + @('-DforkCount=0', '-Dtest=AbstractLogListenerTest,CardTimingPolicyTest,CardIdentityCoverageTest,ParsedCardActionFactoryTest,MonteCarloTreeNodeDeferredActionTest,MctsDecisionExplanationTest,MctsReplayTraceTest,MctsRootDecisionTelemetryTest,MctsRoundScreenshotTest,SurrenderPolicyTest,MandatoryRankSurrenderRecoveryPolicyTest,MandatoryRankSurrenderGuardTest,GameUtilSurrenderGuardTest,ScreenWatchdogTest,ScreenStateRecoveryTest,ScreenStateRoiSelectorTest,ScreenRecoveryFocusRetryPolicyTest,UnknownStateScreenshotTest,TurnEndActionGuardTest,PirateDemonHunterMctsExperimentModelTest,PirateWarriorMctsGoldenScenarioTest,PirateWarriorMctsModelTest,PirateWarriorOfflineReplayTest,ElementalMageMctsStrategyTest,WildOnlyMctsStrategyModeTest,CasualStrategyCatalogRankPolicyTest,DebugRunLeaseTest,DebugRunHardCapSupervisorTest,DebugRunUiContractTest,BuildChannelUiContractTest,ActionDispatchGateTest,LifecycleTraceTest,NoProgressWatchdogTest,BetaPowerLogNoProgressRestartPolicyTest,IdleWatchdogRestartLaunchIntegrationTest,MulliganRankDispatchBarrierTest,RankEligibilityPolicyTest,CurrentRankDetectorCancellationTest,NeverSurrenderPolicyTest,BetaNeverSurrenderOverrideTest,MulliganRankPreflightTest,StartupModeEntryDispatchPolicyTest,StuckScreenUnblockCallsiteIntegrationTest,TerminalResultDismissalFixtureTest,TerminalResultSequenceControllerTest,TerminalCleanupIncidentFixtureTest,GameResultScreenshotTest,ResultPageEvidencePolicyTest,CardBackRewardOverlayRecoveryTest,EventQuestOverlayRecoveryPolicyTest,StartupQuestOverlayDismissPolicyTest,BetaStartupFailureRecoveryPolicyTest,LiveMissingGameRecoveryPolicyTest,MissingGameRestartDispatchTest,MouseUtilFocusGateTest,SeasonRankAwardRecoveryDispatchTest,MatchmakingGuardPolicyTest,MatchmakingSearchRecoveryTest,MatchmakingDialogRecoveryPolicyTest,BetaCandidateScreenWatchdogTest,BetaCandidateScreenRecoveryIntegrationTest,BetaCandidateRestartFencePolicyTest,ScreenRecoveryCaptureAuthorityTest,StartupDeckModeNavigationIntegrationTest,TournamentModeConfirmationTest,DeckSelectionDispatchPolicyTest,DeckSelectionInputPermitTest,RuntimeSelectionSnapshotTest,DeckStrategyManagerSelectionTest,InstanceIdentityIsolationTest,ScheduleOverrideLogGateTest,StartupRunWindowTest,WorkTimeJitterTest,WorkTimeRuleSetTest,WorkTimeRuleTest,GlobalHotkeyListenerTest,UiLogFormatterTest,DiagnosticLogRateLimiterTest,DiagnosticRetentionTest,DailySummaryStoreTest,DurableTelemetryArchiveTest,RecordDaoGameNumberTest,GameExecutionTelemetryTest,MainStatisticsSnapshotTest,BetaSelectorCommandPolicyTest,BetaSelectorCommandIntegrationTest,BetaSelectorRuntimeSelectionApplyPolicyTest,BetaManualTestStartConsumerTest,BetaManualTestDeckSelectionPermitTest,StartupInputReadinessTest', '-Dsurefire.failIfNoSpecifiedTests=false', 'test')
+    $testArgs = $mavenBaseArgs + @('-DforkCount=0', '-Dtest=AbstractLogListenerTest,CardTimingPolicyTest,CardIdentityCoverageTest,ParsedCardActionFactoryTest,MonteCarloTreeNodeDeferredActionTest,MctsDecisionExplanationTest,MctsActionUiTextTest,MctsReplayTraceTest,MctsRootDecisionTelemetryTest,MctsRoundScreenshotTest,SurrenderPolicyTest,MandatoryRankSurrenderRecoveryPolicyTest,MandatoryRankSurrenderGuardTest,GameUtilSurrenderGuardTest,ScreenWatchdogTest,ScreenStateRecoveryTest,ScreenStateRoiSelectorTest,ScreenRecoveryFocusRetryPolicyTest,UnknownStateScreenshotTest,TurnEndActionGuardTest,PirateDemonHunterMctsExperimentModelTest,PirateWarriorMctsGoldenScenarioTest,PirateWarriorMctsModelTest,PirateWarriorOfflineReplayTest,ElementalMageMctsStrategyTest,WildOnlyMctsStrategyModeTest,CasualStrategyCatalogRankPolicyTest,DebugRunLeaseTest,DebugRunHardCapSupervisorTest,DebugRunUiContractTest,BuildChannelUiContractTest,ActionDispatchGateTest,LifecycleTraceTest,NoProgressWatchdogTest,BetaPowerLogNoProgressRestartPolicyTest,IdleWatchdogRestartLaunchIntegrationTest,MulliganRankDispatchBarrierTest,RankEligibilityPolicyTest,CurrentRankDetectorCancellationTest,NeverSurrenderPolicyTest,BetaNeverSurrenderOverrideTest,MulliganRankPreflightTest,StartupModeEntryDispatchPolicyTest,StuckScreenUnblockCallsiteIntegrationTest,TerminalResultDismissalFixtureTest,TerminalResultSequenceControllerTest,TerminalCleanupIncidentFixtureTest,GameResultScreenshotTest,ResultPageEvidencePolicyTest,CardBackRewardOverlayRecoveryTest,EventQuestOverlayRecoveryPolicyTest,StartupQuestOverlayDismissPolicyTest,BetaStartupFailureRecoveryPolicyTest,LiveMissingGameRecoveryPolicyTest,MissingGameRestartDispatchTest,MouseUtilFocusGateTest,SeasonRankAwardRecoveryDispatchTest,MatchmakingGuardPolicyTest,MatchmakingSearchRecoveryTest,MatchmakingDialogRecoveryPolicyTest,BetaCandidateScreenWatchdogTest,BetaCandidateScreenRecoveryIntegrationTest,BetaCandidateRestartFencePolicyTest,ScreenRecoveryCaptureAuthorityTest,StartupDeckModeNavigationIntegrationTest,TournamentModeConfirmationTest,DeckSelectionDispatchPolicyTest,DeckSelectionInputPermitTest,RuntimeSelectionSnapshotTest,DeckStrategyManagerSelectionTest,InstanceIdentityIsolationTest,ScheduleOverrideLogGateTest,StartupRunWindowTest,WorkTimeJitterTest,WorkTimeRuleSetTest,WorkTimeRuleTest,GlobalHotkeyListenerTest,UiLogFormatterTest,MainLayoutTest,DiagnosticLogRateLimiterTest,DiagnosticRetentionTest,DailySummaryStoreTest,DurableTelemetryArchiveTest,RecordDaoGameNumberTest,GameExecutionTelemetryTest,MainStatisticsSnapshotTest,BetaUiCommandPolicyTest,BetaUiCommandWatcherIntegrationTest,BetaSelectorCommandPolicyTest,BetaSelectorCommandIntegrationTest,BetaSelectorRuntimeSelectionApplyPolicyTest,BetaManualTestStartConsumerTest,BetaManualTestDeckSelectionPermitTest,StartupInputReadinessTest', '-Dsurefire.failIfNoSpecifiedTests=false', 'test')
     Write-Output 'TARGETED_TESTS=enabled'
     & $mavenWrapper @testArgs
     if ($LASTEXITCODE -ne 0) { throw "Targeted regression tests failed with exit code $LASTEXITCODE" }
@@ -370,6 +380,8 @@ try {
     Copy-Item -LiteralPath $channelConfigPath -Destination (Join-Path $runtimeRoot 'release-channel.json') -Force
     if ($Channel -eq 'beta') {
         Copy-Item -LiteralPath $betaSelectorCommandSource -Destination (Join-Path $runtimeRoot 'set-beta-selector.ps1') -Force
+        Copy-Item -LiteralPath $betaUiCommandSource -Destination (Join-Path $runtimeRoot 'beta-ui-command.ps1') -Force
+        Copy-Item -LiteralPath $betaUiCaptureModuleSource -Destination (Join-Path $runtimeRoot 'beta-ui-window-capture.psm1') -Force
     }
 } finally {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }

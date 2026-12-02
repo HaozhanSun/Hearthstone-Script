@@ -817,6 +817,15 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             selectionMode = selectionMode,
             selectedAction = selectedRootAction?.let(::describeAction),
             runnerUpAction = rankedSelectedActions.getOrNull(1)?.let(::describeAction),
+            selectedActionUi = MctsActionUiText.describe(selectedRootAction),
+            runnerUpActionUi = MctsActionUiText.describe(rankedSelectedActions.getOrNull(1)),
+            selectedReasonUi = if (selectedRootAction is PlayAction) when (selectionMode) {
+                "GLOBAL_TURN_PLAN" -> "本回合计划收益最高"
+                "TERMINAL_STATE_SCORE" -> "完整计划评分最高"
+                "ROOT_LEGAL_ACTION_FALLBACK" -> "合法动作兜底选择"
+                else -> "搜索优先选择"
+            } else null,
+            selectedPlanNextActionUi = MctsActionUiText.describe(finalResult.getOrNull(1)?.applyAction),
             runnerUpReasonCode = when {
                 rankedSelectedActions.size > 1 -> runnerUpReasonCode
                 selectedRootAction == null && rootNode.actions.any { it !== TurnOverAction } -> "NO_RUNNER_UP_EVIDENCE"

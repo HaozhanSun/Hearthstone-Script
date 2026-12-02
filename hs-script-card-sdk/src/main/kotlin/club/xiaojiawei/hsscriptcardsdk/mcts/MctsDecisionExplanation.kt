@@ -6,6 +6,10 @@ data class MctsDecisionExplanation(
     val selectionMode: String,
     val selectedAction: String?,
     val runnerUpAction: String?,
+    val selectedActionUi: String? = null,
+    val runnerUpActionUi: String? = null,
+    val selectedReasonUi: String? = null,
+    val selectedPlanNextActionUi: String? = null,
     val runnerUpReasonCode: String,
     val selectedPlanNextAction: String?,
     val runnerUpPlanNextAction: String?,
@@ -34,19 +38,39 @@ data class MctsDecisionExplanation(
         "llmUsed" to false,
     )
 
-    fun toUiLine(): String = buildString {
+    fun toUiLine(): String = toUiLines().joinToString("\n")
+
+    /** Preserve the pre-Beta-release display outside the requested Beta UI. */
+    fun toLegacyUiLine(): String = buildString {
         append("MCTS_DECISION_EXPLANATION MCTS决策[${selectionMode}] #1选中=${selectedAction ?: "无可执行动作"}")
         append("；#2候选=${runnerUpAction ?: if (runnerUpReasonCode == "NO_SECOND_LEGAL_CANDIDATE") "无第二个合法候选" else "无可验证的第二候选"}")
-        append("；未选原因=${reasonText(runnerUpReasonCode)}")
+        append("；未选原因=${legacyReasonText(runnerUpReasonCode)}")
         if (selectedPlanNextAction != null) append("；所选计划后续动作=$selectedPlanNextAction")
         if (runnerUpPlanNextAction != null) append("；次优计划后续动作=$runnerUpPlanNextAction")
-        if (currentPlanActionIndex != null && currentPlanActionIndex > 1) {
-            append("；本次执行所选计划第${currentPlanActionIndex}步=$currentPlanAction")
-        }
         if (filteredAlternativeCount > 0) append("；另有${filteredAlternativeCount}个过滤项见决策日志")
     }
 
+    /** UI-safe text uses only labels captured from the actual selected actions. */
+    fun toUiLines(): List<String> = buildList {
+        val selected = selectedActionUi ?: "本回合动作"
+        add(if (selectedReasonUi.isNullOrBlank()) selected else "$selected — $selectedReasonUi")
+        if (runnerUpActionUi != null) {
+            add("备选：$runnerUpActionUi — ${reasonText(runnerUpReasonCode)}")
+        } else {
+            add("备选：没有可验证的备选")
+        }
+        selectedPlanNextActionUi?.let { add("后续动作：$it") }
+    }
+
     private fun reasonText(code: String): String = when (code) {
+        "LOWER_GLOBAL_PLAN_COMPARATOR_RANK" -> "计划排序较低"
+        "LOWER_VISITS_VALUE_COMPARATOR_RANK" -> "搜索排序靠后"
+        "LOWER_TERMINAL_PATH_COMPARATOR_RANK" -> "终局评分排序靠后"
+        "LOWER_FALLBACK_COMPARATOR_RANK" -> "兜底比较排序靠后"
+        else -> "没有可验证的未选原因"
+    }
+
+    private fun legacyReasonText(code: String): String = when (code) {
         "LOWER_GLOBAL_PLAN_COMPARATOR_RANK" -> "全局计划比较排序较低"
         "LOWER_VISITS_VALUE_COMPARATOR_RANK" -> "访问次数/价值比较排序较低"
         "LOWER_TERMINAL_PATH_COMPARATOR_RANK" -> "完整路径终局分比较排序较低或平分靠后"

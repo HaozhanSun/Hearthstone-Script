@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscript.initializer
 
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscript.status.BetaUiCommandWatcher
 import club.xiaojiawei.hsscript.status.PluginManager.loadAllPlugins
 import club.xiaojiawei.hsscript.status.BetaSelectorCommandWatcher
 import club.xiaojiawei.hsscript.status.StrategyRefreshCommandWatcher
@@ -21,6 +22,7 @@ class PluginInitializer : AbstractInitializer() {
             StrategyRefreshCommandWatcher.start()
             BetaSelectorCommandWatcher.start()
         }
+        BetaUiCommandWatcher.start()
     }
 
 }

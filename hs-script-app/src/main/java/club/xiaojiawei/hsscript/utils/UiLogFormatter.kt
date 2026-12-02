@@ -1,5 +1,7 @@
 package club.xiaojiawei.hsscript.utils
 
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import java.io.File
 import java.net.URI
 import java.nio.file.Paths
@@ -104,11 +106,13 @@ object UiLogFormatter {
         }.getOrNull()
     }
 
-    fun format(message: String?): String {
+    fun format(message: String?, releaseChannel: String = BuildInfo.RELEASE_CHANNEL): String {
         val raw = message?.trim().orEmpty()
         if (raw.isEmpty()) return ""
 
         return when {
+            raw.startsWith("MCTS_DECISION_EXPLANATION ") && BuildChannel.identityToken(releaseChannel) == "beta" ->
+                raw.removePrefix("MCTS_DECISION_EXPLANATION ").trim()
             raw.startsWith("SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED") ->
                 "检测到赛季奖励页面，请手动关闭后恢复脚本。"
             raw.startsWith("MATCHMAKING_WRONG_MODE_NOTICE") ->
