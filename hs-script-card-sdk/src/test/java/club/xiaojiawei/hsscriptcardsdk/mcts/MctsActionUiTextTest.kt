@@ -4,6 +4,7 @@ import club.xiaojiawei.hsscriptcardsdk.bean.AttackAction
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
+import club.xiaojiawei.hsscriptcardsdk.util.CardDBUtil
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -19,6 +20,26 @@ class MctsActionUiTextTest {
         assertEquals("出牌：未识别卡牌", safeUnknown)
         assertFalse(safeUnknown.contains("NEW_999"))
         assertFalse(safeUnknown.contains("9912"))
+    }
+
+    @Test
+    fun `id-only card uses its local database name in the selected action line`() {
+        val databaseName = CardDBUtil.queryCardById("SW_028").firstOrNull()?.name
+        assertEquals("开进码头", databaseName)
+        val idOnlyQuest = Card(TestCardAction()).apply {
+            cardId = "SW_028"
+            entityId = "71"
+            entityName = "UNKNOWN ENTITY [cardType=INVALID]"
+        }
+
+        val line = MctsActionUiText.describe(PlayAction({}, {}, idOnlyQuest)).orEmpty()
+
+        assertEquals("出牌：开进码头", line)
+        assertFalse(line.contains("SW_028"))
+        assertFalse(line.contains("71"))
+        assertFalse(line.contains("cost", ignoreCase = true))
+        assertFalse(line.contains("entity", ignoreCase = true))
+        assertFalse(line.contains("GLOBAL_TURN_PLAN"))
     }
 
     @Test
