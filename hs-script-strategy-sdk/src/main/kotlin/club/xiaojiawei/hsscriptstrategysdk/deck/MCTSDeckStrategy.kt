@@ -22,6 +22,7 @@ import club.xiaojiawei.hsscriptcardsdk.mcts.MonteCarloTreeSearch
 import club.xiaojiawei.hsscriptcardsdk.mcts.CardTimingPolicy
 import club.xiaojiawei.hsscriptcardsdk.mcts.CoinActionPolicy
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionModel
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionExplanation
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsReplayTrace
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsLethalTelemetry
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsActionOrderPhase
@@ -453,6 +454,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             val start = System.currentTimeMillis()
             try {
                 val mctsArg = mctsArgList[i]
+                var currentDecisionExplanation: MctsDecisionExplanation? = null
                 val arg =
                     MCTSArg(
                         mctsArg.endMillisTime + execTime,
@@ -467,6 +469,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         mctsArg.experimentalTurnBudgetMillis,
                         mctsArg.experimentalActionBudgetMillis,
                         mctsArg.rootSelectionPolicy,
+                        { currentDecisionExplanation = it },
                     )
                 if (arg.debugName.isNotBlank()) {
                     log.info {
@@ -525,6 +528,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                                 "phase" to i + 1,
                                 "action" to describeAction(applyAction),
                                 "reason" to "live-legality-changed-before-dispatch",
+                                "decisionExplanation" to currentDecisionExplanation?.toRecord(),
                             ),
                         )
                         continueCurrent = true
@@ -541,9 +545,17 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                             "action" to describeAction(applyAction),
                             "pathLength" to bestNodes.size,
                             "pathIndex" to bestNodes.indexOf(action) + 1,
+                            "decisionExplanation" to explanationForActualAction(applyAction, currentDecisionExplanation)?.toRecord(),
                             "stateBefore" to before,
                         ),
                     )
+                    if (applyAction is PlayAction) {
+                        val explanation = explanationForActualAction(applyAction, currentDecisionExplanation)
+                        log.info {
+                            explanation?.let { "${it.toUiLine()}；已派发出牌=${describeAction(applyAction)}" }
+                                ?: "MCTS决策说明不可用；已派发出牌=${describeAction(applyAction)}；原因=搜索未提供可验证的选择证据"
+                        }
+                    }
                     waitForPreDispatchAnimation(arg.decisionModel, applyAction, war, "legacy")
                     applyAction.exec.accept(war)
                     MctsReplayTrace.record(
@@ -598,6 +610,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
         val unconfirmedRetryCounts = mutableMapOf<String, Int>()
         var emptySearchRescans = 0
         var immediateLocationRetries = 0
+        var currentDecisionExplanation: MctsDecisionExplanation? = null
         val immediateLocationFence = ImmediateLocationFenceState()
         val blockedCreatorIds = suppressedExperimentalCreatorIds().toMutableSet()
         val blockedCardIds = suppressedExperimentalCardIds().toMutableSet()
@@ -649,7 +662,9 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 template.experimentalTurnBudgetMillis,
                 template.experimentalActionBudgetMillis,
                 template.rootSelectionPolicy,
+                { currentDecisionExplanation = it },
             )
+            currentDecisionExplanation = null
             val planningStartedAt = System.nanoTime()
             val path = search.searchBestNode(war, arg)
                 .filter { it.applyAction !is EmptyAction }
@@ -985,6 +1000,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "phaseFenceBefore" to phaseFence.snapshot(),
                     "screenshotBefore" to beforeScreenshot,
                     "path" to path.map { describeAction(it.applyAction) },
+                    "decisionExplanation" to currentDecisionExplanation?.toRecord(),
                     "stateBefore" to before,
                 ),
             )
@@ -1055,6 +1071,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "stateChangedImmediately" to (stateFingerprint(war) != before),
                         "stateBefore" to before,
                         "stateAfter" to stateFingerprint(war),
+                        "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
                     ),
                 )
                 waitForBlindeyeJudgeAnimation(action)
@@ -1112,8 +1129,14 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "screenshotAfterUnconfirmed" to unconfirmedScreenshot,
                         "stateBefore" to before,
                         "stateAfter" to stateFingerprint(war),
+                        "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
                     ),
                 )
+                if (action is PlayAction) {
+                    log.warn {
+                        "MCTS行动未获状态确认；出牌=${describeAction(action)}；decisionId=${currentDecisionExplanation?.decisionId ?: "unavailable"}"
+                    }
+                }
                 val creatorId = action.creator?.entityId?.takeIf { it.isNotBlank() }
                 if (creatorId != null) {
                     val retryAttempt = unconfirmedRetryCounts[creatorId] ?: 0
@@ -1227,8 +1250,19 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "stateChanged" to (stateFingerprint(war) != before),
                     "stateBefore" to before,
                     "stateAfter" to stateFingerprint(war),
+                    "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
                 ),
             )
+            if (action is PlayAction) {
+                val explanation = explanationForActualAction(action, currentDecisionExplanation)
+                if (explanation != null) {
+                    log.info { "${explanation.toUiLine()}；已确认出牌=${describeAction(action)}" }
+                } else {
+                    log.info {
+                        "MCTS决策说明不可用；已确认出牌=${describeAction(action)}；原因=搜索未提供可验证的选择证据"
+                    }
+                }
+            }
         }
         MctsReplayTrace.record(
             war,
@@ -1329,6 +1363,32 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
     private fun describeActionCard(card: club.xiaojiawei.hsscriptcardsdk.bean.Card): String {
         val displayName = card.entityName.ifBlank { "UNKNOWN" }
         return "${card.cardId.ifBlank { "NO_ID" }}:$displayName(cost=${card.cost},entity=${card.entityId})"
+    }
+
+    private fun explanationForActualAction(
+        action: Action,
+        explanation: MctsDecisionExplanation?,
+    ): MctsDecisionExplanation? {
+        explanation ?: return null
+        val actual = describeAction(action)
+        if (explanation.selectedAction == actual) return explanation
+        val planIndex = explanation.selectedPlanPath.indexOf(actual)
+        if (planIndex >= 0) {
+            return explanation.copy(currentPlanAction = actual, currentPlanActionIndex = planIndex + 1)
+        }
+        // A controller-side fresh-live fallback superseded the search result.
+        // Preserve that fact without inventing a runner-up for the recovery choice.
+        return explanation.copy(
+            selectionMode = "LIVE_ACTION_RECOVERY",
+            selectedAction = actual,
+            runnerUpAction = null,
+            runnerUpReasonCode = "NO_RUNNER_UP_EVIDENCE",
+            selectedPlanNextAction = null,
+            runnerUpPlanNextAction = null,
+            selectedPlanPath = listOf(actual),
+            currentPlanAction = actual,
+            currentPlanActionIndex = 1,
+        )
     }
 
     private fun describeAction(action: Action): String {

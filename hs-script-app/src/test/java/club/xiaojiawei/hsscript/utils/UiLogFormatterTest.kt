@@ -339,4 +339,15 @@ class UiLogFormatterTest {
         assertTrue(message.startsWith("等级策略 · 触发投降"))
         assertTrue(message.contains("rank-unresolved-without-legendary"))
     }
+
+    @Test
+    fun `Beta pane admits concise deterministic MCTS card explanations`() {
+        val line = "MCTS_DECISION_EXPLANATION MCTS决策[GLOBAL_TURN_PLAN] " +
+            "#1选中=打出(TOY_518:宝藏经销商)；#2候选=打出(COIN:幸运币)；未选原因=完整计划排序较低"
+        val appender = ExtraLogAppender()
+
+        assertTrue(UiLogFormatter.isMctsDecisionExplanation(line))
+        assertTrue(appender.shouldShowInUi(line, Level.INFO_INT, betaNoiseReduction = true))
+        assertTrue(UiLogFormatter.format(line).contains("#2候选=打出(COIN"))
+    }
 }
