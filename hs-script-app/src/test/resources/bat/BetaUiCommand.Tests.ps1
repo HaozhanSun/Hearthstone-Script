@@ -19,6 +19,22 @@ foreach ($required in @('ValidateSet(''ShowLog'', ''CaptureWindow'')', 'Deployme
 foreach ($required in @('GetWindowThreadProcessId', 'PrintWindow', 'IsWindowVisible', 'bitmap.Save(outputPath', 'ownerPid != expectedPid')) {
     if (-not $module.Contains($required)) { throw "Exact-window capture contract missing: $required" }
 }
+if ($command.Contains('$manifest.version')) { throw 'Beta UI command must not require a version field absent from the deployment manifest.' }
+if (-not $command.Contains('Assert-HsScriptBetaBuildIdentity')) { throw 'Beta UI command must validate the embedded build identity using the shared policy.' }
+Import-Module $modulePath -Force
+$realShapeManifest = [pscustomobject][ordered]@{
+    schema = 1; releaseChannel = 'beta'; runtimeDirectoryName = 'Hearthstone Script Beta'
+    deploymentId = 'hs-script_v4.16.883-local-20261202-010229PST.jar|0123456789abcdef'
+    buildTimestampPacific = '2026-12-02T01:02:29-08:00'
+    appJar = 'hs-script_v4.16.883-local-20261202-010229PST.jar'; appJarSha256 = ('a' * 64)
+}
+$embeddedBuildInfo = [ordered]@{ version = 'v4.16.883-local-20261202-010229PST'; artifactId = 'hs-script-app'; channel = 'beta'; buildTimestampPacific = '2026-12-02T01:02:29-08:00' }
+Assert-HsScriptBetaBuildIdentity -Manifest $realShapeManifest -BuildInfo $embeddedBuildInfo
+$mismatchRejected = $false
+$mismatchedBuildInfo = [ordered]@{ version = $embeddedBuildInfo.version; artifactId = $embeddedBuildInfo.artifactId; channel = $embeddedBuildInfo.channel }
+$mismatchedBuildInfo['buildTimestampPacific'] = 'wrong'
+try { Assert-HsScriptBetaBuildIdentity -Manifest $realShapeManifest -BuildInfo $mismatchedBuildInfo } catch { $mismatchRejected = $true }
+if (-not $mismatchRejected) { throw 'Manifest/build.info timestamp mismatch must be rejected.' }
 foreach ($required in @('BetaUiCommandPolicy.validate', 'ProcessHandle.current().pid()', 'runtimeIdentity()', 'showLogPanelFromCommand')) {
     if (-not $watcher.Contains($required)) { throw "App-side command identity/dispatch contract missing: $required" }
 }
@@ -27,7 +43,6 @@ if ($deploy -notmatch 'betaUiCommandSource' -or $deploy -notmatch 'betaUiCommand
     throw 'Checked-in Beta release path does not package and deploy the UI command.'
 }
 
-Import-Module $modulePath -Force
 $tempDir = Join-Path ([System.IO.Path]::GetTempPath()) ("beta-ui-capture-contract-" + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $tempDir | Out-Null
 try {

@@ -1,5 +1,26 @@
 Set-StrictMode -Version Latest
 
+function Assert-HsScriptBetaBuildIdentity {
+    param(
+        [Parameter(Mandatory)][object]$Manifest,
+        [Parameter(Mandatory)][System.Collections.IDictionary]$BuildInfo
+    )
+    foreach ($field in @('releaseChannel', 'runtimeDirectoryName', 'deploymentId', 'buildTimestampPacific', 'appJar', 'appJarSha256')) {
+        if ([string]::IsNullOrWhiteSpace([string]$Manifest.$field)) { throw "Beta manifest is missing required identity field: $field" }
+    }
+    foreach ($field in @('channel', 'version', 'artifactId', 'buildTimestampPacific')) {
+        if (-not $BuildInfo.Contains($field) -or [string]::IsNullOrWhiteSpace([string]$BuildInfo[$field])) {
+            throw "Embedded Beta build.info is missing required identity field: $field"
+        }
+    }
+    if ([string]$Manifest.releaseChannel -cne 'beta' -or
+        [string]$Manifest.runtimeDirectoryName -cne 'Hearthstone Script Beta' -or
+        [string]$BuildInfo['channel'] -cne [string]$Manifest.releaseChannel -or
+        [string]$BuildInfo['buildTimestampPacific'] -cne [string]$Manifest.buildTimestampPacific) {
+        throw 'Manifest and embedded Beta build identity do not match.'
+    }
+}
+
 function Capture-HsScriptBetaWindowNative {
     param(
         [Parameter(Mandatory)][long]$WindowHandle,
@@ -75,4 +96,4 @@ function Invoke-HsScriptBetaWindowCapture {
     return $path
 }
 
-Export-ModuleMember -Function Invoke-HsScriptBetaWindowCapture
+Export-ModuleMember -Function Assert-HsScriptBetaBuildIdentity, Invoke-HsScriptBetaWindowCapture
