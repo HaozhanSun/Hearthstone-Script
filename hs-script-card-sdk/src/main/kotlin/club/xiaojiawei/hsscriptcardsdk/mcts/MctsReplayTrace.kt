@@ -3,6 +3,7 @@ package club.xiaojiawei.hsscriptcardsdk.mcts
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptcardsdk.bean.Action
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
@@ -39,12 +40,29 @@ object MctsReplayTrace {
 
     /** Stable fields shared by dispatch and outcome records for one chosen root action. */
     fun actionOutcomeDetails(node: MonteCarloTreeNode, outcome: String): Map<String, Any?> =
-        linkedMapOf(
-            "decisionId" to node.rootDecisionId,
+        actionOutcomeDetails(listOf(node), node.applyAction, outcome)
+
+    /**
+     * Action outcome evidence must follow the action that will actually be
+     * dispatched. A live-scan fallback can replace an empty/EndTurn search
+     * result, so the search path may be empty or may describe a different
+     * action. Only attach the MCTS decision identity when its root action is
+     * the exact action selected by the controller.
+     */
+    fun actionOutcomeDetails(
+        path: List<MonteCarloTreeNode>,
+        selectedAction: Action,
+        outcome: String,
+    ): Map<String, Any?> {
+        val selectedNode = path.firstOrNull()?.takeIf { it.applyAction === selectedAction }
+        return linkedMapOf(
+            "decisionId" to selectedNode?.rootDecisionId,
             "outcome" to outcome,
-            "creatorCardId" to node.applyAction.creator?.cardId,
-            "creatorEntityId" to node.applyAction.creator?.entityId,
+            "creatorCardId" to selectedAction.creator?.cardId,
+            "creatorEntityId" to selectedAction.creator?.entityId,
+            "selectionSource" to if (selectedNode == null) "LIVE_FALLBACK" else "MCTS_PATH",
         )
+    }
 
     /**
      * Optional app-layer bridge for visual evidence. The card SDK cannot

@@ -999,7 +999,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 war,
                 "action_dispatched",
                 "experimental MCTS selected and dispatched one receding-horizon action",
-                MctsReplayTrace.actionOutcomeDetails(path.first(), "DISPATCHED") + mapOf(
+                MctsReplayTrace.actionOutcomeDetails(path, action, "DISPATCHED") + mapOf(
                     "strategy" to name(),
                     "cycle" to cycle,
                     "step" to actionCount + 1,
@@ -1068,7 +1068,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     war,
                     "action_dispatch_returned",
                     "experimental action callback returned",
-                    MctsReplayTrace.actionOutcomeDetails(path.first(), "CALLBACK_RETURNED") + mapOf(
+                    MctsReplayTrace.actionOutcomeDetails(path, action, "CALLBACK_RETURNED") + mapOf(
                         "strategy" to name(),
                         "cycle" to cycle,
                         "step" to actionCount + 1,
@@ -1128,7 +1128,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     war,
                     "action_unconfirmed",
                     "no observable state change arrived before the bounded re-plan deadline",
-                    MctsReplayTrace.actionOutcomeDetails(path.first(), "UNCONFIRMED") + mapOf(
+                    MctsReplayTrace.actionOutcomeDetails(path, action, "UNCONFIRMED") + mapOf(
                         "strategy" to name(),
                         "step" to actionCount,
                         "action" to describeAction(action),
@@ -1247,7 +1247,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 war,
                 "action_confirmed",
                 "Power.log/state fingerprint confirmed the dispatched action",
-                MctsReplayTrace.actionOutcomeDetails(path.first(), "CONFIRMED") + mapOf(
+                MctsReplayTrace.actionOutcomeDetails(path, action, "CONFIRMED") + mapOf(
                     "strategy" to name(),
                     "cycle" to cycle,
                     "step" to actionCount,

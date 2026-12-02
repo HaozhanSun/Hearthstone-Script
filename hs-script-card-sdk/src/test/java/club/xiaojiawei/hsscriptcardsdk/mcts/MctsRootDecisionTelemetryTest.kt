@@ -4,11 +4,13 @@ import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
 import club.xiaojiawei.hsscriptcardsdk.bean.MctsRootSelectionPolicy
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
+import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import java.nio.file.Files
+import java.util.function.Consumer
 import java.util.function.Function
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -152,6 +154,36 @@ class MctsRootDecisionTelemetryTest {
             assertEquals("DISPATCHED", dispatch["outcome"])
             assertEquals("CONFIRMED", confirmed["outcome"])
             assertEquals("UNCONFIRMED", unconfirmed["outcome"])
+            assertEquals("MCTS_PATH", dispatch["selectionSource"])
+
+            val liveFallback = PlayAction(Consumer {}, Consumer {}, minion(
+                "TEST_LIVE_FALLBACK",
+                "Live fallback minion",
+                "live-fallback-entity",
+                1,
+            ))
+            val fallbackOutcomes = listOf("DISPATCHED", "CALLBACK_RETURNED", "UNCONFIRMED", "CONFIRMED")
+                .map { outcome ->
+                    MctsReplayTrace.actionOutcomeDetails(emptyList(), liveFallback, outcome)
+                }
+            assertEquals(listOf("DISPATCHED", "CALLBACK_RETURNED", "UNCONFIRMED", "CONFIRMED"),
+                fallbackOutcomes.map { it["outcome"] })
+            assertTrue(fallbackOutcomes.all { it["decisionId"] == null })
+            assertTrue(fallbackOutcomes.all { it["selectionSource"] == "LIVE_FALLBACK" })
+            assertTrue(fallbackOutcomes.all { it["creatorCardId"] == "TEST_LIVE_FALLBACK" })
+            assertTrue(fallbackOutcomes.all { it["creatorEntityId"] == "live-fallback-entity" })
+
+            // A non-empty search path can still contain EndTurn when a fresh
+            // live scan replaces it. Never attribute that fallback to the
+            // unrelated search decision.
+            val mismatchedFallback = MctsReplayTrace.actionOutcomeDetails(
+                result,
+                liveFallback,
+                "DISPATCHED",
+            )
+            assertEquals(null, mismatchedFallback["decisionId"])
+            assertEquals("LIVE_FALLBACK", mismatchedFallback["selectionSource"])
+
             MctsReplayTrace.record(
                 war,
                 "action_dispatched",
