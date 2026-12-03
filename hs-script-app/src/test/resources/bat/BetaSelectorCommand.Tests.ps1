@@ -12,7 +12,7 @@ $controllerPath = Join-Path $PSScriptRoot '..\..\..\main\java\club\xiaojiawei\hs
 if (-not (Test-Path -LiteralPath $controllerPath -PathType Leaf)) { throw "Main controller missing: $controllerPath" }
 $controllerSource = Get-Content -LiteralPath $controllerPath -Raw
 foreach ($required in @(
-    "ValidateSet('CASUAL')",
+    "ValidateSet('CASUAL', 'WILD')",
     'ElementalMageMcts',
     'PirateWarriorMcts',
     'PirateDemonHunterMcts',
@@ -83,3 +83,67 @@ if ($prepareMode -lt 0 -or $publishStrategy -lt 0 -or $prepareMode -gt $publishS
     throw 'Beta selector must prioritize requested mode before publishing the strategy to the controller listener'
 }
 Write-Output 'BetaSelectorCommand.Tests: PASS (allowlist, manifest identity, atomic request, acknowledgement, no launch/config mutation)'
+
+# Exercise the helper against an isolated synthetic Beta runtime and verify
+# that WILD is only a selector request bound to the manifest/JAR identity.
+$fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hs-beta-wild-selector-" + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
+$job = $null
+try {
+    $fixtureJar = Join-Path $fixtureRoot 'fixture.jar'
+    Add-Type -AssemblyName System.IO.Compression
+    $archive = [System.IO.Compression.ZipFile]::Open($fixtureJar, [System.IO.Compression.ZipArchiveMode]::Create)
+    try {
+        $entry = $archive.CreateEntry('build.info')
+        $writer = [System.IO.StreamWriter]::new($entry.Open())
+        try { $writer.Write("version=4.16.test`nbuildTimestampPacific=2026-12-02 12:00:00 PST`nartifactId=hs-script-app`nchannel=beta`n") }
+        finally { $writer.Dispose() }
+    } finally { $archive.Dispose() }
+    @{
+        releaseChannel = 'beta'
+        runtimeDirectoryName = 'Hearthstone Script Beta'
+        deploymentId = 'fixture.jar|fixture-sha'
+        appJar = 'fixture.jar'
+        buildTimestampPacific = '2026-12-02 12:00:00 PST'
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $fixtureRoot 'deployment-manifest.json') -Encoding UTF8
+
+    $job = Start-Job -ScriptBlock {
+        param($helper, $root)
+        & $helper -Mode WILD -Strategy ElementalMageMcts -RuntimeRoot $root -ManualTestLease -TimeoutSeconds 5
+    } -ArgumentList $sourcePath, $fixtureRoot
+    $requestPath = Join-Path $fixtureRoot 'beta-selector.request'
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(5)
+    while (-not (Test-Path -LiteralPath $requestPath -PathType Leaf) -and [DateTimeOffset]::UtcNow -lt $deadline) {
+        Start-Sleep -Milliseconds 25
+    }
+    if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) { throw 'WILD selector helper did not publish its IPC request' }
+    $requestFields = @{}
+    foreach ($line in (Get-Content -LiteralPath $requestPath)) {
+        $separator = $line.IndexOf('=')
+        if ($separator -gt 0) { $requestFields[$line.Substring(0, $separator)] = $line.Substring($separator + 1) }
+    }
+    if ($requestFields.runMode -cne 'WILD' -or $requestFields.operation -cne 'SELECT' -or
+        $requestFields.strategyId -cne 'e71234fa-12-elemental-mage-mcts-v1-2-9b1f-4d29-8f4f' -or
+        $requestFields.channel -cne 'beta' -or $requestFields.deploymentId -cne 'fixture.jar|fixture-sha' -or
+        [string]::IsNullOrWhiteSpace($requestFields.manualTestLeaseExpiresAtEpochMs)) {
+        throw 'WILD request did not retain exact Beta identity, allowlisted strategy, and bounded manual lease'
+    }
+    @(
+        'schema=1', "requestId=$($requestFields.requestId)", 'accepted=true', 'reason=accepted',
+        'channel=beta', 'version=4.16.test', 'buildTimestampPacific=2026-12-02 12:00:00 PST',
+        'artifactId=hs-script-app', 'deploymentId=fixture.jar|fixture-sha', 'runMode=WILD',
+        "strategyId=$($requestFields.strategyId)", 'strategyName=Elemental Mage MCTS',
+        'state=USER_DEFAULT', 'manualTestLeaseState=ACTIVE',
+        "manualTestLeaseExpiresAtEpochMs=$($requestFields.manualTestLeaseExpiresAtEpochMs)", 'paused=true'
+    ) -join "`n" | Set-Content -LiteralPath (Join-Path $fixtureRoot 'beta-selector.response') -Encoding UTF8
+    $completed = Wait-Job -Job $job -Timeout 5
+    if ($null -eq $completed -or $job.State -ne 'Completed') {
+        Receive-Job -Job $job -ErrorAction SilentlyContinue | Out-Null
+        throw 'WILD selector helper failed to accept the exact-identity acknowledgement'
+    }
+    Receive-Job -Job $job -ErrorAction Stop | Out-Null
+    Write-Output 'BetaSelectorCommand.Tests: PASS (WILD IPC identity, strategy, bounded lease, selector-only operation)'
+} finally {
+    if ($null -ne $job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
+    if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+}

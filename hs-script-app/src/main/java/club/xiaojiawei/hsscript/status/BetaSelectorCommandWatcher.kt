@@ -136,7 +136,9 @@ object BetaSelectorCommandWatcher {
         beginManualTestLease = { request ->
             val expiresAt = request.manualTestLeaseExpiresAtEpochMs
                 ?: error("manual-test-lease-expiry-required")
-            if (!DeckStrategyManager.beginBetaManualTestSelection(request.requestId, expiresAt, request.strategyId)) {
+            if (!DeckStrategyManager.beginBetaManualTestSelection(
+                    request.requestId, expiresAt, request.strategyId, RunModeEnum.valueOf(request.runMode),
+                )) {
                 error("manual-test-lease-active-or-strategy-not-loaded")
             }
         },
@@ -215,7 +217,7 @@ object BetaSelectorCommandWatcher {
             scheduleOverrideActive = snapshot.fromSchedule,
             manualTestLeaseActive = manualLeaseActive,
             manualTestLeaseExpiresAtEpochMs = manualLease.second,
-            manualTestLeaseRunMode = snapshot.runMode?.name.takeIf { manualLeaseActive },
+            manualTestLeaseRunMode = DeckStrategyManager.betaManualTestSelectionRunMode().takeIf { manualLeaseActive },
             manualTestLeaseStrategyId = snapshot.strategyId.takeIf { manualLeaseActive },
             manualTestStartAvailable = DeckStrategyManager.betaManualTestSelectionStartAvailable(),
         )

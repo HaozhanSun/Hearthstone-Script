@@ -76,7 +76,7 @@ object BetaSelectorCommandPolicy {
         if (request.operation == BetaSelectorOperation.RESUME_MANUAL_TEST ||
             request.operation == BetaSelectorOperation.PAUSE_MANUAL_TEST
         ) {
-            if (request.runMode != BetaSelectorAllowlist.CASUAL_MODE) {
+            if (request.runMode !in BetaSelectorAllowlist.runModes) {
                 return Decision(false, "run-mode-not-allowlisted")
             }
             if (request.strategyId !in BetaSelectorAllowlist.strategyIds) {
@@ -84,8 +84,9 @@ object BetaSelectorCommandPolicy {
             }
             val strategy = strategies.firstOrNull { it.id == request.strategyId }
                 ?: return Decision(false, "strategy-not-loaded")
-            if (RunModeEnum.CASUAL !in strategy.runModes) {
-                return Decision(false, "strategy-does-not-support-casual", strategy)
+            val requestedMode = RunModeEnum.valueOf(request.runMode)
+            if (requestedMode !in strategy.runModes) {
+                return Decision(false, "strategy-does-not-support-${request.runMode.lowercase()}", strategy)
             }
             if (!safeState.manualTestLeaseActive) {
                 return Decision(false, "manual-test-lease-required", strategy)
@@ -122,7 +123,7 @@ object BetaSelectorCommandPolicy {
         if (safeState.manualTestLeaseActive) {
             return Decision(false, "manual-test-lease-active")
         }
-        if (request.runMode != BetaSelectorAllowlist.CASUAL_MODE) {
+        if (request.runMode !in BetaSelectorAllowlist.runModes) {
             return Decision(false, "run-mode-not-allowlisted")
         }
         if (request.strategyId !in BetaSelectorAllowlist.strategyIds) {
@@ -130,8 +131,9 @@ object BetaSelectorCommandPolicy {
         }
         val strategy = strategies.firstOrNull { it.id == request.strategyId }
             ?: return Decision(false, "strategy-not-loaded")
-        if (RunModeEnum.CASUAL !in strategy.runModes) {
-            return Decision(false, "strategy-does-not-support-casual")
+        val requestedMode = RunModeEnum.valueOf(request.runMode)
+        if (requestedMode !in strategy.runModes) {
+            return Decision(false, "strategy-does-not-support-${request.runMode.lowercase()}")
         }
         if (!safeState.paused) return Decision(false, "paused-required", strategy)
         if (safeState.working) return Decision(false, "working")
@@ -250,13 +252,14 @@ class BetaSelectorCommandService(
                     beginManualTestLease(request)
                     manualLeaseStarted = true
                 }
-                applySelection(RunModeEnum.CASUAL, strategy)
+                val requestedMode = RunModeEnum.valueOf(request.runMode)
+                applySelection(requestedMode, strategy)
                 val after = readback()
                 val leaseMatches = request.manualTestLeaseExpiresAtEpochMs == null ||
                     after.manualTestLeaseState == BetaSelectorManualLeaseState.ACTIVE &&
                     after.manualTestLeaseExpiresAtEpochMs == request.manualTestLeaseExpiresAtEpochMs
                 if (!leaseMatches || after.identity != identity ||
-                    after.runMode != RunModeEnum.CASUAL.name ||
+                    after.runMode != requestedMode.name ||
                     after.strategyId != strategy.id ||
                     after.state != RuntimeSelectionState.USER_DEFAULT.name
                 ) {

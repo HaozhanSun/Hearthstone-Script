@@ -13,9 +13,9 @@ class BetaSelectorCommandIntegrationTest {
         "beta", "4.16.838-local", "2026-11-28 03:00:00 PST", "hs-script-app", "beta.jar|abcdef0123456789",
     )
     private val catalog = listOf(
-        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID, "Elemental Mage MCTS", setOf(RunModeEnum.CASUAL)),
-        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID, "海盗战", setOf(RunModeEnum.CASUAL)),
-        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.PIRATE_DEMON_HUNTER_MCTS_ID, "海盗瞎", setOf(RunModeEnum.CASUAL)),
+        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID, "Elemental Mage MCTS", setOf(RunModeEnum.CASUAL, RunModeEnum.WILD)),
+        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID, "海盗战", setOf(RunModeEnum.CASUAL, RunModeEnum.WILD)),
+        BetaSelectorStrategyDescriptor(BetaSelectorAllowlist.PIRATE_DEMON_HUNTER_MCTS_ID, "海盗瞎", setOf(RunModeEnum.CASUAL, RunModeEnum.WILD)),
     )
 
     private fun request(
@@ -75,6 +75,52 @@ class BetaSelectorCommandIntegrationTest {
             assertEquals(target.id, response.readback.strategyId)
             assertEquals("CASUAL", response.readback.runMode)
         }
+    }
+
+    @Test
+    fun `Wild selector lease binds exact mode and strategy without starting gameplay`() {
+        val target = catalog.first()
+        var selectedMode: RunModeEnum? = null
+        var selectedStrategy: String? = null
+        var leaseRequest: BetaSelectorRequest? = null
+        var applications = 0
+        var resumes = 0
+        val leaseExpiry = System.currentTimeMillis() + 5L * 60L * 1000L
+        val service = BetaSelectorCommandService(
+            expectedIdentity = { identity },
+            safeState = ::state,
+            strategies = { catalog },
+            beginManualTestLease = { leaseRequest = it },
+            resumeManualTest = { resumes++ },
+            applySelection = { mode, strategy ->
+                applications++
+                selectedMode = mode
+                selectedStrategy = strategy.id
+            },
+            readback = {
+                BetaSelectorReadback(
+                    identity, selectedMode?.name, selectedStrategy, target.name,
+                    RuntimeSelectionState.USER_DEFAULT.name,
+                    if (leaseRequest != null) BetaSelectorManualLeaseState.ACTIVE else BetaSelectorManualLeaseState.NONE,
+                    leaseRequest?.manualTestLeaseExpiresAtEpochMs,
+                )
+            },
+        )
+        val response = service.handle(request(
+            "wild-selection",
+            target.id,
+            runMode = BetaSelectorAllowlist.WILD_MODE,
+            manualTestLeaseExpiresAtEpochMs = leaseExpiry,
+        ))
+
+        assertTrue(response.accepted)
+        assertEquals(identity, response.readback.identity)
+        assertEquals(RunModeEnum.WILD.name, response.readback.runMode)
+        assertEquals(target.id, response.readback.strategyId)
+        assertEquals(RunModeEnum.WILD.name, leaseRequest?.runMode)
+        assertEquals(target.id, leaseRequest?.strategyId)
+        assertEquals(1, applications)
+        assertEquals(0, resumes, "SELECT must never start gameplay")
     }
 
     @Test

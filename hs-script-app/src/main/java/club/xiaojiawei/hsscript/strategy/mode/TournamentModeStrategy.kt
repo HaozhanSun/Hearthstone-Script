@@ -430,6 +430,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             return BetaManualTestDeckSelectionPermit.withPermit(
                 requestId = manualLease.requestId,
                 strategyId = deckStrategy.id(),
+                runMode = manualLease.runMode,
                 deckSlot = deckSlot,
                 pid = pid,
                 hwnd = hwnd.toString(),

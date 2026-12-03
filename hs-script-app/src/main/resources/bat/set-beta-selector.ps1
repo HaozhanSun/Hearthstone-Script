@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('CASUAL')]
+    [ValidateSet('CASUAL', 'WILD')]
     [string]$Mode = 'CASUAL',
     [ValidateSet('ElementalMageMcts', 'PirateWarriorMcts', 'PirateDemonHunterMcts')]
     [string]$Strategy = 'PirateWarriorMcts',

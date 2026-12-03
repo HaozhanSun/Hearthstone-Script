@@ -78,6 +78,7 @@ object DeckStrategyManager {
         val previousDefaultRunMode: String,
         val previousDefaultDeckStrategy: String,
         val targetDeckStrategy: DeckStrategy,
+        val targetRunMode: RunModeEnum,
         val targetRunModesBefore: Array<RunModeEnum>,
         var startConsumed: Boolean = false,
     )
@@ -219,9 +220,11 @@ object DeckStrategyManager {
         requestId: String,
         expiresAtEpochMs: Long,
         strategyId: String,
+        runMode: RunModeEnum,
     ): Boolean = synchronized(scheduleSelectionLock) {
         if (betaManualTestSelectionLease != null) return@synchronized false
         val targetStrategy = deckStrategies.find { it.id() == strategyId } ?: return@synchronized false
+        if (runMode !in targetStrategy.runModes) return@synchronized false
         betaManualTestSelectionLease = BetaManualTestSelectionLease(
             requestId = requestId,
             expiresAtEpochMs = expiresAtEpochMs,
@@ -230,6 +233,7 @@ object DeckStrategyManager {
             previousDefaultRunMode = ConfigUtil.getString(ConfigEnum.DEFAULT_RUN_MODE),
             previousDefaultDeckStrategy = ConfigUtil.getString(ConfigEnum.DEFAULT_DECK_STRATEGY),
             targetDeckStrategy = targetStrategy,
+            targetRunMode = runMode,
             targetRunModesBefore = targetStrategy.runModes.copyOf(),
         )
         betaManualTestSelectionRestorePending = false
@@ -307,6 +311,7 @@ object DeckStrategyManager {
         BetaManualTestDeckSelectionPermit.Lease(
             requestId = lease.requestId,
             strategyId = lease.targetDeckStrategy.id(),
+            runMode = lease.targetRunMode.name,
             expiresAtEpochMs = lease.expiresAtEpochMs,
             startReserved = true,
         )
@@ -319,7 +324,7 @@ object DeckStrategyManager {
     ): Boolean = synchronized(scheduleSelectionLock) {
         val lease = betaManualTestSelectionLease ?: return@synchronized false
         if (lease.startConsumed || nowEpochMs >= lease.expiresAtEpochMs) return@synchronized false
-        if (runMode != RunModeEnum.CASUAL.name || lease.targetDeckStrategy.id() != strategyId) return@synchronized false
+        if (runMode != lease.targetRunMode.name || lease.targetDeckStrategy.id() != strategyId) return@synchronized false
         if (currentRunModeProperty.get()?.name != runMode || currentDeckStrategyProperty.get()?.id() != strategyId) {
             return@synchronized false
         }
@@ -350,6 +355,10 @@ object DeckStrategyManager {
             BetaSelectorManualLeaseState.ACTIVE
         }
         state to lease.expiresAtEpochMs
+    }
+
+    internal fun betaManualTestSelectionRunMode(): String? = synchronized(scheduleSelectionLock) {
+        betaManualTestSelectionLease?.targetRunMode?.name
     }
 
     private fun betaManualTestSelectionHeldLocked(): Boolean = betaManualTestSelectionLease != null

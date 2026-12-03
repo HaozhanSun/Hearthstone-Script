@@ -16,6 +16,7 @@ internal object BetaManualTestDeckSelectionPermit {
     data class Lease(
         val requestId: String,
         val strategyId: String,
+        val runMode: String,
         val expiresAtEpochMs: Long,
         val startReserved: Boolean,
     )
@@ -47,6 +48,7 @@ internal object BetaManualTestDeckSelectionPermit {
     private data class Permit(
         val requestId: String,
         val strategyId: String,
+        val runMode: String,
         val deckSlot: Int,
         val pid: Int,
         val hwnd: String,
@@ -101,14 +103,15 @@ internal object BetaManualTestDeckSelectionPermit {
     fun <T> withPermit(
         requestId: String,
         strategyId: String,
+        runMode: String,
         deckSlot: Int,
         pid: Int,
         hwnd: String,
         nowEpochMs: Long,
         block: () -> T,
     ): T {
-        require(requestId.isNotBlank() && strategyId.isNotBlank() && deckSlot in 1..9 && pid > 0 && hwnd.isNotBlank())
-        val permit = Permit(requestId, strategyId, deckSlot, pid, hwnd, nowEpochMs)
+        require(requestId.isNotBlank() && strategyId.isNotBlank() && runMode in setOf("CASUAL", "WILD") && deckSlot in 1..9 && pid > 0 && hwnd.isNotBlank())
+        val permit = Permit(requestId, strategyId, runMode, deckSlot, pid, hwnd, nowEpochMs)
         check(current.compareAndSet(null, permit)) { "nested-manual-test-deck-selection-permit" }
         return try {
             block()
@@ -130,7 +133,7 @@ internal object BetaManualTestDeckSelectionPermit {
             permit.requestId == context.permitRequestId && permit.requestId == lease.requestId &&
             lease.startReserved && context.nowEpochMs < lease.expiresAtEpochMs &&
             context.strategyId == permit.strategyId && context.strategyId == lease.strategyId &&
-            context.configuredMode == "CASUAL" &&
+            context.configuredMode == permit.runMode && context.configuredMode == lease.runMode &&
             context.deckSlot == permit.deckSlot && context.deckSlot == context.expectedDeckSlot &&
             context.pid == permit.pid && context.hwnd == permit.hwnd &&
             context.exactWindowVerified && context.freshForegroundSelector &&
@@ -146,7 +149,7 @@ internal object BetaManualTestDeckSelectionPermit {
         return context.action == PAGE_ACTION && context.betaChannel &&
             !context.permitRequestId.isNullOrBlank() && context.permitRequestId == lease.requestId &&
             lease.startReserved && context.nowEpochMs < lease.expiresAtEpochMs &&
-            context.strategyId == lease.strategyId && context.configuredMode == "CASUAL" &&
+            context.strategyId == lease.strategyId && context.configuredMode == lease.runMode &&
             context.deckSlot in 1..9 && context.deckSlot == context.expectedDeckSlot &&
             context.pid != null && context.pid > 0 && !context.hwnd.isNullOrBlank() &&
             context.exactWindowVerified && context.freshForegroundSelector &&

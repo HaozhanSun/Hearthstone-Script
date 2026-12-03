@@ -35,4 +35,17 @@ class BetaSelectorRuntimeSelectionApplyPolicyTest {
         BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode(runModes, RunModeEnum.CASUAL)
         assertEquals(listOf(RunModeEnum.CASUAL, RunModeEnum.WILD), runModes.toList())
     }
+
+    @Test
+    fun `Wild selection moves WILD first for each allowlisted strategy`() {
+        val productionStrategies = listOf(
+            BetaSelectorAllowlist.ELEMENTAL_MAGE_MCTS_ID to arrayOf(RunModeEnum.CASUAL, RunModeEnum.WILD),
+            BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID to arrayOf(RunModeEnum.CASUAL, RunModeEnum.WILD),
+            BetaSelectorAllowlist.PIRATE_DEMON_HUNTER_MCTS_ID to arrayOf(RunModeEnum.CASUAL, RunModeEnum.WILD),
+        )
+        productionStrategies.forEach { (strategyId, modes) ->
+            BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode(modes, RunModeEnum.WILD)
+            assertEquals(listOf(RunModeEnum.WILD, RunModeEnum.CASUAL), modes.toList(), strategyId)
+        }
+    }
 }

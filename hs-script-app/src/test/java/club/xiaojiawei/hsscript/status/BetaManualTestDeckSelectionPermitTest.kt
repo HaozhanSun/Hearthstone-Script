@@ -44,7 +44,7 @@ class BetaManualTestDeckSelectionPermitTest {
     @Test
     fun `dispatch permit is transaction scoped and bound to lease window strategy and age`() {
         val base = validContext()
-        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", 1, 42, "hwnd-42", 10_000L) {
+        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", "CASUAL", 1, 42, "hwnd-42", 10_000L) {
             assertTrue(BetaManualTestDeckSelectionPermit.isValid(base))
             assertFalse(BetaManualTestDeckSelectionPermit.isValid(base.copy(permitRequestId = "other")))
             assertFalse(BetaManualTestDeckSelectionPermit.isValid(base.copy(pid = 43)))
@@ -60,7 +60,7 @@ class BetaManualTestDeckSelectionPermitTest {
     @Test
     fun `production input-worker consumer sequence authorizes exactly page then slot under current lease`() {
         val base = validContext()
-        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", 1, 42, "hwnd-42", 10_000L) {
+        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", "CASUAL", 1, 42, "hwnd-42", 10_000L) {
             val dispatched = mutableListOf<String>()
             assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
                 base.copy(action = BetaManualTestDeckSelectionPermit.SLOT_ACTION),
@@ -137,6 +137,7 @@ class BetaManualTestDeckSelectionPermitTest {
                 activeLease = BetaManualTestDeckSelectionPermit.Lease(
                     requestId = "pirate-warrior-request",
                     strategyId = strategyId,
+                    runMode = "CASUAL",
                     expiresAtEpochMs = 20_000L,
                     startReserved = true,
                 ),
@@ -154,6 +155,7 @@ class BetaManualTestDeckSelectionPermitTest {
             BetaManualTestDeckSelectionPermit.withPermit(
                 requestId = "pirate-warrior-request",
                 strategyId = strategyId,
+                runMode = "CASUAL",
                 deckSlot = 2,
                 pid = pid,
                 hwnd = hwnd,
@@ -182,7 +184,7 @@ class BetaManualTestDeckSelectionPermitTest {
     @Test
     fun `production consumer rejects expired identity focus and runtime fences`() {
         val base = validContext()
-        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", 1, 42, "hwnd-42", 10_000L) {
+        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", "CASUAL", 1, 42, "hwnd-42", 10_000L) {
             val invalid = listOf(
                 base.copy(nowEpochMs = 20_000L),
                 base.copy(nowEpochMs = 18_001L),
@@ -228,18 +230,41 @@ class BetaManualTestDeckSelectionPermitTest {
         ))
     }
 
-    private fun validContext() = BetaManualTestDeckSelectionPermit.Context(
+    @Test
+    fun `WILD selection permit is bound to WILD lease and runtime mode`() {
+        val wild = validContext("WILD")
+        assertTrue(BetaManualTestDeckSelectionPermit.allows(wild))
+        assertFalse(BetaManualTestDeckSelectionPermit.allows(wild.copy(configuredMode = "CASUAL")))
+        assertFalse(BetaManualTestDeckSelectionPermit.allows(wild.copy(
+            activeLease = wild.activeLease!!.copy(runMode = "CASUAL"),
+        )))
+        BetaManualTestDeckSelectionPermit.withPermit(
+            requestId = "request-1",
+            strategyId = "strategy-1",
+            runMode = "WILD",
+            deckSlot = 1,
+            pid = 42,
+            hwnd = "hwnd-42",
+            nowEpochMs = 10_000L,
+        ) {
+            assertTrue(BetaManualTestDeckSelectionPermit.isValid(wild))
+            assertFalse(BetaManualTestDeckSelectionPermit.isValid(wild.copy(configuredMode = "CASUAL")))
+        }
+    }
+
+    private fun validContext(mode: String = "CASUAL") = BetaManualTestDeckSelectionPermit.Context(
             action = BetaManualTestDeckSelectionPermit.PAGE_ACTION,
         betaChannel = true,
         permitRequestId = "request-1",
         activeLease = BetaManualTestDeckSelectionPermit.Lease(
             requestId = "request-1",
             strategyId = "strategy-1",
+            runMode = mode,
             expiresAtEpochMs = 20_000L,
             startReserved = true,
         ),
         strategyId = "strategy-1",
-        configuredMode = "CASUAL",
+        configuredMode = mode,
         deckSlot = 1,
         expectedDeckSlot = 1,
         pid = 42,

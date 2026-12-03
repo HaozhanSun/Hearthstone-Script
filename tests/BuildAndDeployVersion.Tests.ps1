@@ -145,6 +145,7 @@ $requiredFocusedRegressionTests = @(
     'ScreenRecoveryCaptureAuthorityTest',
     'WildOnlyMctsStrategyModeTest',
     'CasualStrategyCatalogRankPolicyTest',
+    'WildRankPreflightIntegrationTest',
     'StartupDeckModeNavigationIntegrationTest',
     'TournamentModeConfirmationTest',
     'DeckSelectionDispatchPolicyTest',
@@ -180,6 +181,11 @@ if ($deployScript -notmatch "set-beta-selector\.ps1") {
 }
 if ($deployScript -notmatch "BetaSelectorCommand\.Tests\.ps1") {
     throw 'Beta release preflight must run the selector command contract test'
+}
+$betaSelectorTest = [System.IO.File]::ReadAllText((Join-Path $root 'hs-script-app/src/test/resources/bat/BetaSelectorCommand.Tests.ps1'))
+if (-not $betaSelectorTest.Contains('-Mode WILD') -or
+    -not $betaSelectorTest.Contains('manualTestLeaseExpiresAtEpochMs')) {
+    throw 'Beta release selector contract must exercise the WILD request with its bounded manual lease'
 }
 if ($deployScript -notmatch "BetaUiCommand\.Tests\.ps1" -or
     $deployScript -notmatch "beta-ui-command\.ps1" -or

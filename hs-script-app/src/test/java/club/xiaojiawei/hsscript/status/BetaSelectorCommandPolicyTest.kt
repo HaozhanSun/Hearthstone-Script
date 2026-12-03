@@ -65,13 +65,15 @@ class BetaSelectorCommandPolicyTest {
     )
 
     @Test
-    fun `all three supported casual strategies are accepted only in exact idle beta state`() {
+    fun `allowlisted strategies accept Casual and Wild only in exact idle beta state`() {
         strategies.forEach { strategy ->
-            val decision = BetaSelectorCommandPolicy.evaluate(
-                request(strategyId = strategy.id), identity, safeState(), strategies,
-            )
-            assertTrue(decision.accepted, strategy.id)
-            assertEquals(strategy.id, decision.strategy?.id)
+            for (mode in BetaSelectorAllowlist.runModes) {
+                val decision = BetaSelectorCommandPolicy.evaluate(
+                    request(strategyId = strategy.id, runMode = mode), identity, safeState(), strategies,
+                )
+                assertTrue(decision.accepted, "${strategy.id} $mode")
+                assertEquals(strategy.id, decision.strategy?.id)
+            }
         }
     }
 
@@ -90,7 +92,7 @@ class BetaSelectorCommandPolicyTest {
             strategies,
         ).reason)
         assertEquals("run-mode-not-allowlisted", BetaSelectorCommandPolicy.evaluate(
-            request(runMode = "WILD"), identity, safeState(), strategies,
+            request(runMode = "STANDARD"), identity, safeState(), strategies,
         ).reason)
         assertEquals("strategy-not-allowlisted", BetaSelectorCommandPolicy.evaluate(
             request(strategyId = "arbitrary-id"), identity, safeState(), strategies,
@@ -124,6 +126,10 @@ class BetaSelectorCommandPolicyTest {
         val wildOnly = strategies.map { it.copy(runModes = setOf(RunModeEnum.WILD)) }
         assertEquals("strategy-does-not-support-casual", BetaSelectorCommandPolicy.evaluate(
             request(), identity, safeState(), wildOnly,
+        ).reason)
+        val casualOnly = strategies.map { it.copy(runModes = setOf(RunModeEnum.CASUAL)) }
+        assertEquals("strategy-does-not-support-wild", BetaSelectorCommandPolicy.evaluate(
+            request(runMode = BetaSelectorAllowlist.WILD_MODE), identity, safeState(), casualOnly,
         ).reason)
     }
 
@@ -278,6 +284,25 @@ class BetaSelectorCommandPolicyTest {
                 now,
             ).reason)
         }
+
+        val wildRequest = request(
+            runMode = BetaSelectorAllowlist.WILD_MODE,
+            operation = BetaSelectorOperation.RESUME_MANUAL_TEST,
+        )
+        assertTrue(BetaSelectorCommandPolicy.evaluate(
+            wildRequest,
+            identity,
+            leaseState.copy(manualTestLeaseRunMode = BetaSelectorAllowlist.WILD_MODE),
+            strategies,
+            now,
+        ).accepted)
+        assertEquals("manual-test-selection-mismatch", BetaSelectorCommandPolicy.evaluate(
+            wildRequest,
+            identity,
+            leaseState,
+            strategies,
+            now,
+        ).reason)
     }
 
     @Test

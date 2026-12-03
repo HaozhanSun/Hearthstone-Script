@@ -71,6 +71,20 @@ class RankEligibilityPolicyTest {
     }
 
     @Test
+    fun `fresh exact five or ten authorizes ordinary play while all other or unknown ranks surrender`() {
+        for (rank in listOf(5, 10)) {
+            assertTrue(evaluate(detection(rank = rank, capturedAtMs = now)).eligible, "fresh rank $rank")
+        }
+        for (rank in listOf(4, 6, 7, 9, 11, 20, null)) {
+            val decision = evaluate(detection(rank = rank, capturedAtMs = now))
+            assertFalse(decision.eligible, "rank $rank must route to the ineligible-rank policy")
+        }
+        assertFalse(evaluate(detection(rank = 10, capturedAtMs = now - 60_000L)).eligible,
+            "stale rank ten cannot authorize ordinary play")
+        assertFalse(evaluate(null).eligible, "unknown rank evidence must fail closed")
+    }
+
+    @Test
     fun `only exact numeric five or ten authorizes while nine and eleven stay denied`() {
         assertTrue(evaluate(detection(rank = 10, agreementCount = 1)).eligible)
         assertFalse(evaluate(detection(rank = 9, agreementCount = 1)).eligible)

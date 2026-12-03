@@ -14,6 +14,21 @@ if ($config.runtimeDirectoryName -ne 'Hearthstone Script Beta' -or
     throw 'Beta runtime, shortcut, or icon identity is incorrect'
 }
 
+$selectorHelper = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/resources/bat/set-beta-selector.ps1') -Raw
+$selectorCommand = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaSelectorCommand.kt') -Raw
+$selectorPolicy = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaSelectorCommandPolicy.kt') -Raw
+if (-not $selectorHelper.Contains("ValidateSet('CASUAL', 'WILD')") -or
+    -not $selectorCommand.Contains('const val CASUAL_MODE = "CASUAL"') -or
+    -not $selectorCommand.Contains('const val WILD_MODE = "WILD"') -or
+    -not $selectorCommand.Contains('setOf(CASUAL_MODE, WILD_MODE)') -or
+    -not $selectorPolicy.Contains('request.runMode !in BetaSelectorAllowlist.runModes')) {
+    throw 'Beta selector release contract does not explicitly allow only the supported Casual/WILD modes'
+}
+if (-not $selectorHelper.Contains('[string]$manifest.releaseChannel -cne ''beta''') -or
+    -not $selectorHelper.Contains('[string]$buildInfo.channel -cne ''beta''')) {
+    throw 'Beta WILD selector helper must remain bound to exact Beta manifest/JAR identity'
+}
+
 & (Join-Path $projectRoot '.github/scripts/verify-release-channel.ps1') -BranchName $config.branch | Out-Null
 
 # This test runs on Beta.  Validate the shared verifier's RC path with an

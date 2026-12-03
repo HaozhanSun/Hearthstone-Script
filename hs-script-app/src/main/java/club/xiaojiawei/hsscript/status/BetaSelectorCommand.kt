@@ -79,6 +79,8 @@ object BetaSelectorAllowlist {
     )
 
     const val CASUAL_MODE = "CASUAL"
+    const val WILD_MODE = "WILD"
+    val runModes: Set<String> = setOf(CASUAL_MODE, WILD_MODE)
 }
 
 object BetaSelectorOperation {
