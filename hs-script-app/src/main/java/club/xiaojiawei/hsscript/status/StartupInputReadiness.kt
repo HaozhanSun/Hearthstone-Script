@@ -539,6 +539,7 @@ internal object StartupInputAuthorizationPolicy {
         freshDeckSelectionStartReady: Boolean = false,
         selectedModeStartPermitValid: Boolean = false,
         betaManualTestDeckSelectionPermitValid: Boolean = false,
+        betaScheduledDeckSelectionPermitValid: Boolean = false,
         startupDeckSelectionModeNavigationReady: Boolean = false,
     ): Boolean = if (action == StartupNoticeRecoveryPolicy.DISPATCH_ACTION) {
         // A non-empty Power.log can make the session model ready while the
@@ -568,6 +569,8 @@ internal object StartupInputAuthorizationPolicy {
         seasonRankAwardRewardsContinuePermitValid
         } else if (BetaManualTestDeckSelectionPermit.isSelectionAction(action)) {
         betaManualTestDeckSelectionPermitValid
+    } else if (BetaScheduledDeckSelectionPermit.isSelectionAction(action)) {
+        betaScheduledDeckSelectionPermitValid
     } else if (action == "matchmaking.start") {
         // Mode-selection proof alone is not enough: the only button this path
         // authorizes is on the freshly captured, enabled deck-selection screen.

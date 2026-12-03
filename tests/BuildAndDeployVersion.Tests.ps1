@@ -169,6 +169,7 @@ $requiredFocusedRegressionTests = @(
     'DeckStrategyManagerSelectionTest',
     'BetaManualTestStartConsumerTest',
     'BetaManualTestDeckSelectionPermitTest',
+    'BetaScheduledDeckSelectionPermitTest',
     'StartupInputReadinessTest'
 )
 foreach ($requiredTest in $requiredFocusedRegressionTests) {

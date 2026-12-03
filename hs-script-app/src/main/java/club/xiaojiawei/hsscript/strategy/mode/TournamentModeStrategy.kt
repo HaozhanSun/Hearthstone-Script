@@ -7,6 +7,7 @@ import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.ActionDispatchGate
 import club.xiaojiawei.hsscript.status.BetaManualTestDeckSelectionPermit
+import club.xiaojiawei.hsscript.status.BetaScheduledDeckSelectionPermit
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.Mode
@@ -242,7 +243,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                 ) {
                     return
                 }
-                if (!selectDeck(deckStrategy, expectedDeckSlot)) {
+                if (!selectDeckForScheduledBetaStartup(runMode, deckStrategy, expectedDeckSlot)) {
                     log.warn {
                         "MATCHMAKING_BLOCKED reason=deck-selection-input-not-accepted " +
                             "strategy=${deckStrategy.id()} deckSlot=$expectedDeckSlot action=NO_QUEUE_INPUT"
@@ -290,6 +291,74 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
         }
     }
 
+    /**
+     * Scheduled WILD/CASUAL may reach the exact deck page before Power.log has
+     * established a session. Keep the exception scoped to this post-confirmation
+     * startup call; recovery and all other selection paths use the normal gate.
+     */
+    private fun selectDeckForScheduledBetaStartup(
+        runMode: RunModeEnum,
+        deckStrategy: DeckStrategy,
+        deckSlot: Int,
+    ): Boolean {
+        val betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
+        val now = System.currentTimeMillis()
+        val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+        val hwnd = ScriptStatus.gameHWND
+        val currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+        val freshOnlineMenuReady = pid != null && hwnd != null &&
+            !WarEx.inWar && !GameUtil.isTerminalGameState() &&
+            GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()) &&
+            StartupInputReadiness.isMenuReady(pid, hwnd.toString(), Mode.currMode?.name)
+        if (!betaChannel || runMode !in setOf(RunModeEnum.WILD, RunModeEnum.CASUAL) ||
+            DeckStrategyManager.currentRunMode != runMode ||
+            DeckStrategyManager.currentDeckStrategy?.id() != deckStrategy.id() ||
+            DeckStrategyManager.betaManualTestDeckSelectionLease(now) != null ||
+            currentSessionReady || freshOnlineMenuReady
+        ) return selectDeck(deckStrategy, deckSlot)
+
+        val expectedSlot = expectedDeckSlot(deckStrategy)
+        val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() ||
+            LifecycleTrace.hasRecentMatchmakingInputIntent() &&
+            !BetaScheduledDeckSelectionPermit.hasAcceptedDeckPageClick()
+        val rankBarrierPending = MandatoryRankSurrenderGuard.isPending() ||
+            MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
+        val context = BetaScheduledDeckSelectionPermit.Context(
+            action = BetaScheduledDeckSelectionPermit.PAGE_ACTION,
+            betaChannel = betaChannel,
+            strategyId = deckStrategy.id(),
+            configuredMode = DeckStrategyManager.currentRunMode?.name,
+            deckSlot = deckSlot,
+            expectedDeckSlot = expectedSlot,
+            pid = pid,
+            hwnd = hwnd?.toString(),
+            exactWindowVerified = pid != null && hwnd != null &&
+                runCatching { GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()) }.getOrDefault(false),
+            freshForegroundSelector = pid != null && hwnd != null &&
+                StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(pid, hwnd.toString(), now),
+            paused = PauseStatus.isPause,
+            working = WorkTimeListener.working,
+            currentSessionReady = currentSessionReady,
+            freshOnlineMenuReady = freshOnlineMenuReady,
+            activeGame = WarEx.inWar || Mode.currMode == ModeEnum.GAMEPLAY || Mode.nextMode == ModeEnum.GAMEPLAY,
+            activeMatchmaking = activeMatchmaking,
+            terminal = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) ||
+                MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+            rankBarrierPending = rankBarrierPending,
+            nowEpochMs = now,
+        )
+        return BetaScheduledDeckSelectionPermit.withPermit(context) {
+            selectDeck(deckStrategy, deckSlot)
+        } ?: run {
+            log.warn {
+                "BETA_SCHEDULED_DECK_SELECTION_BLOCKED reason=selector-or-runtime-proof-missing " +
+                    "mode=${runMode.name} strategy=${deckStrategy.id()} deckSlot=$deckSlot action=NO_QUEUE_INPUT"
+            }
+            false
+        }
+    }
+
     /** Resolve a slot only from a snapshot that belongs to this strategy. */
     fun expectedDeckSlot(deckStrategy: DeckStrategy): Int {
         val snapshot = DeckStrategyManager.currentRuntimeSelectionSnapshot()
@@ -313,35 +382,62 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
 
     /** Used by screen recovery after it has positively identified deck selection. */
     fun recoverDeckSelectionAndStart() {
-        if (!ActionDispatchGate.isFreshConfiguredDeckSelectionStartProofReady()) {
-            log.warn {
-                "DECK_SELECTION_RECOVERY_BLOCKED reason=mode-specific-startup-proof-missing " +
-                    "expectedMode=${DeckStrategyManager.currentRunMode?.name ?: "UNKNOWN"} " +
-                    "action=NO_DECK_SELECTION_NO_START"
-            }
-            return
-        }
+        val freshStartProofReady = ActionDispatchGate.isFreshConfiguredDeckSelectionStartProofReady()
         val deckStrategy = DeckStrategyManager.currentDeckStrategy
         val runMode = DeckStrategyManager.currentRunMode
-        if (deckStrategy == null || runMode == null) {
+        val slot = deckStrategy?.let(::expectedDeckSlot) ?: 0
+        dispatchDeckSelectionRecovery(
+            freshStartProofReady = freshStartProofReady,
+            strategyId = deckStrategy?.id(),
+            runMode = runMode,
+            deckSlot = slot,
+            selectDeck = {
+                if (deckStrategy != null && runMode != null) {
+                    LifecycleTrace.clearActiveMatchmakingScreenObserved("fresh-deck-selection")
+                    selectDeckForScheduledBetaStartup(runMode, deckStrategy, slot)
+                } else {
+                    false
+                }
+            },
+            waitAfterSelection = { SystemUtil.delayShort() },
+            startMatching = { startMatching() },
+        )
+    }
+
+    /** Shared recovery consumer seam; Start remains strictly downstream of an accepted selection. */
+    internal fun dispatchDeckSelectionRecovery(
+        freshStartProofReady: Boolean,
+        strategyId: String?,
+        runMode: RunModeEnum?,
+        deckSlot: Int,
+        selectDeck: () -> Boolean,
+        waitAfterSelection: () -> Unit,
+        startMatching: () -> Unit,
+    ): Boolean {
+        if (!freshStartProofReady) {
+            log.warn {
+                "DECK_SELECTION_RECOVERY_BLOCKED reason=mode-specific-startup-proof-missing " +
+                    "expectedMode=${runMode?.name ?: "UNKNOWN"} action=NO_DECK_SELECTION_NO_START"
+            }
+            return false
+        }
+        if (strategyId.isNullOrBlank() || runMode == null || deckSlot !in 1..9) {
             log.warn { "DECK_SELECTION_RECOVERY_SKIPPED reason=missing-runtime-selection" }
-            return
+            return false
         }
-        LifecycleTrace.clearActiveMatchmakingScreenObserved("fresh-deck-selection")
-        val slot = expectedDeckSlot(deckStrategy)
         log.warn {
-            "DECK_SELECTION_RECOVERY_APPLY mode=${runMode.name} strategy=${deckStrategy.id()} " +
-                "deckSlot=$slot"
+            "DECK_SELECTION_RECOVERY_APPLY mode=${runMode.name} strategy=$strategyId deckSlot=$deckSlot"
         }
-        if (!selectDeck(deckStrategy, slot)) {
+        if (!selectDeck()) {
             log.warn {
                 "DECK_SELECTION_RECOVERY_BLOCKED reason=deck-selection-input-not-accepted " +
-                    "strategy=${deckStrategy.id()} deckSlot=$slot action=NO_QUEUE_INPUT"
+                    "strategy=$strategyId deckSlot=$deckSlot action=NO_QUEUE_INPUT"
             }
-            return
+            return false
         }
-        SystemUtil.delayShort()
+        waitAfterSelection()
         startMatching()
+        return true
     }
 
     /** Re-enter queue flow after a terminal result observer freshly confirms deck selection. */
@@ -462,6 +558,38 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                 }
                 decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START && permitIssued
             }
+        }
+
+        if (BetaScheduledDeckSelectionPermit.isActive()) {
+            val selectionClicks = BetaScheduledDeckSelectionPermit.dispatchPageThenSlot(
+                clickPage = { action -> PREV_DECK_PAGE.lClick(isCancel = false, dispatchAction = action) },
+                clickSlot = { action ->
+                    SystemUtil.delayTiny()
+                    GameUtil.lClickDeckSlot(deckSlot, dispatchAction = action)
+                },
+            )
+            val decision = DeckSelectionDispatchPolicy.decide(
+                selectionClicks.pageAccepted,
+                selectionClicks.slotAccepted,
+            )
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+            val hwnd = ScriptStatus.gameHWND
+            val permitIssued = decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START &&
+                DeckSelectionInputPermit.issue(
+                    strategyId = deckStrategy.id(),
+                    deckSlot = deckSlot,
+                    pid = pid,
+                    hwnd = hwnd?.toString(),
+                    exactWindowVerified = hwnd != null && pid != null &&
+                        GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()),
+                    now = System.currentTimeMillis(),
+                )
+            log.info {
+                "BETA_SCHEDULED_DECK_SELECTION mode=${DeckStrategyManager.currentRunMode?.name ?: "UNKNOWN"} " +
+                    "strategy=${deckStrategy.id()} slot=$deckSlot pageAccepted=${selectionClicks.pageAccepted} " +
+                    "slotAccepted=${selectionClicks.slotAccepted} permitIssued=$permitIssued"
+            }
+            return decision == DeckSelectionDispatchPolicy.Decision.ALLOW_START && permitIssued
         }
 
         val deckPageAccepted = PREV_DECK_PAGE.lClick(
