@@ -251,6 +251,32 @@ class ElementalMageMctsStrategyTest {
     }
 
     @Test
+    fun `recognized Spellbook Manager entity 109 retains both live attack targets`() {
+        val war = testWar(turn = 9, mana = 0)
+        val attacker = testCard(
+            "TLC_226", "咒术图书管理员", 3, CardRaceEnum.UNKNOWN,
+        ).apply {
+            entityId = "109"
+            isExhausted = false
+            isLaunchpad = true
+        }
+        val minionTarget = testCard("TARGET_MINION", "敌方随从", 0, CardRaceEnum.UNKNOWN).apply {
+            entityId = "target-minion"
+        }
+        val rivalHero = testCard("RIVAL_HERO", "敌方英雄", 0, CardRaceEnum.UNKNOWN, CardTypeEnum.HERO).apply {
+            entityId = "rival-hero"
+            health = 30
+        }
+        war.addCard(attacker, war.me.playArea)
+        war.addCard(minionTarget, war.rival.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+
+        val attacks = attacker.action.generateAttackActions(war, war.me)
+        assertEquals(2, attacks.size)
+        assertTrue(attacks.all { ElementalMageMctsModel.isActionLegal(it, war) })
+    }
+
+    @Test
     fun `safe unknown minion gets a low priority opaque play while target choice stays blocked`() {
         val war = testWar(turn = 4, mana = 2)
         val safe = testCard("UNKNOWN_SAFE_MINION", "未知无战吼随从", 2, CardRaceEnum.UNKNOWN).apply {

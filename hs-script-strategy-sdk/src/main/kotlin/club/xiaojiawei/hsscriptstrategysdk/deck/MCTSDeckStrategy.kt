@@ -142,7 +142,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
      */
     fun suppressedExperimentalCreatorIds(): Set<String> = experimentalTurnState.suppressedCreatorIds()
 
-    /** Card ids quarantined after an unconfirmed generic dispatch. */
+    /** Card-id fallback quarantines for entities whose live id is unavailable. */
     fun suppressedExperimentalCardIds(): Set<String> = experimentalTurnState.suppressedCardIds()
 
     /**
@@ -184,7 +184,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 decision(mapOf("kind" to "HAND_CARD", "cardId" to card.cardId, "entityId" to card.entityId, "outcome" to "FILTERED", "reason" to "suppressed-after-unconfirmed-dispatch"))
                 return@forEach
             }
-            if (card.cardId in suppressedCardIds) {
+            if (card.entityId.isBlank() && card.cardId in suppressedCardIds) {
                 decision(mapOf("kind" to "HAND_CARD", "cardId" to card.cardId, "entityId" to card.entityId, "outcome" to "FILTERED", "reason" to "suppressed-card-after-unconfirmed-dispatch"))
                 return@forEach
             }
@@ -1330,7 +1330,9 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
         val candidates = root.actions.filter { action ->
             action !== TurnOverAction &&
                 action.creator?.entityId?.let { it !in blockedCreatorIds } != false &&
-                action.creator?.cardId?.let { it !in blockedCardIds } != false &&
+                action.creator?.let { creator ->
+                    creator.entityId.isNotBlank() || creator.cardId !in blockedCardIds
+                } != false &&
                 action !is EmptyAction
         }
         return candidates.maxWithOrNull(
@@ -1490,16 +1492,21 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
      * observable state change.  Delegation preserves every deck-specific
      * timing, mandatory-chain, scoring, and opaque-action hook.
      */
-    private class TemporarilyBlockedActionModel(
+    internal class TemporarilyBlockedActionModel(
         private val delegate: MctsDecisionModel,
         private val blockedCreatorIds: Set<String>,
         private val blockedCardIds: Set<String>,
         private val blockWeaponPlays: Boolean = false,
         private val phaseFence: MctsTurnPhaseFence? = null,
     ) : MctsDecisionModel by delegate {
+        // A stable entity id is the authoritative quarantine key. A card id
+        // is only a fallback for malformed/anonymous entities; applying it to
+        // identified copies would erase unrelated attacks from the MCTS root.
         private fun isBlocked(action: Action): Boolean =
-            action.creator?.entityId?.let(blockedCreatorIds::contains) == true ||
-                action.creator?.cardId?.let(blockedCardIds::contains) == true ||
+            action.creator?.let { creator ->
+                if (creator.entityId.isNotBlank()) creator.entityId in blockedCreatorIds
+                else creator.cardId in blockedCardIds
+            } == true ||
                 (blockWeaponPlays && action is PlayAction && action.creator?.cardType === CardTypeEnum.WEAPON)
 
         /**
@@ -1513,7 +1520,10 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
          */
         private inline fun <T> withBlockedCreatorsMasked(war: War, block: () -> T): T {
             val masked = war.cardMap.values
-                .filter { it.entityId in blockedCreatorIds || it.cardId in blockedCardIds }
+                .filter {
+                    it.entityId in blockedCreatorIds ||
+                        (it.entityId.isBlank() && it.cardId in blockedCardIds)
+                }
                 .distinct()
             val previous = masked.associateWith { it.isUncertain }
             masked.forEach { it.isUncertain = true }
