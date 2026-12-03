@@ -477,10 +477,17 @@ object ActionDispatchGate {
         val gameWindow = ScriptStatus.gameHWND ?: return false
         val processId = runCatching { GameUtil.findGameProcessIdForDiagnostics()?.toInt() }.getOrNull()
             ?: return false
-        return !WarEx.inWar &&
-            !runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) &&
-            runCatching { GameUtil.isVerifiedCurrentGameWindow(gameWindow) }.getOrDefault(false) &&
-            StartupInputReadiness.isDeckSelectionStartReady(processId, gameWindow.toString())
+        if (WarEx.inWar || Mode.currMode == ModeEnum.GAMEPLAY || Mode.nextMode == ModeEnum.GAMEPLAY ||
+            MandatoryRankSurrenderGuard.isPending() || MandatoryRankSurrenderGuard.isTerminalCleanupPending() ||
+            runCatching { GameUtil.isVerifiedCurrentGameWindow(gameWindow) }.getOrDefault(false).not() ||
+            !StartupInputReadiness.isDeckSelectionStartReady(processId, gameWindow.toString())
+        ) return false
+        val terminal = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true)
+        val mode = DeckStrategyManager.currentRunMode?.name ?: return false
+        return !terminal || (PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence() &&
+            StartupInputReadiness.isPostResultDeckSelectionStartReady(
+                processId, gameWindow.toString(), mode,
+            ))
     }
 
     private fun startupDeckSelectionModeNavigationReady(
@@ -543,9 +550,11 @@ object ActionDispatchGate {
         val expectedSlot = strategy?.let {
             runCatching { TournamentModeStrategy.expectedDeckSlot(it) }.getOrNull()
         } ?: 0
+        val terminalState = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true)
+        val postResultRecoveryProof = terminalState && isFreshConfiguredDeckSelectionStartProofReady()
         val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
             LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() ||
-            LifecycleTrace.hasRecentMatchmakingInputIntent() &&
+            LifecycleTrace.hasRecentMatchmakingInputIntent() && !postResultRecoveryProof &&
             !BetaManualTestDeckSelectionPermit.hasAcceptedDeckPageClick()
         val rankBarrierPending = MandatoryRankSurrenderGuard.isPending() ||
             MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
@@ -576,6 +585,7 @@ object ActionDispatchGate {
                 rankBarrierPending = rankBarrierPending,
                 nowEpochMs = now,
                 issuedAtEpochMs = BetaManualTestDeckSelectionPermit.currentIssuedAtEpochMs() ?: Long.MIN_VALUE,
+                postResultRecoveryProof = postResultRecoveryProof,
             ),
         )
     }

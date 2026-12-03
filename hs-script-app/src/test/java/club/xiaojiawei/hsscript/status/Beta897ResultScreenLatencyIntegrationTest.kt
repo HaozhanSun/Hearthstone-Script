@@ -41,6 +41,14 @@ class Beta897ResultScreenLatencyIntegrationTest {
             continueControlVisible = false,
             modalVisible = false,
         ))
+        assertTrue(ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
+            firstProbe = false,
+            afterAcceptedClick = false,
+            terminalProofValid = true,
+            captureAuthorized = true,
+            continueControlVisible = false,
+            modalVisible = false,
+        ), "each authorized no-control animation frame should re-capture promptly without full-page OCR or input")
         assertFalse(ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
             firstProbe = true,
             afterAcceptedClick = false,

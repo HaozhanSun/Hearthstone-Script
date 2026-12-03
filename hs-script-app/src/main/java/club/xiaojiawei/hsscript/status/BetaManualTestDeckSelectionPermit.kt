@@ -43,6 +43,8 @@ internal object BetaManualTestDeckSelectionPermit {
         val rankBarrierPending: Boolean,
         val nowEpochMs: Long,
         val issuedAtEpochMs: Long,
+        /** Exact, fresh post-result configured-mode deck/Start proof. */
+        val postResultRecoveryProof: Boolean = false,
     )
 
     private data class Permit(
@@ -137,8 +139,9 @@ internal object BetaManualTestDeckSelectionPermit {
             context.deckSlot == permit.deckSlot && context.deckSlot == context.expectedDeckSlot &&
             context.pid == permit.pid && context.hwnd == permit.hwnd &&
             context.exactWindowVerified && context.freshForegroundSelector &&
-            !context.paused && context.working && !context.currentSessionReady && !context.inWar &&
-            !context.activeMatchmaking && !context.terminal && !context.rankBarrierPending &&
+            !context.paused && context.working && (!context.currentSessionReady || context.postResultRecoveryProof) && !context.inWar &&
+            !context.activeMatchmaking && (!context.terminal || context.postResultRecoveryProof) &&
+            !context.rankBarrierPending &&
             context.issuedAtEpochMs == permit.issuedAtEpochMs &&
             context.nowEpochMs >= permit.issuedAtEpochMs &&
             context.nowEpochMs - permit.issuedAtEpochMs <= MAX_AGE_MS
@@ -153,8 +156,9 @@ internal object BetaManualTestDeckSelectionPermit {
             context.deckSlot in 1..9 && context.deckSlot == context.expectedDeckSlot &&
             context.pid != null && context.pid > 0 && !context.hwnd.isNullOrBlank() &&
             context.exactWindowVerified && context.freshForegroundSelector &&
-            !context.paused && context.working && !context.currentSessionReady && !context.inWar &&
-            !context.activeMatchmaking && !context.terminal && !context.rankBarrierPending &&
+            !context.paused && context.working && (!context.currentSessionReady || context.postResultRecoveryProof) && !context.inWar &&
+            !context.activeMatchmaking && (!context.terminal || context.postResultRecoveryProof) &&
+            !context.rankBarrierPending &&
             context.nowEpochMs >= context.issuedAtEpochMs &&
             context.nowEpochMs - context.issuedAtEpochMs <= MAX_AGE_MS
     }

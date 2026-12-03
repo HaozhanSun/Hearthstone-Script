@@ -485,8 +485,11 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             val exactWindow = pid != null && hwnd != null &&
                 GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong())
             val currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+            val postResultRecoveryProof =
+                (runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) || currentSessionReady) &&
+                    ActionDispatchGate.isFreshConfiguredDeckSelectionStartProofReady()
             val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
-                LifecycleTrace.hasRecentMatchmakingInputIntent() ||
+                LifecycleTrace.hasRecentMatchmakingInputIntent() && !postResultRecoveryProof ||
                 LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
             val rankBarrierPending = MandatoryRankSurrenderGuard.isPending() ||
                 MulliganRankDispatchBarrier.currentState() != MulliganRankDispatchBarrier.State.IDLE
@@ -513,6 +516,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                 rankBarrierPending = rankBarrierPending,
                 nowEpochMs = now,
                 issuedAtEpochMs = now,
+                postResultRecoveryProof = postResultRecoveryProof,
             )
             if (DeckStrategyManager.currentDeckStrategy?.id() != deckStrategy.id() ||
                 !BetaManualTestDeckSelectionPermit.allows(permitContext) || pid == null || hwnd == null

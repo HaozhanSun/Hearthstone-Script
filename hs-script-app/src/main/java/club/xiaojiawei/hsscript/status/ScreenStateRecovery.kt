@@ -3138,6 +3138,9 @@ object ScreenStateRecovery {
             modalVisible = modalVisible,
             now = System.currentTimeMillis(),
         )
+        if (recorded && pid != null && expectedMode != null && mode.observedMode.name == expectedMode) {
+            StartupInputReadiness.markPostResultDeckSelectionStart(pid, hwnd, expectedMode, System.currentTimeMillis())
+        }
         log.info {
             "RESULT_PAGE_DECK_START_PROOF decision=${if (recorded) "RECORDED" else "BLOCKED"} " +
                 "reason=${when {

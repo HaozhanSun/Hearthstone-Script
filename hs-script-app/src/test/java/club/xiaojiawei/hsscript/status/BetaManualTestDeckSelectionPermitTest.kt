@@ -107,6 +107,37 @@ class BetaManualTestDeckSelectionPermitTest {
     }
 
     @Test
+    fun `confirmed post-result deck proof renews only the same manual lease page and slot`() {
+        val base = validContext().copy(terminal = true, postResultRecoveryProof = true)
+        BetaManualTestDeckSelectionPermit.withPermit("request-1", "strategy-1", "CASUAL", 1, 42, "hwnd-42", 10_000L) {
+            val result = BetaManualTestDeckSelectionPermit.dispatchPageThenSlot(
+                clickPage = { action -> onInputWorker {
+                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                } },
+                clickSlot = { action -> onInputWorker {
+                    ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                } },
+            )
+            assertEquals(BetaManualTestDeckSelectionPermit.ClickSequenceResult(true, true), result)
+            assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                base.copy(action = BetaManualTestDeckSelectionPermit.PAGE_ACTION, postResultRecoveryProof = false),
+            ), "terminal state without a fresh post-result proof stays fenced")
+            assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                base.copy(action = BetaManualTestDeckSelectionPermit.PAGE_ACTION, strategyId = "other"),
+            ), "fresh proof cannot change strategy identity")
+            assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                base.copy(action = BetaManualTestDeckSelectionPermit.PAGE_ACTION, configuredMode = "WILD"),
+            ), "fresh proof cannot change configured mode")
+            assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                base.copy(action = BetaManualTestDeckSelectionPermit.PAGE_ACTION, rankBarrierPending = true),
+            ), "rank fence remains authoritative")
+            assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                base.copy(action = BetaManualTestDeckSelectionPermit.PAGE_ACTION, paused = true),
+            ), "pause remains authoritative")
+        }
+    }
+
+    @Test
     fun `Casual deck fixture proof authorizes Pirate Warrior page and slot across the input worker`() {
         val image = ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
             "/offline-ocr/screen-recovery/casual-deck-selection-live-20261128-214244.png",

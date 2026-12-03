@@ -32,6 +32,7 @@ internal object StartupInputReadiness {
     )
 
     private val proof = AtomicReference<Proof?>(null)
+    private val postResultDeckProof = AtomicReference<Proof?>(null)
     private val selectedModePermit = AtomicReference<SelectedModePermit?>(null)
     private val reconnectPermit = AtomicReference<ReconnectPermit?>(null)
     private val noticeDismissPermit = AtomicReference<NoticeDismissPermit?>(null)
@@ -281,6 +282,31 @@ internal object StartupInputReadiness {
             now >= it.observedAt && now - it.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
     } == true
 
+    /** Bind post-result requeue permission to the exact proof minted by the terminal observer. */
+    fun markPostResultDeckSelectionStart(pid: Int, hwnd: String, expectedMode: String, now: Long): Boolean {
+        val current = proof.get() ?: return false
+        if (current.pid != pid || current.hwnd != hwnd || current.screen != DECK_SELECTION_START_SCREEN ||
+            current.expectedMode != expectedMode || current.observedMode != expectedMode ||
+            current.observedAt > now || now - current.observedAt > DECK_SELECTION_START_PROOF_MAX_AGE_MS
+        ) return false
+        postResultDeckProof.set(current)
+        return true
+    }
+
+    fun isPostResultDeckSelectionStartReady(
+        pid: Int,
+        hwnd: String,
+        expectedMode: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean {
+        val marked = postResultDeckProof.get() ?: return false
+        val current = proof.get() ?: return false
+        return marked === current && current.pid == pid && current.hwnd == hwnd &&
+            current.screen == DECK_SELECTION_START_SCREEN && current.expectedMode == expectedMode &&
+            current.observedMode == expectedMode && now >= current.observedAt &&
+            now - current.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
+    }
+
     /** Fresh deck-page proof that was captured while the exact game window was foreground verified. */
     fun isForegroundVerifiedDeckSelectionReady(
         pid: Int,
@@ -453,6 +479,7 @@ internal object StartupInputReadiness {
 
     internal fun resetForTest() {
         proof.set(null)
+        postResultDeckProof.set(null)
         reconnectPermit.set(null)
         noticeDismissPermit.set(null)
         betaResultConfirmationPermit.set(null)

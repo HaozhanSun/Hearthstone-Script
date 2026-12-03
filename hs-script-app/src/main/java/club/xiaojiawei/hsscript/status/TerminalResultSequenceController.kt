@@ -44,8 +44,8 @@ internal class TerminalResultSequenceController(
 
     companion object {
         const val MAX_CONTINUE_INPUTS = 4
-        const val MAX_OBSERVATIONS = 20
-        // Avoid burning the bounded 20-probe episode on repeated fast visual
+        const val MAX_OBSERVATIONS = 40
+        // Avoid burning the bounded observation episode on repeated fast visual
         // frames before the independent Continue clock reaches its next retry.
         // The fast visual path still returns immediately, without OCR latency.
         const val MIN_OBSERVER_INTERVAL_MS = 1_500L

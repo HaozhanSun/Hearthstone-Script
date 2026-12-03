@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscript.strategy.mode.TournamentModeStrategy
+import club.xiaojiawei.hsscript.strategy.mode.DeckSelectionInputPermit
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -9,6 +10,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import javax.imageio.ImageIO
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -127,6 +129,109 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
+    fun `fresh same-mode result proof renews manual selector lease through accepted queue Start`() {
+        val deck = fixture("casual-deck.png")
+        val pid = 89_904
+        val hwnd = "beta-v904-post-result-casual"
+        val strategyId = "pirate-warrior-mcts"
+        val requestId = "post-result-request"
+        var now = System.currentTimeMillis()
+        StartupInputReadiness.resetForTest()
+        DeckSelectionInputPermit.invalidate()
+        try {
+            val evidence = requireNotNull(ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+                image = deck,
+                expectedMode = RunModeEnum.CASUAL.name,
+                modalVisible = false,
+                continueControlVisible = false,
+            ))
+            assertTrue(ScreenStateRecovery.recordResultDeckSelectionStartProofForTest(
+                image = deck,
+                capturedAtNanos = System.nanoTime(),
+                pid = pid,
+                hwnd = hwnd,
+                captureAuthorized = true,
+                modalVisible = false,
+                confidence = evidence.confidence,
+                evidence = evidence.evidence,
+                observedModeOverride = RunModeEnum.CASUAL.name,
+                expectedModeOverride = RunModeEnum.CASUAL.name,
+            ))
+            now = System.currentTimeMillis()
+            val lease = BetaManualTestDeckSelectionPermit.Lease(
+                requestId = requestId,
+                strategyId = strategyId,
+                runMode = RunModeEnum.CASUAL.name,
+                expiresAtEpochMs = now + 30_000,
+                startReserved = true,
+            )
+            val base = BetaManualTestDeckSelectionPermit.Context(
+                action = BetaManualTestDeckSelectionPermit.PAGE_ACTION,
+                betaChannel = true,
+                permitRequestId = requestId,
+                activeLease = lease,
+                strategyId = strategyId,
+                configuredMode = RunModeEnum.CASUAL.name,
+                deckSlot = 2,
+                expectedDeckSlot = 2,
+                pid = pid,
+                hwnd = hwnd,
+                exactWindowVerified = true,
+                freshForegroundSelector = true,
+                paused = false,
+                working = true,
+                currentSessionReady = true,
+                inWar = false,
+                activeMatchmaking = false,
+                terminal = true,
+                rankBarrierPending = false,
+                nowEpochMs = now,
+                issuedAtEpochMs = now,
+                postResultRecoveryProof = StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, now),
+            )
+            assertTrue(base.postResultRecoveryProof)
+            val acceptedActions = mutableListOf<String>()
+            BetaManualTestDeckSelectionPermit.withPermit(
+                requestId, strategyId, RunModeEnum.CASUAL.name, 2, pid, hwnd, now,
+            ) {
+                val selection = BetaManualTestDeckSelectionPermit.dispatchPageThenSlot(
+                    clickPage = { action ->
+                        acceptedActions += action
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    },
+                    clickSlot = { action ->
+                        acceptedActions += action
+                        ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(base.copy(action = action))
+                    },
+                )
+                assertEquals(BetaManualTestDeckSelectionPermit.ClickSequenceResult(true, true), selection)
+            }
+            assertEquals(
+                listOf(BetaManualTestDeckSelectionPermit.PAGE_ACTION, BetaManualTestDeckSelectionPermit.SLOT_ACTION),
+                acceptedActions,
+                "post-result recovery must not click a mode selector",
+            )
+            assertTrue(DeckSelectionInputPermit.issue(strategyId, 2, pid, hwnd, true, now))
+            assertTrue(DeckSelectionInputPermit.consume(strategyId, 2, pid, hwnd, now))
+            assertTrue(StartupInputAuthorizationPolicy.allows(
+                action = "matchmaking.start",
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionStartReady = true,
+            ), "Start is authorized only downstream of the exact fresh deck proof and accepted slot")
+            assertFalse(StartupInputAuthorizationPolicy.allows(
+                action = "matchmaking.start",
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionStartReady = false,
+            ))
+        } finally {
+            StartupInputReadiness.resetForTest()
+            DeckSelectionInputPermit.invalidate()
+        }
+    }
+
+    @Test
     fun `v902 fresh win frame recognizes the visible localized Continue control`() {
         val win = javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v902-casual/casual-win-click-to-continue.png")
             ?.use(ImageIO::read) ?: error("missing exact v902 fresh win frame")
@@ -147,7 +252,7 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
-    fun `bounded lock wait and fresh Casual deck proof reach accepted Start within ten seconds`() {
+    fun `captured frame and focused OCR controller reaches accepted Start within ten seconds`() {
         val observer = Executors.newSingleThreadScheduledExecutor()
         val input = Executors.newSingleThreadScheduledExecutor()
         val calls = AtomicInteger()
@@ -159,6 +264,12 @@ class Beta899CasualPostResultLatencyIntegrationTest {
         val proofPid = 89_903
         val proofHwnd = "beta-v899-casual-result-lock-fixture"
         val deck = fixture("casual-deck.png")
+        val terminalBoard = fixture("terminal-board-no-continue.png")
+        val resultFrame = javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v897-latency/event-quest-modal.png")
+            ?.use(ImageIO::read) ?: error("missing authorized Continue modal frame")
+        val chineseModel = javaClass.getResource("/resources/tessdata/chi_sim.traineddata")
+            ?: error("missing Chinese Tesseract model")
+        val ocrElapsedMs = AtomicLong(Long.MAX_VALUE)
         val startedAt = System.nanoTime()
         val controller = TerminalResultSequenceController(
             observerExecutor = observer,
@@ -172,23 +283,43 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             maxDurationMillis = 10_000L,
             observe = {
                 when (calls.incrementAndGet()) {
-                    1 -> ResultScreenObservation(
-                        resultVisible = null, // v899 terminal animation: UNKNOWN, bright band alone is not actionable
-                        captureAuthorized = true,
-                        continueControlVisible = false,
-                    )
+                    1 -> {
+                        val continueVisible = ScreenStateRecovery.continueControlVisibleForFixture(terminalBoard)
+                        val modalVisible = ScreenStateRecovery.hasCenteredModalPanel(terminalBoard)
+                        assertFalse(continueVisible)
+                        assertTrue(ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
+                            firstProbe = true,
+                            afterAcceptedClick = false,
+                            terminalProofValid = true,
+                            captureAuthorized = true,
+                            continueControlVisible = continueVisible,
+                            modalVisible = modalVisible,
+                        ))
+                        ResultScreenObservation(
+                            resultVisible = null, // fresh authorized animation frame: wait, no OCR and no input
+                            captureAuthorized = true,
+                            ocrSkippedForFreshTransition = true,
+                            continueControlVisible = false,
+                        )
+                    }
                     2 -> ResultScreenObservation(null, captureAuthorized = false) // competing foreground capture held the lock
-                    3 -> ResultScreenObservation(
-                        resultVisible = true, // v899 12:13 authorized result-page visual
-                        captureAuthorized = true,
-                        continueControlVisible = true,
-                    )
-                    4 -> ResultScreenObservation(
-                        resultVisible = true,
-                        captureAuthorized = true,
-                        rankProgressVisible = true,
-                        continueControlVisible = true,
-                    ) // preserve the required loss -> rank progression Continue
+                    3 -> {
+                        assertTrue(ScreenStateRecovery.hasCenteredModalPanel(resultFrame))
+                        val ocrStartedAt = System.nanoTime()
+                        val prompt = ScreenStateRecovery.readResultContinuePromptForTest(
+                            resultFrame,
+                            File(chineseModel.toURI()).parentFile,
+                        )
+                        ocrElapsedMs.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ocrStartedAt))
+                        val exactContinue = ResultPageEvidencePolicy.looksLikeExactContinueControlText(prompt)
+                        assertTrue(exactContinue, "focused production Continue ROI OCR text=$prompt")
+                        ResultScreenObservation(
+                            resultVisible = null,
+                            captureAuthorized = true,
+                            continueControlVisible = exactContinue,
+                            gameMenuOverlayVisible = true,
+                        )
+                    }
                     else -> {
                         val observedMode = TournamentModeConfirmation.observeImageVisualOnly(deck).observedMode.name
                         val recorded = ResultDeckSelectionStartProofPolicy.record(
@@ -259,12 +390,10 @@ class Beta899CasualPostResultLatencyIntegrationTest {
         try {
             controller.start()
             assertTrue(startReached.await(9, TimeUnit.SECONDS), "fresh Casual proof must reach the accepted Start consumer")
-            assertEquals(2, continueDispatches.get(), "only the fresh defeat and rank frames may Continue")
-            assertEquals(
-                listOf(TerminalResultSequenceController.Page.DEFEAT, TerminalResultSequenceController.Page.RANK_PROGRESS),
-                dispatchedPages.toList(),
-            )
+            assertEquals(1, continueDispatches.get(), "only the fresh exact result frame may Continue")
+            assertEquals(listOf(TerminalResultSequenceController.Page.DEFEAT), dispatchedPages.toList())
             assertTrue(acceptedStart.get())
+            assertTrue(ocrElapsedMs.get() <= 5_000L, "focused OCR took ${ocrElapsedMs.get()}ms")
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
             assertTrue(elapsedMs <= 10_000L, "terminal-to-accepted Start fixture replay took ${elapsedMs}ms")
         } finally {

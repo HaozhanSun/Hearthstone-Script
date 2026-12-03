@@ -68,9 +68,10 @@ internal object ResultPageEvidencePolicy {
     ): Boolean = resultVisualVisible == true || rankProgressVisible || exactContinueLabelVisible
 
     /**
-     * A fresh terminal-authorized frame can be an animation before Continue
-     * appears. On the first probe, wait for another capture instead of running
-     * the many-ROI OCR scan. This grants no input or destination authority.
+     * A fresh terminal-authorized frame without a visible Continue control is
+     * still an animation/transition candidate. Re-capture it instead of
+     * running the many-ROI OCR scan on every such frame. This grants no input
+     * or destination authority; destination proof is independently checked.
      */
     fun shouldWaitForFreshFrameWithoutOcr(
         firstProbe: Boolean,
@@ -80,7 +81,7 @@ internal object ResultPageEvidencePolicy {
         continueControlVisible: Boolean,
         modalVisible: Boolean,
     ): Boolean = terminalProofValid && captureAuthorized && !continueControlVisible &&
-        ((firstProbe && !modalVisible) || afterAcceptedClick)
+        (!modalVisible || afterAcceptedClick)
     private val outcomeTerms = listOf(
         "胜利", "胜出", "失败", "败北", "战败", "本局结果", "对战结束", "游戏结束",
         "victory", "defeat", "game over", "match over", "you win", "you lose",
