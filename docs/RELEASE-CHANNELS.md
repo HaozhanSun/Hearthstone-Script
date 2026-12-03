@@ -71,6 +71,30 @@ Continue frame dispatches and a fresh deck destination stops retries. The
 replay does not establish live terminal-to-Start latency; that remains part of
 secretary owned online E2E verification.
 
+The v4.16.899 traces exposed a bright lower-center gameplay band that looked
+like Continue before the result page appeared. On a terminal-authorized capture,
+an UNKNOWN visual with that band now requires the exact fixed-ROI Continue text;
+the band alone stays no-input. Known result and rank-progress visual signatures
+retain their bounded Continue path. Result probes can wait up to 2.5 seconds for
+a competing authorized foreground capture, then must classify a fresh frame;
+lock contention never grants input permission. `Beta899CasualPostResultLatencyIntegrationTest`
+uses the retained terminal-board artifact and the exact UNKNOWN/bright-band
+observation from the evicted 12:08:30.411 authorized frame to cover this gate,
+bounded capture contention, both defeat/rank Continue stages, and the existing
+fresh-CASUAL-proof accepted-Start consumer. Its timing assertion is controller
+replay evidence, not wall-clock evidence for Robot capture and OCR.
+
+The two v4.16.899 Casual online traces remain above the 10-second target:
+the loss path took 30.796 seconds (terminal to classification 4.843s; terminal
+sequence to deck proof 19.649s; deck proof to accepted Start 5.836s), and the
+win path took 20.927 seconds (terminal to classification 4.792s; first Continue
+to deck proof 6.876s; deck proof to accepted Start 6.031s). The traces include
+2.1-2.5s authorized capture work, a 1.7s foreground-lock contention gap, and
+required result/rank animations. This patch prevents an UNKNOWN bright-band
+false click and waits boundedly for capture ownership; it does not establish
+that the mandatory UI/capture work now fits the requested 10 seconds. Secretary
+must measure the next fresh online Casual run before claiming the latency goal.
+
 ## Release Candidate
 
 - Release-candidate builds are prepared on `beta/release-candidate-*` branches

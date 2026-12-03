@@ -2881,7 +2881,7 @@ object UpstreamScreenStateRecovery {
         }
         return runCatching {
         val captureStartedAt = System.nanoTime()
-        val authorizedCapture = captureVerifiedGameScreen()
+        val authorizedCapture = captureVerifiedGameScreen(captureContext = "POST_RESULT_SEQUENCE")
         if (authorizedCapture == null) {
             captureTimings = ResultProbeCaptureTimings(
                 authorizedCaptureMs = ResultScreenProbeTelemetry.elapsedMs(captureStartedAt),
@@ -2943,16 +2943,55 @@ object UpstreamScreenStateRecovery {
         if (fastVisual != null) {
             decisionMs = ResultScreenProbeTelemetry.elapsedMs(visualDecisionStartedAt)
             decisionPath = "FAST_VISUAL"
+            val exactContinueLabel = if (fastVisual.resultVisible == true || fastVisual.rankProgressVisible) {
+                false
+            } else {
+                val labelStartedAt = System.nanoTime()
+                val label = ScreenStateRecovery.readResultContinuePrompt(
+                    authorizedCapture.capture.image,
+                    File(TESS_DATA_PATH),
+                )
+                val labelMs = ResultScreenProbeTelemetry.elapsedMs(labelStartedAt)
+                ocrTimings = ResultProbeOcrTimings(
+                    targetedMs = labelMs,
+                    provider = "LEGACY_TESSERACT",
+                    path = "FAST_VISUAL_SINGLE_CONTINUE_ROI_AUTHORIZATION",
+                    totalMs = labelMs,
+                )
+                ResultPageEvidencePolicy.looksLikeExactContinueControlText(label).also { visible ->
+                    log.info {
+                        "SCREEN_RECOVERY_RESULT_CONTINUE_AUTHORITY exactRoi=$visible roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} " +
+                            "ocrMs=$labelMs resultVisual=${fastVisual.resultVisible ?: "UNKNOWN"} action=${if (visible) "ELIGIBLE" else "NO_INPUT"}"
+                    }
+                }
+            }
+            if (!ResultPageEvidencePolicy.mayDispatchContinue(
+                    fastVisual.resultVisible,
+                    fastVisual.rankProgressVisible,
+                    exactContinueLabel,
+                )
+            ) {
+                decisionPath = "FAST_VISUAL_CONTINUE_UNCONFIRMED"
+                return@runCatching report(ResultScreenObservation(
+                    resultVisible = null,
+                    captureAuthorized = true,
+                    continueControlVisible = false,
+                    ocrSkippedForFreshTransition = afterAcceptedClick,
+                    capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
+                ))
+            }
             log.info {
                 "SCREEN_RECOVERY_RESULT_FAST_VISUAL result=${fastVisual.resultVisible ?: "UNKNOWN"} " +
-                    "rankProgress=${fastVisual.rankProgressVisible} continueBand=true ocr=skipped"
+                    "rankProgress=${fastVisual.rankProgressVisible} continueBand=true exactRoi=$exactContinueLabel " +
+                    "ocr=${if (exactContinueLabel) "targeted" else "skipped"}"
             }
             return@runCatching report(ResultScreenObservation(
                 resultVisible = fastVisual.resultVisible,
                 captureAuthorized = true,
                 visualOnlyResultEvidence = fastVisual.resultVisible == true && !fastVisual.rankProgressVisible,
                 rankProgressVisible = fastVisual.rankProgressVisible,
-                continueControlVisible = fastVisual.continueControlVisible,
+                continueControlVisible = fastVisual.continueControlVisible &&
+                    (fastVisual.resultVisible == true || fastVisual.rankProgressVisible || exactContinueLabel),
                 capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
             ))
         }

@@ -60,6 +60,13 @@ internal object ResultPageEvidencePolicy {
         return text.contains("点击继续") || text.contains("忌而继续") || text.contains("clicktocontinue")
     }
 
+    /** A bright lower-center gameplay band is not a Continue button without result or exact label evidence. */
+    fun mayDispatchContinue(
+        resultVisualVisible: Boolean?,
+        rankProgressVisible: Boolean,
+        exactContinueLabelVisible: Boolean,
+    ): Boolean = resultVisualVisible == true || rankProgressVisible || exactContinueLabelVisible
+
     /**
      * A fresh terminal-authorized frame can be an animation before Continue
      * appears. On the first probe, wait for another capture instead of running
