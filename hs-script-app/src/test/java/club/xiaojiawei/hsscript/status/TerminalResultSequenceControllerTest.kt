@@ -718,6 +718,7 @@ class TerminalResultSequenceControllerTest {
         val inputExecutor = Executors.newSingleThreadScheduledExecutor()
         val dispatches = AtomicInteger()
         val destination = CountDownLatch(1)
+        val stopped = CountDownLatch(1)
         val controller = TerminalResultSequenceController(
             observerExecutor = observerExecutor,
             inputExecutor = inputExecutor,
@@ -757,11 +758,16 @@ class TerminalResultSequenceControllerTest {
                 destination.countDown()
                 true
             },
-            onStopped = { _, _ -> },
+            onStopped = { reason, confirmed ->
+                assertEquals("destination-confirmed", reason)
+                assertTrue(confirmed)
+                stopped.countDown()
+            },
         )
         try {
             controller.start()
             assertTrue(destination.await(3, TimeUnit.SECONDS), "accepted Continue must reach a fresh deck destination")
+            assertTrue(stopped.await(1, TimeUnit.SECONDS), "destination confirmation must complete controller stop")
             assertEquals(1, dispatches.get(), "terminal consumer must dispatch exactly one bounded Continue")
             assertTrue(controller.snapshot().stopped)
         } finally {

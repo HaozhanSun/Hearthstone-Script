@@ -2252,6 +2252,7 @@ object GameUtil {
         }
         lateinit var controller: TerminalResultSequenceController
         val confirmedDestination = AtomicReference<String?>()
+        val afterAcceptedClickProbePending = AtomicBoolean(false)
         val trackedTasks = CopyOnWriteArrayList<ScheduledFuture<*>>()
         val pauseListener = ChangeListener<Boolean> { _, _, paused ->
             if (paused) controller.cancel("paused")
@@ -2283,7 +2284,14 @@ object GameUtil {
                     ResultScreenObservation(null, captureAuthorized = false)
                 } else {
                     val startedAt = System.nanoTime()
-                    val observation = ScreenStateRecovery.observeResultScreenForRecovery()
+                    val afterAcceptedClick = afterAcceptedClickProbePending.get()
+                    val observation = ScreenStateRecovery.observeResultScreenForRecovery(
+                        firstTerminalProbe = probe == 1,
+                        afterAcceptedClick = afterAcceptedClick,
+                    )
+                    if (afterAcceptedClick && observation.ocrSkippedForFreshTransition) {
+                        afterAcceptedClickProbePending.compareAndSet(true, false)
+                    }
                     val durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
                     log.info {
                         "RESULT_PAGE_SEQUENCE_OBSERVATION probe=$probe durationMs=$durationMs " +
@@ -2320,6 +2328,7 @@ object GameUtil {
                             GAME_END_CONTINUE_RECT.getCenterClickPos(),
                             terminalCleanupCapability = capability,
                         )
+                        if (accepted) afterAcceptedClickProbePending.set(true)
                         val dispatchGapMs = recordDispatch()
                         log.info {
                             "RESULT_PAGE_SEQUENCE_INPUT page=$page input=$reserved/" +

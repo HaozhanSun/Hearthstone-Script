@@ -203,6 +203,8 @@ internal data class ResultScreenObservation(
     val destinationConfidence: Int = 0,
     /** Verified game-menu overlay covers the result; its underlaid Continue button may authorize a fresh click. */
     val gameMenuOverlayVisible: Boolean = false,
+    /** This exact authorized observation intentionally deferred OCR for one fresh transition frame. */
+    val ocrSkippedForFreshTransition: Boolean = false,
     /** Monotonic time at which the authorized client pixels were captured. */
     val capturedAtNanos: Long = System.nanoTime(),
 )

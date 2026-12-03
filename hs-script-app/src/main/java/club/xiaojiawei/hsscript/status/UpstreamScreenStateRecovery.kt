@@ -2850,7 +2850,10 @@ object UpstreamScreenStateRecovery {
      * post-result destination; a live board, transitional screen, or
      * inconclusive capture returns null and cannot release the rank barrier.
      */
-    internal fun observeResultScreenForRecovery(): ResultScreenObservation {
+    internal fun observeResultScreenForRecovery(
+        firstTerminalProbe: Boolean = false,
+        afterAcceptedClick: Boolean = false,
+    ): ResultScreenObservation {
         val probeId = ResultScreenProbeTelemetry.nextProbeId()
         val probeStartedAt = System.nanoTime()
         var captureTimings = ResultProbeCaptureTimings()
@@ -2950,6 +2953,62 @@ object UpstreamScreenStateRecovery {
                 visualOnlyResultEvidence = fastVisual.resultVisible == true && !fastVisual.rankProgressVisible,
                 rankProgressVisible = fastVisual.rankProgressVisible,
                 continueControlVisible = fastVisual.continueControlVisible,
+                capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
+            ))
+        }
+        val modalVisible = ScreenStateRecovery.hasCenteredModalPanel(authorizedCapture.capture.image)
+        if (afterAcceptedClick && modalVisible) {
+            val focusedOcrStartedAt = System.nanoTime()
+            val promptText = ScreenStateRecovery.readResultContinuePrompt(
+                authorizedCapture.capture.image,
+                File(TESS_DATA_PATH),
+            )
+            val focusedOcrMs = ResultScreenProbeTelemetry.elapsedMs(focusedOcrStartedAt)
+            ocrTimings = ResultProbeOcrTimings(
+                targetedMs = focusedOcrMs,
+                provider = "LEGACY_TESSERACT",
+                path = "POST_CLICK_SINGLE_CONTINUE_ROI",
+                totalMs = focusedOcrMs,
+            )
+            if (ResultPageEvidencePolicy.looksLikeExactContinueControlText(promptText)) {
+                decisionPath = "POST_CLICK_MODAL_EXACT_CONTINUE_ROI"
+                log.info {
+                    "SCREEN_RECOVERY_RESULT_MODAL_CONTINUE evidence=exact-control-roi " +
+                        "roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} ocrMs=$focusedOcrMs " +
+                        "captureAuthorized=${authorizedCapture.foregroundVerified} action=BOUNDED_CONTINUE_ELIGIBLE"
+                }
+                return@runCatching report(ResultScreenObservation(
+                    resultVisible = null,
+                    captureAuthorized = authorizedCapture.foregroundVerified,
+                    continueControlVisible = true,
+                    gameMenuOverlayVisible = true,
+                    capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
+                ))
+            }
+            log.info {
+                "SCREEN_RECOVERY_RESULT_MODAL_CONTINUE blocked=exact-control-text-not-found " +
+                    "roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} ocrMs=$focusedOcrMs " +
+                    "captureAuthorized=${authorizedCapture.foregroundVerified} action=NO_INPUT next=FRESH_CAPTURE_OR_FULL_CLASSIFICATION"
+            }
+        }
+        if (ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
+                firstProbe = firstTerminalProbe,
+                afterAcceptedClick = afterAcceptedClick,
+                terminalProofValid = true,
+                captureAuthorized = authorizedCapture.foregroundVerified,
+                continueControlVisible = false,
+                modalVisible = modalVisible,
+            )
+        ) {
+            decisionPath = "TERMINAL_ANIMATION_WAIT_FRESH_FRAME"
+            log.info {
+                "SCREEN_RECOVERY_RESULT_OCR_SKIPPED reason=${if (afterAcceptedClick) "post-click-transition-frame" else "first-terminal-frame-no-control"} " +
+                    "modalVisible=$modalVisible action=WAIT_FOR_FRESH_CAPTURE input=NONE"
+            }
+            return@runCatching report(ResultScreenObservation(
+                resultVisible = null,
+                captureAuthorized = true,
+                ocrSkippedForFreshTransition = true,
                 capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
             ))
         }

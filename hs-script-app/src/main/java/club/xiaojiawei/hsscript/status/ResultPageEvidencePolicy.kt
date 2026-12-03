@@ -51,6 +51,29 @@ internal object ResultPageEvidencePolicy {
 
     fun continueControlVisible(continueGrayLightRatio: Double): Boolean =
         continueGrayLightRatio >= RESULT_CONTINUE_GRAY_LIGHT_MIN
+
+    /** Exact label plus the calibrated one-character live OCR variant from the v897 modal fixture. */
+    fun looksLikeExactContinueControlText(ocrText: String): Boolean {
+        val text = ocrText.lowercase(Locale.ROOT).replace(Regex("\\s+"), "")
+        // This predicate is only consumed for a centered modal on a fresh, authorized
+        // post-accepted-click frame; the caller also requires the fixed Continue ROI.
+        return text.contains("点击继续") || text.contains("忌而继续") || text.contains("clicktocontinue")
+    }
+
+    /**
+     * A fresh terminal-authorized frame can be an animation before Continue
+     * appears. On the first probe, wait for another capture instead of running
+     * the many-ROI OCR scan. This grants no input or destination authority.
+     */
+    fun shouldWaitForFreshFrameWithoutOcr(
+        firstProbe: Boolean,
+        afterAcceptedClick: Boolean,
+        terminalProofValid: Boolean,
+        captureAuthorized: Boolean,
+        continueControlVisible: Boolean,
+        modalVisible: Boolean,
+    ): Boolean = terminalProofValid && captureAuthorized && !continueControlVisible &&
+        ((firstProbe && !modalVisible) || afterAcceptedClick)
     private val outcomeTerms = listOf(
         "胜利", "胜出", "失败", "败北", "战败", "本局结果", "对战结束", "游戏结束",
         "victory", "defeat", "game over", "match over", "you win", "you lose",

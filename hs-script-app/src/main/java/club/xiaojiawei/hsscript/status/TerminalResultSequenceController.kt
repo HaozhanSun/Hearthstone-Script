@@ -49,6 +49,8 @@ internal class TerminalResultSequenceController(
         // frames before the independent Continue clock reaches its next retry.
         // The fast visual path still returns immediately, without OCR latency.
         const val MIN_OBSERVER_INTERVAL_MS = 1_500L
+        /** A wait-only animation frame earns one prompt fresh capture, never an input. */
+        const val FRESH_TRANSITION_RECHECK_MS = 50L
         const val DEFAULT_OBSERVER_INTERVAL_MS = MIN_OBSERVER_INTERVAL_MS
         const val DEFAULT_MONITOR_INTERVAL_MS = 50L
         const val DEFAULT_MAX_DURATION_MS = 120_000L
@@ -82,12 +84,22 @@ internal class TerminalResultSequenceController(
     fun cancel(reason: String) = stop(reason, destinationConfirmed = false)
 
     private fun scheduleObserver() {
-        scheduledTasks += observerExecutor.scheduleWithFixedDelay(
-            { observeOnce() },
-            25L,
-            observerIntervalMillis.coerceAtLeast(MIN_OBSERVER_INTERVAL_MS),
-            TimeUnit.MILLISECONDS,
-        )
+        scheduleObserverAfter(25L)
+    }
+
+    private fun scheduleObserverAfter(delayMillis: Long) {
+        if (stopped.get()) return
+        val task = observerExecutor.schedule({
+            observeOnce()
+            if (!stopped.get()) {
+                val waitOnlyTransition = latestObservation.get()?.ocrSkippedForFreshTransition == true
+                scheduleObserverAfter(
+                    if (waitOnlyTransition) FRESH_TRANSITION_RECHECK_MS
+                    else observerIntervalMillis.coerceAtLeast(MIN_OBSERVER_INTERVAL_MS),
+                )
+            }
+        }, delayMillis.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
+        scheduledTasks += task
     }
 
     private fun scheduleEligibilityMonitor() {

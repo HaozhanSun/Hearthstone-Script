@@ -2417,6 +2417,22 @@ object ScreenStateRecovery {
     internal fun hasCenteredModalPanel(image: BufferedImage): Boolean =
         visualSignature(image).centeredModalPanelVisual
 
+    internal fun readResultContinuePromptForTest(image: BufferedImage, tessData: File): String =
+        readResultContinuePrompt(image, tessData)
+
+    internal fun readResultContinuePrompt(image: BufferedImage, tessData: File): String = runCatching {
+        val roi = ScreenStateRoiSelector.selectResultContinue(image.width, image.height) ?: return@runCatching ""
+        Tesseract().apply {
+            setDatapath(tessData.absolutePath)
+            setLanguage(CHI_SIM_DATA)
+            setPageSegMode(7)
+            setVariable("user_defined_dpi", "180")
+        }.doOCR(enlargeTargetedOcr(crop(image, roi.bounds))).replace(Regex("\\s+"), "")
+    }.getOrElse { error ->
+        log.warn(error) { "SCREEN_RECOVERY_RESULT_CONTINUE_ROI_OCR_FAILED" }
+        ""
+    }
+
     /**
      * The Standard chooser shows a small fixed Wild-deck incompatibility tooltip
      * above the selected deck. Its dark border and gray body overlap the broad
@@ -2744,9 +2760,12 @@ object ScreenStateRecovery {
      * post-result destination; a live board, transitional screen, or
      * inconclusive capture returns null and cannot release the rank barrier.
      */
-    internal fun observeResultScreenForRecovery(): ResultScreenObservation {
+    internal fun observeResultScreenForRecovery(
+        firstTerminalProbe: Boolean = false,
+        afterAcceptedClick: Boolean = false,
+    ): ResultScreenObservation {
         val token = ScreenRecoveryRuntime.tokenOrNull()
-            ?: return UpstreamScreenStateRecovery.observeResultScreenForRecovery()
+            ?: return UpstreamScreenStateRecovery.observeResultScreenForRecovery(firstTerminalProbe, afterAcceptedClick)
         val probeId = ResultScreenProbeTelemetry.nextProbeId()
         val probeStartedAt = System.nanoTime()
         var windowResolveMs = 0L
@@ -2851,6 +2870,59 @@ object ScreenStateRecovery {
                     capturedAtNanos = capture.capturedAtNanos,
                 )
                 return@runCatching report(observation)
+            }
+            val modalVisible = hasCenteredModalPanel(capture.image)
+            if (afterAcceptedClick && modalVisible) {
+                val focusedOcrStartedAt = System.nanoTime()
+                val promptText = readResultContinuePrompt(capture.image, File(TESS_DATA_PATH))
+                val focusedOcrMs = ResultScreenProbeTelemetry.elapsedMs(focusedOcrStartedAt)
+                ocrTimings = ResultProbeOcrTimings(
+                    targetedMs = focusedOcrMs,
+                    provider = "LEGACY_TESSERACT",
+                    path = "POST_CLICK_SINGLE_CONTINUE_ROI",
+                    totalMs = focusedOcrMs,
+                )
+                if (ResultPageEvidencePolicy.looksLikeExactContinueControlText(promptText)) {
+                    decisionPath = "POST_CLICK_MODAL_EXACT_CONTINUE_ROI"
+                    log.info {
+                        "SCREEN_RECOVERY_RESULT_MODAL_CONTINUE evidence=exact-control-roi " +
+                            "roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} ocrMs=$focusedOcrMs " +
+                            "captureAuthorized=true action=BOUNDED_CONTINUE_ELIGIBLE"
+                    }
+                    return@runCatching report(ResultScreenObservation(
+                        resultVisible = null,
+                        captureAuthorized = true,
+                        continueControlVisible = true,
+                        gameMenuOverlayVisible = true,
+                        capturedAtNanos = capture.capturedAtNanos,
+                    ))
+                }
+                log.info {
+                    "SCREEN_RECOVERY_RESULT_MODAL_CONTINUE blocked=exact-control-text-not-found " +
+                        "roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} ocrMs=$focusedOcrMs " +
+                        "action=NO_INPUT next=FRESH_CAPTURE_OR_FULL_CLASSIFICATION"
+                }
+            }
+            if (ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
+                    firstProbe = firstTerminalProbe,
+                    afterAcceptedClick = afterAcceptedClick,
+                    terminalProofValid = true,
+                    captureAuthorized = true,
+                    continueControlVisible = false,
+                    modalVisible = modalVisible,
+                )
+            ) {
+                decisionPath = "TERMINAL_ANIMATION_WAIT_FRESH_FRAME"
+                log.info {
+                    "SCREEN_RECOVERY_RESULT_OCR_SKIPPED reason=${if (afterAcceptedClick) "post-click-transition-frame" else "first-terminal-frame-no-control"} " +
+                        "modalVisible=$modalVisible action=WAIT_FOR_FRESH_CAPTURE input=NONE"
+                }
+                return@runCatching report(ResultScreenObservation(
+                    resultVisible = null,
+                    captureAuthorized = true,
+                    ocrSkippedForFreshTransition = true,
+                    capturedAtNanos = capture.capturedAtNanos,
+                ))
             }
             val ocrEvidence = runOCR(capture)
             ocrTimings = ocrEvidence.resultProbeTimings

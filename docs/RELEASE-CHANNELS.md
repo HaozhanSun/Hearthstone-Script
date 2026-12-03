@@ -53,6 +53,24 @@ manifests, single-instance identities, and shortcuts.
   the only install path, and ambiguous identity or any Stable/Release
   Candidate process remains out of scope and fails closed.
 
+### Beta post-result recovery latency
+
+Post-result Beta recovery keeps Continue clicks bound to fresh authorized
+captures that visibly contain the calibrated Continue control. The first
+terminal animation frame may skip broad OCR only when terminal cleanup and
+capture authority are valid, no Continue control is visible, and no centered
+modal is detected. After an accepted Continue input, a centered modal frame
+first gets one focused OCR pass over the exact lower-center Continue ROI. Only
+the exact localized or English control label can authorize the existing
+bounded Continue click. If that label is absent, the flow waits for one fresh
+capture with no input and then returns to full classification. Rejected clicks
+do not enable this shortcut.
+`Beta897ResultScreenLatencyIntegrationTest` replays exact v4.16.897 animation,
+Victory, Event Quest, and Casual deck captures. It checks that only the fresh
+Continue frame dispatches and a fresh deck destination stops retries. The
+replay does not establish live terminal-to-Start latency; that remains part of
+secretary owned online E2E verification.
+
 ## Release Candidate
 
 - Release-candidate builds are prepared on `beta/release-candidate-*` branches

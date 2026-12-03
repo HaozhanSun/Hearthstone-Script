@@ -140,6 +140,10 @@ internal object ScreenStateRoiSelector {
         }
     }
 
+    /** Single low-center Continue label crop for a fresh post-click modal frame. */
+    fun selectResultContinue(width: Int, height: Int): Roi? =
+        selectTargeted(width, height).firstOrNull { it.name == RESULT_CONTINUE_ROI }
+
     fun selectStartGameError(width: Int, height: Int): List<Roi> {
         if (width <= 0 || height <= 0) return emptyList()
         return startGameErrorNormalized.map { roi ->
