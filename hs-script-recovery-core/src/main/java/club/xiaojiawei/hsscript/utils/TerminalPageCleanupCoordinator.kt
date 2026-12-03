@@ -64,7 +64,8 @@ class TerminalPageCleanupCoordinator(
     fun nextProbe(ticket: Ticket): Int? {
         if (!isActive(ticket)) return null
         if (expireIfOverdue()) return null
-        if (probes >= maxProbes) {
+        val probeBudget = maxProbes * (failedEpisodeRearms + 1)
+        if (probes >= probeBudget) {
             failCurrent("probe-budget-exhausted")
             return null
         }
@@ -143,10 +144,10 @@ class TerminalPageCleanupCoordinator(
     }
 
     /**
-     * A deadline may be renewed once only when the same terminal capability
-     * and a fresh authorized frame still prove that the result page is shown.
-     * Global input/probe budgets remain cumulative, including already queued
-     * or rejected inputs; the click result itself is never acceptance proof.
+     * A timed-out or observation-exhausted episode may be renewed once only
+     * when the same terminal capability and a fresh authorized frame still
+     * prove that the result page is shown. Budgets remain cumulative; the one
+     * rearm adds one probe tranche but never refunds inputs.
      */
     @Synchronized
     fun rearmAfterDeadline(
@@ -158,8 +159,15 @@ class TerminalPageCleanupCoordinator(
     ): Ticket? {
         if (paused || !terminalCleanupAuthorized || !freshCaptureAuthorized || resultPageVisible != true) return null
         if (failedTicket.generation != generation || state != State.FAILED) return null
-        if (failureReason != "episode-deadline-exceeded") return null
-        if (failedEpisodeRearms >= MAX_FAILED_EPISODE_REARMS || probes >= maxProbes || inputs >= maxInputs) return null
+        if (failureReason !in setOf(
+                "episode-deadline-exceeded",
+                "episode-deadline",
+                "probe-budget-exhausted",
+                "observation-budget-exhausted",
+            )
+        ) return null
+        val nextProbeBudget = maxProbes * (failedEpisodeRearms + 2)
+        if (failedEpisodeRearms >= MAX_FAILED_EPISODE_REARMS || probes >= nextProbeBudget || inputs >= maxInputs) return null
         val ticket = Ticket(generation)
         activeTicket = ticket
         state = State.RUNNING

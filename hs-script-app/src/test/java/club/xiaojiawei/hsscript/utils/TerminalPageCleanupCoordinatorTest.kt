@@ -155,18 +155,40 @@ class TerminalPageCleanupCoordinatorTest {
     }
 
     @Test
-    fun `unconfirmed observation loop ends in explicit failed state`() {
+    fun `observation exhaustion permits only one fresh positively identified continuation tranche`() {
         val coordinator = TerminalPageCleanupCoordinator()
         val ticket = coordinator.begin().ticket!!
         repeat(TerminalPageCleanupCoordinator.DEFAULT_MAX_PROBES) {
             assertNotNull(coordinator.nextProbe(ticket))
         }
-
-        assertNull(coordinator.nextProbe(ticket))
+        assertTrue(coordinator.fail(ticket, "observation-budget-exhausted"))
         assertEquals(TerminalPageCleanupCoordinator.State.FAILED, coordinator.snapshot().state)
-        assertEquals("probe-budget-exhausted", coordinator.snapshot().failureReason)
-        assertEquals(TerminalPageCleanupCoordinator.BeginState.FAILED, coordinator.begin().state)
+        assertEquals("observation-budget-exhausted", coordinator.snapshot().failureReason)
+        val failed = coordinator.begin()
+        assertEquals(TerminalPageCleanupCoordinator.BeginState.FAILED, failed.state)
         assertEquals(0, coordinator.snapshot().inputs)
+
+        val renewed = requireNotNull(coordinator.rearmAfterDeadline(
+            failed.ticket!!,
+            paused = false,
+            terminalCleanupAuthorized = true,
+            freshCaptureAuthorized = true,
+            resultPageVisible = true,
+        ))
+        assertEquals(TerminalPageCleanupCoordinator.DEFAULT_MAX_PROBES + 1, coordinator.nextProbe(renewed))
+        repeat(TerminalPageCleanupCoordinator.DEFAULT_MAX_PROBES - 1) {
+            assertNotNull(coordinator.nextProbe(renewed))
+        }
+        assertNull(coordinator.nextProbe(renewed), "the single added tranche remains bounded")
+        assertEquals(TerminalPageCleanupCoordinator.State.FAILED, coordinator.snapshot().state)
+        val exhaustedAgain = coordinator.begin()
+        assertNull(coordinator.rearmAfterDeadline(
+            exhaustedAgain.ticket!!,
+            paused = false,
+            terminalCleanupAuthorized = true,
+            freshCaptureAuthorized = true,
+            resultPageVisible = true,
+        ), "a terminal generation cannot rearm indefinitely")
     }
 
     @Test

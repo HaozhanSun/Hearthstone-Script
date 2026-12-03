@@ -1778,12 +1778,12 @@ object GameUtil {
                             ),
                             freshCaptureAuthorized = observation.captureAuthorized &&
                                 MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(terminalCleanupCapability),
-                            resultPageVisible = observation.resultVisible,
+                            resultPageVisible = observation.resultVisible == true || observation.rankProgressVisible,
                         )
                     }
                     if (rearmedTicket != null) {
                         log.warn {
-                            "RESULT_PAGE_CLEANUP_REARMED reason=deadline-fresh-result " +
+                            "RESULT_PAGE_CLEANUP_REARMED reason=${snapshot.failureReason}-fresh-result " +
                                 "generation=${rearmedTicket.generation} priorProbes=${snapshot.probes} " +
                                 "inputs=${snapshot.inputs} rearm=${terminalPageCleanupCoordinator.snapshot().failedEpisodeRearms} " +
                                 "dispatch=false"
@@ -2385,6 +2385,46 @@ object GameUtil {
                     reason == "new-game-detected" || reason == "terminal-proof-invalid" ->
                         terminalPageCleanupCoordinator.hold(ticket)
                     else -> terminalPageCleanupCoordinator.fail(ticket, reason)
+                }
+                if (reason in setOf(
+                        "observation-budget-exhausted",
+                        "probe-budget-exhausted",
+                        "episode-deadline",
+                    ) &&
+                    !destinationConfirmed && !PauseStatus.isPause &&
+                    WarEx.warCount == startingWarCount &&
+                    MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability)
+                ) {
+                    val cleanupSnapshot = terminalPageCleanupCoordinator.snapshot()
+                    val mayHandOff = cleanupSnapshot.failedEpisodeRearms <
+                        TerminalPageCleanupCoordinator.MAX_FAILED_EPISODE_REARMS
+                    log.warn {
+                        "RESULT_PAGE_SEQUENCE_HANDOFF cause=$reason disposition=${if (mayHandOff) "ONE_FRESH_RESULT_CHECK" else "BOUNDED_EXHAUSTION"} " +
+                            "rearms=${cleanupSnapshot.failedEpisodeRearms} inputs=${cleanupSnapshot.inputs} " +
+                            "probes=${cleanupSnapshot.probes} unknownCaptureAction=NO_INPUT dispatch=false"
+                    }
+                    if (mayHandOff) {
+                        lateinit var handoff: ScheduledFuture<*>
+                        handoff = EXTRA_THREAD_POOL.schedule({
+                            gameEndTasks.remove(handoff)
+                            if (!PauseStatus.isPause && WarEx.warCount == startingWarCount &&
+                                MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability)
+                            ) {
+                                runCatching {
+                                    dismissStaleGameEndScreen(
+                                        resultAlreadyObserved = true,
+                                        terminalCleanupCapability = capability,
+                                    )
+                                }.onFailure { error ->
+                                    log.warn(error) {
+                                        "RESULT_PAGE_SEQUENCE_HANDOFF_FAILED reason=one-shot-reentry " +
+                                            "generation=${cleanupSnapshot.generation} dispatch=false"
+                                    }
+                                }
+                            }
+                        }, 300L, TimeUnit.MILLISECONDS)
+                        gameEndTasks.add(handoff, GameEndTaskRegistry.Kind.TERMINAL_PAGE)
+                    }
                 }
                 log.info {
                     "RESULT_PAGE_SEQUENCE_STOPPED reason=$reason destinationConfirmed=$destinationConfirmed " +

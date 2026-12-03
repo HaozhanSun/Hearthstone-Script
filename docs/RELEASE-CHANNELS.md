@@ -84,6 +84,31 @@ bounded capture contention, both defeat/rank Continue stages, and the existing
 fresh-CASUAL-proof accepted-Start consumer. Its timing assertion is controller
 replay evidence, not wall-clock evidence for Robot capture and OCR.
 
+The v4.16.902 Casual trace then showed a 24.910-second result-sequence probe
+and an earlier rejected deck-page attempt. When a fresh authorized post-result
+frame has no Continue signature or centered modal, Beta now checks the exact
+configured mode-title template and enabled Start control before multi-ROI OCR.
+Only a matching title plus Start may produce a destination candidate; it still
+records the normal same-frame, foreground-authorized Start proof and passes
+through the existing terminal destination and queue guards. The selector
+consumer remains blocked until that fresh proof exists. Any missing or
+contradictory visual evidence falls through to the existing OCR classifier or
+fails closed. This is a source-level diagnosis of the slow fallback path; the
+per-ROI timing breakdown for the reported live probe was not retained here, so
+only a fresh secretary-owned online run can establish the actual wall-clock
+cause and whether the latency target is met.
+
+The exact v4.16.902 Casual win capture is now retained as a regression fixture.
+Its fixed lower-center OCR ROI returns `妇趾沫洲` for the visible `点击继续`
+label, explaining why the exact-label authorization path failed. The capture's
+measured Continue band plus a narrow four-region victory-plaque signature now
+classifies that frame as a result, so the existing terminal capability can
+retry only while the same fresh authorized frame still shows the Continue
+control. Observation-budget exhaustion also gets at most one new 20-probe
+episode, and only after a new authorized positive-result observation; the
+input budget stays cumulative. UNKNOWN captures do not authorize retry or
+input, and final exhaustion remains explicitly failed instead of looping.
+
 The two v4.16.899 Casual online traces remain above the 10-second target:
 the loss path took 30.796 seconds (terminal to classification 4.843s; terminal
 sequence to deck proof 19.649s; deck proof to accepted Start 5.836s), and the

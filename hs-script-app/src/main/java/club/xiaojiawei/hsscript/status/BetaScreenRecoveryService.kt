@@ -780,7 +780,10 @@ internal object BetaScreenRecoveryService {
     private fun isFreshAuthorizedDeckSelection(
         observation: ScreenStateRecovery.FreshScreenObservation,
     ): Boolean = observation.screen.equals("DECK_SELECTION", ignoreCase = true) &&
-        observation.evidence == "deck-selection-start-control-visual" &&
+        observation.evidence in setOf(
+            "deck-selection-start-control-visual",
+            ResultDeckSelectionStartProofPolicy.FAST_VISUAL_EVIDENCE,
+        ) &&
         observation.pid > 0L && observation.hwnd.isNotBlank() &&
         observation.confidence >= 85 &&
         observation.foregroundConfirmed &&

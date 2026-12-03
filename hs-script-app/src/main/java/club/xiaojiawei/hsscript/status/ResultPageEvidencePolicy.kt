@@ -145,7 +145,16 @@ internal object ResultPageEvidencePolicy {
                 bannerLowSaturationRatio in 0.49..0.52 &&
                 centerDarkRatio in 0.41..0.45 &&
                 bannerWarmRatio in 0.40..0.43
-        return liveDefeatPlaqueVariant || lowCenterDarkDefeatPlaqueVariant || highCenterDarkDefeatPlaqueVariant
+        // v4.16.902 Beta Casual victory capture (13:52:11): victory banner
+        // retains the lower-center Continue control but has a cooler, less
+        // muted plaque than the loss signatures. Keep this four-region win
+        // cluster narrow; it is consumed only by the terminal-result observer.
+        val liveVictoryPlaqueVariant = continueGrayLightRatio in 0.040..0.045 &&
+            bannerLowSaturationRatio in 0.40..0.43 &&
+            centerDarkRatio in 0.20..0.23 &&
+            bannerWarmRatio in 0.46..0.49
+        return liveDefeatPlaqueVariant || lowCenterDarkDefeatPlaqueVariant ||
+            highCenterDarkDefeatPlaqueVariant || liveVictoryPlaqueVariant
     }
 
     /**

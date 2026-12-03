@@ -470,6 +470,7 @@ internal object StartupInputReadiness {
     internal val CONFIRMABLE_TOURNAMENT_MODES = setOf("STANDARD", "WILD", "CASUAL")
     private val DECK_SELECTION_START_EVIDENCE = setOf(
         "deck-selection-title", "deck-selection-title-roi", "deck-selection-start-control-visual",
+        ResultDeckSelectionStartProofPolicy.FAST_VISUAL_EVIDENCE,
     )
 
     private val allowedModesByScreen = mapOf(

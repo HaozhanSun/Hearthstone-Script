@@ -54,6 +54,99 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
+    fun `slow destination OCR is bypassed and deck page stays blocked until fresh Start proof`() {
+        val deck = fixture("casual-deck.png")
+        val resultVisual = ScreenStateRecovery.fastResultVisualForFixture(deck)
+        assertEquals(null, resultVisual, "a deck destination must not carry a result Continue signature")
+        val mode = TournamentModeConfirmation.observeImageVisualOnly(deck).observedMode.name
+        assertEquals(RunModeEnum.CASUAL.name, mode)
+        val fastDestination = ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+            image = deck,
+            expectedMode = RunModeEnum.CASUAL.name,
+            modalVisible = false,
+            continueControlVisible = false,
+        )
+        assertTrue(fastDestination != null, "exact mode title plus enabled Start should avoid multi-ROI OCR")
+        assertEquals(ResultDeckSelectionStartProofPolicy.FAST_VISUAL_EVIDENCE, fastDestination?.evidence)
+        assertFalse(ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+            image = deck,
+            expectedMode = RunModeEnum.WILD.name,
+            modalVisible = false,
+            continueControlVisible = false,
+        ) != null, "a wrong configured mode must not become a destination")
+        assertFalse(ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+            image = deck,
+            expectedMode = RunModeEnum.CASUAL.name,
+            modalVisible = true,
+            continueControlVisible = false,
+        ) != null, "a modal-covered Start control cannot prove the destination")
+
+        val pageDispatches = AtomicInteger()
+        val startDispatches = AtomicInteger()
+        val beforeProof = TournamentModeStrategy.dispatchDeckSelectionRecovery(
+            freshStartProofReady = false,
+            strategyId = "casual-result-fast-path",
+            runMode = RunModeEnum.CASUAL,
+            deckSlot = 1,
+            selectDeck = { pageDispatches.incrementAndGet(); true },
+            waitAfterSelection = { error("no wait before fresh proof") },
+            startMatching = { startDispatches.incrementAndGet() },
+        )
+        assertFalse(beforeProof)
+        assertEquals(0, pageDispatches.get(), "the old premature deck-page attempt must fail closed")
+        assertEquals(0, startDispatches.get())
+
+        assertTrue(ScreenStateRecovery.recordResultDeckSelectionStartProofForTest(
+            image = deck,
+            capturedAtNanos = System.nanoTime(),
+            pid = 89_903,
+            hwnd = "beta-v899-casual-result-fast-path",
+            captureAuthorized = true,
+            modalVisible = false,
+            confidence = requireNotNull(fastDestination).confidence,
+            evidence = fastDestination.evidence,
+            observedModeOverride = RunModeEnum.CASUAL.name,
+            expectedModeOverride = RunModeEnum.CASUAL.name,
+        ))
+        val afterProof = TournamentModeStrategy.dispatchDeckSelectionRecovery(
+            freshStartProofReady = StartupInputReadiness.isDeckSelectionStartReady(
+                89_903,
+                "beta-v899-casual-result-fast-path",
+                System.currentTimeMillis(),
+            ),
+            strategyId = "casual-result-fast-path",
+            runMode = RunModeEnum.CASUAL,
+            deckSlot = 1,
+            selectDeck = { pageDispatches.incrementAndGet(); true },
+            waitAfterSelection = {},
+            startMatching = { startDispatches.incrementAndGet() },
+        )
+        assertTrue(afterProof)
+        assertEquals(1, pageDispatches.get())
+        assertEquals(1, startDispatches.get())
+    }
+
+    @Test
+    fun `v902 fresh win frame recognizes the visible localized Continue control`() {
+        val win = javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v902-casual/casual-win-click-to-continue.png")
+            ?.use(ImageIO::read) ?: error("missing exact v902 fresh win frame")
+        assertTrue(ScreenStateRecovery.continueControlVisibleForFixture(win),
+            ScreenStateRecovery.resultVisualEvidenceForFixture(win))
+        val visual = ScreenStateRecovery.fastResultVisualForFixture(win)
+        assertEquals(true, visual?.resultVisible, "measured v902 victory plaque=${ScreenStateRecovery.resultVisualEvidenceForFixture(win)}")
+        val tessData = javaClass.getResource("/resources/tessdata/chi_sim.traineddata")
+            ?: error("missing Chinese Tesseract model")
+        val prompt = ScreenStateRecovery.readResultContinuePromptForTest(win, File(tessData.toURI()).parentFile)
+        val exactContinueLabel = ResultPageEvidencePolicy.looksLikeExactContinueControlText(prompt)
+        assertFalse(exactContinueLabel, "v902 Chinese glyphs are misread by the fixed-ROI OCR: $prompt")
+        assertTrue(ResultPageEvidencePolicy.mayDispatchContinue(
+            resultVisualVisible = visual?.resultVisible,
+            rankProgressVisible = visual?.rankProgressVisible ?: false,
+            exactContinueLabelVisible = exactContinueLabel,
+        ), "the measured four-region victory plaque plus fresh Continue band recovers this frame despite OCR glyph errors")
+    }
+
+    @Test
     fun `bounded lock wait and fresh Casual deck proof reach accepted Start within ten seconds`() {
         val observer = Executors.newSingleThreadScheduledExecutor()
         val input = Executors.newSingleThreadScheduledExecutor()

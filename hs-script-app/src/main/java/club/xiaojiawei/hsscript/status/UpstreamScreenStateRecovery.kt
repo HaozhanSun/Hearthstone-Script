@@ -2940,6 +2940,48 @@ object UpstreamScreenStateRecovery {
             visual.loadingCentralDarkRatio,
             visual.resultBannerWarmRatio,
         )
+        if (fastVisual == null) {
+            val modalVisible = ScreenStateRecovery.hasCenteredModalPanel(authorizedCapture.capture.image)
+            val deckEvidence = ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+                image = authorizedCapture.capture.image,
+                expectedMode = DeckStrategyManager.currentRunMode?.name,
+                modalVisible = modalVisible,
+                continueControlVisible = ResultPageEvidencePolicy.continueControlVisible(
+                    visual.resultContinueGrayLightRatio,
+                ),
+            )
+            if (deckEvidence != null) {
+                val detection = Detection(
+                    ScreenKind.DECK_SELECTION,
+                    ModeEnum.TOURNAMENT,
+                    deckEvidence.confidence,
+                    deckEvidence.evidence,
+                )
+                val proofRecorded = recordResultDeckSelectionStartProof(
+                    detection = detection,
+                    capture = authorizedCapture.capture,
+                    pid = authorizedCapture.capture.processId.toInt(),
+                    hwnd = authorizedCapture.gameWindow.toString(),
+                    captureAuthorized = authorizedCapture.foregroundVerified,
+                    modalVisible = modalVisible,
+                )
+                log.info {
+                    "SCREEN_RECOVERY_RESULT_FAST_DESTINATION mode=${deckEvidence.mode} " +
+                        "proofRecorded=$proofRecorded confidence=${deckEvidence.confidence} " +
+                        "evidence=${deckEvidence.evidence} ocr=skipped"
+                }
+                if (proofRecorded) {
+                    decisionPath = "FAST_VISUAL_DECK_SELECTION_START"
+                    return@runCatching report(ResultScreenObservation(
+                        resultVisible = false,
+                        captureAuthorized = authorizedCapture.foregroundVerified,
+                        destinationScreen = ScreenKind.DECK_SELECTION.code,
+                        destinationConfidence = deckEvidence.confidence,
+                        capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
+                    ))
+                }
+            }
+        }
         if (fastVisual != null) {
             decisionMs = ResultScreenProbeTelemetry.elapsedMs(visualDecisionStartedAt)
             decisionPath = "FAST_VISUAL"

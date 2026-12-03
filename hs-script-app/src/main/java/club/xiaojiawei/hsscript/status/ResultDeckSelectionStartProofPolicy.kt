@@ -3,6 +3,33 @@ package club.xiaojiawei.hsscript.status
 /** Mint the short-lived Start proof only from the exact authorized result-destination frame. */
 internal object ResultDeckSelectionStartProofPolicy {
     const val MAX_CAPTURE_AGE_MS = StartupInputReadiness.DECK_SELECTION_START_PROOF_MAX_AGE_MS
+    const val FAST_VISUAL_EVIDENCE = "post-result-mode-title-template-and-enabled-start-visual"
+
+    data class FastVisualEvidence(val mode: String, val confidence: Int, val evidence: String)
+
+    /**
+     * A post-result frame can skip multi-ROI OCR only when the configured mode
+     * title template and enabled Start control agree on the same fresh frame.
+     * Callers must first reject result-page Continue signatures and modals.
+     */
+    fun fastVisualEvidence(
+        image: java.awt.image.BufferedImage,
+        expectedMode: String?,
+        modalVisible: Boolean,
+        continueControlVisible: Boolean,
+    ): FastVisualEvidence? {
+        if (expectedMode !in StartupInputReadiness.CONFIRMABLE_TOURNAMENT_MODES ||
+            modalVisible || continueControlVisible ||
+            !ScreenWatchdog.hasEnabledDeckSelectionStartButton(image)
+        ) return null
+        val observedMode = TournamentModeConfirmation.observeImageVisualOnly(image).observedMode.name
+        if (observedMode != expectedMode) return null
+        return FastVisualEvidence(
+            mode = observedMode,
+            confidence = 94,
+            evidence = FAST_VISUAL_EVIDENCE,
+        )
+    }
 
     fun record(
         captureAuthorized: Boolean,
