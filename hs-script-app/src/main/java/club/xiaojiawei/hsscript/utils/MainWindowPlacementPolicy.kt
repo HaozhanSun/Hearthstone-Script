@@ -2,6 +2,8 @@ package club.xiaojiawei.hsscript.utils
 
 /** Pure geometry policy for placing the main window without requiring JavaFX startup in tests. */
 internal object MainWindowPlacementPolicy {
+    fun userPositionedAfterMove(isMainWindow: Boolean): Boolean = isMainWindow
+
     internal data class ScreenBounds(
         val left: Double,
         val top: Double,

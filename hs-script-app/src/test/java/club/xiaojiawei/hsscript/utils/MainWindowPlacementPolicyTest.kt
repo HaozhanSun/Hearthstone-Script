@@ -2,9 +2,31 @@ package club.xiaojiawei.hsscript.utils
 
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertTrue
 
 class MainWindowPlacementPolicyTest {
     private val primary = MainWindowPlacementPolicy.ScreenBounds(0.0, 0.0, 1920.0, 1080.0, primary = true)
+
+    @Test
+    fun `first user drag on fresh install persists manual placement`() {
+        val savedX = 1400.0
+        val savedY = 80.0
+        val persistedUserPositioned = MainWindowPlacementPolicy.userPositionedAfterMove(isMainWindow = true)
+
+        assertTrue(persistedUserPositioned)
+        assertEquals(
+            MainWindowPlacementPolicy.Position(1400.0, 80.0),
+            MainWindowPlacementPolicy.resolve(
+                screens = listOf(primary),
+                savedX = savedX,
+                savedY = savedY,
+                windowWidth = 300.0,
+                windowHeight = 590.0,
+                rightMargin = 12.0,
+                userPositioned = persistedUserPositioned,
+            ),
+        )
+    }
 
     @Test
     fun `legacy saved main location migrates to right edge default`() {

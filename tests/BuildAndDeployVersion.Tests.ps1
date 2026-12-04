@@ -170,8 +170,14 @@ $requiredFocusedRegressionTests = @(
     'BetaManualTestStartConsumerTest',
     'BetaManualTestDeckSelectionPermitTest',
     'BetaScheduledDeckSelectionPermitTest',
-    'StartupInputReadinessTest'
+    'StartupInputReadinessTest',
+    'MainWindowPlacementPolicyTest',
+    'PirateHeroTauntSafetyTest'
 )
+$windowUtilSource = [System.IO.File]::ReadAllText((Join-Path $root 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/utils/WindowUtil.kt'))
+if (($windowUtilSource.Split('MainWindowPlacementPolicy.userPositionedAfterMove').Count - 1) -lt 2) {
+    throw 'Fresh-install MAIN x/y movement must persist user-position provenance'
+}
 foreach ($requiredTest in $requiredFocusedRegressionTests) {
     if ($deployScript -notmatch "-Dtest=.*$requiredTest") {
         throw "Release focused test selector must include $requiredTest"

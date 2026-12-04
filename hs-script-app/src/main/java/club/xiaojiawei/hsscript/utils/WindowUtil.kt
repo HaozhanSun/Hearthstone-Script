@@ -367,31 +367,23 @@ object WindowUtil {
             stage.xProperty().addListener { _, _, newValue ->
                 windowConfig[windowEnum]?.let {
                     it.x = newValue.toInt()
-                    if (windowEnum === WindowEnum.MAIN) it.userPositioned = true
+                    it.userPositioned = MainWindowPlacementPolicy.userPositionedAfterMove(windowEnum === WindowEnum.MAIN)
                 } ?: let {
-                    windowConfig[windowEnum] =
-                        WindowConfig(
-                            newValue.toInt(),
-                            stage.y.toInt(),
-                            stage.width.toInt(),
-                            stage.height.toInt(),
-                            windowEnum
-                        )
+                    windowConfig[windowEnum] = WindowConfig(
+                        newValue.toInt(), stage.y.toInt(), stage.width.toInt(), stage.height.toInt(), windowEnum,
+                        userPositioned = MainWindowPlacementPolicy.userPositionedAfterMove(windowEnum === WindowEnum.MAIN),
+                    )
                 }
             }
             stage.yProperty().addListener { _, _, newValue ->
                 windowConfig[windowEnum]?.let {
                     it.y = newValue.toInt()
-                    if (windowEnum === WindowEnum.MAIN) it.userPositioned = true
+                    it.userPositioned = MainWindowPlacementPolicy.userPositionedAfterMove(windowEnum === WindowEnum.MAIN)
                 } ?: let {
-                    windowConfig[windowEnum] =
-                        WindowConfig(
-                            newValue.toInt(),
-                            stage.y.toInt(),
-                            stage.width.toInt(),
-                            stage.height.toInt(),
-                            windowEnum
-                        )
+                    windowConfig[windowEnum] = WindowConfig(
+                        stage.x.toInt(), newValue.toInt(), stage.width.toInt(), stage.height.toInt(), windowEnum,
+                        userPositioned = MainWindowPlacementPolicy.userPositionedAfterMove(windowEnum === WindowEnum.MAIN),
+                    )
                 }
             }
             stage.widthProperty().addListener { _, _, newValue ->
