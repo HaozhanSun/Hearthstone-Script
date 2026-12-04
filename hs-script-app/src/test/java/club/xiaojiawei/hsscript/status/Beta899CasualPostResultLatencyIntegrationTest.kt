@@ -158,6 +158,85 @@ class Beta899CasualPostResultLatencyIntegrationTest {
                 expectedModeOverride = RunModeEnum.CASUAL.name,
             ))
             now = System.currentTimeMillis()
+            assertTrue(StartupInputReadiness.isPostResultDeckSelectionStartReady(
+                pid, hwnd, RunModeEnum.CASUAL.name, now,
+            ), "the result observer's proof remains bound to this fresh, foreground-verified Casual destination")
+            val postResultRecoveryProof = BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = true,
+                terminalCleanupPending = false,
+                terminalPowerLogConfirmed = true,
+                exactWindowVerified = true,
+                foregroundVerified = StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                    pid, hwnd, RunModeEnum.CASUAL.name, now,
+                ),
+                freshSameWindowModeStartProof = StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                    pid, hwnd, RunModeEnum.CASUAL.name, now,
+                ),
+            )
+            assertTrue(postResultRecoveryProof)
+
+            // The live recovery observer can take a second fresh frame after the result observer.
+            // That exact current-window/mode/foreground proof replaces the tagged result proof;
+            // it is still valid only while fresh and while current terminal Power.log evidence holds.
+            now += 1
+            assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+                pid = pid,
+                hwnd = hwnd,
+                screen = "DECK_SELECTION",
+                confidence = evidence.confidence,
+                evidence = evidence.evidence,
+                expectedRunMode = RunModeEnum.CASUAL.name,
+                observedRunMode = RunModeEnum.CASUAL.name,
+                enabledStartButtonVisible = true,
+                modalVisible = false,
+                foregroundVerified = true,
+                now = now,
+            ))
+            assertFalse(
+                StartupInputReadiness.isPostResultDeckSelectionStartReady(pid, hwnd, RunModeEnum.CASUAL.name, now),
+                "a replacement capture must not reuse the stale result proof identity",
+            )
+            assertTrue(StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                pid, hwnd, RunModeEnum.CASUAL.name, now,
+            ), "the current exact Casual Start frame independently proves the selector destination")
+            val currentFreshProof = StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                pid, hwnd, RunModeEnum.CASUAL.name, now,
+            )
+            assertFalse(BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = true,
+                terminalCleanupPending = false,
+                terminalPowerLogConfirmed = true,
+                exactWindowVerified = true,
+                foregroundVerified = true,
+                freshSameWindowModeStartProof = StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                    pid, hwnd, RunModeEnum.CASUAL.name,
+                    now + StartupInputReadiness.DECK_SELECTION_START_PROOF_MAX_AGE_MS + 1,
+                ),
+            ), "an expired result destination cannot renew the manual page/slot permit")
+            assertFalse(BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = true,
+                terminalCleanupPending = false,
+                terminalPowerLogConfirmed = false,
+                exactWindowVerified = true,
+                foregroundVerified = true,
+                freshSameWindowModeStartProof = currentFreshProof,
+            ), "a current session without terminal Power.log completion cannot renew the selector")
+            assertFalse(BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = true,
+                terminalCleanupPending = true,
+                terminalPowerLogConfirmed = true,
+                exactWindowVerified = true,
+                foregroundVerified = true,
+                freshSameWindowModeStartProof = currentFreshProof,
+            ), "pending terminal cleanup remains a hard fence")
+            assertFalse(BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = true,
+                terminalCleanupPending = false,
+                terminalPowerLogConfirmed = true,
+                exactWindowVerified = true,
+                foregroundVerified = false,
+                freshSameWindowModeStartProof = currentFreshProof,
+            ), "the current frame must belong to the foreground game window")
             val lease = BetaManualTestDeckSelectionPermit.Lease(
                 requestId = requestId,
                 strategyId = strategyId,
@@ -177,7 +256,7 @@ class Beta899CasualPostResultLatencyIntegrationTest {
                 pid = pid,
                 hwnd = hwnd,
                 exactWindowVerified = true,
-                freshForegroundSelector = true,
+                freshForegroundSelector = currentFreshProof,
                 paused = false,
                 working = true,
                 currentSessionReady = true,
@@ -187,7 +266,7 @@ class Beta899CasualPostResultLatencyIntegrationTest {
                 rankBarrierPending = false,
                 nowEpochMs = now,
                 issuedAtEpochMs = now,
-                postResultRecoveryProof = StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, now),
+                postResultRecoveryProof = postResultRecoveryProof,
             )
             assertTrue(base.postResultRecoveryProof)
             val acceptedActions = mutableListOf<String>()
@@ -205,6 +284,9 @@ class Beta899CasualPostResultLatencyIntegrationTest {
                     },
                 )
                 assertEquals(BetaManualTestDeckSelectionPermit.ClickSequenceResult(true, true), selection)
+                assertFalse(ActionDispatchGate.allowsBetaManualTestDeckSelectionAction(
+                    base.copy(action = "matchmaking.start"),
+                ), "the selector lease can never authorize Start")
             }
             assertEquals(
                 listOf(BetaManualTestDeckSelectionPermit.PAGE_ACTION, BetaManualTestDeckSelectionPermit.SLOT_ACTION),
@@ -213,12 +295,20 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             )
             assertTrue(DeckSelectionInputPermit.issue(strategyId, 2, pid, hwnd, true, now))
             assertTrue(DeckSelectionInputPermit.consume(strategyId, 2, pid, hwnd, now))
-            assertTrue(StartupInputAuthorizationPolicy.allows(
+            assertFalse(ActionDispatchGate.allowForState(
                 action = "matchmaking.start",
+                paused = false,
+                working = true,
                 currentSessionReady = false,
-                freshOnlineMenuReady = false,
-                freshDeckSelectionStartReady = true,
-            ), "Start is authorized only downstream of the exact fresh deck proof and accepted slot")
+                freshDeckSelectionStartReady = false,
+            ), "accepted selector clicks without a fresh Start proof still cannot dispatch Start")
+            assertTrue(ActionDispatchGate.allowForState(
+                action = "matchmaking.start",
+                paused = false,
+                working = true,
+                currentSessionReady = false,
+                freshDeckSelectionStartReady = StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, now),
+            ), "Start is independently accepted only by the fresh exact deck-page proof")
             assertFalse(StartupInputAuthorizationPolicy.allows(
                 action = "matchmaking.start",
                 currentSessionReady = false,

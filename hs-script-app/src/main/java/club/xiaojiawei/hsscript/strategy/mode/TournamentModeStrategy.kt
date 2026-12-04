@@ -7,6 +7,7 @@ import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.ActionDispatchGate
 import club.xiaojiawei.hsscript.status.BetaManualTestDeckSelectionPermit
+import club.xiaojiawei.hsscript.status.BetaManualTestPostResultRecoveryProofPolicy
 import club.xiaojiawei.hsscript.status.BetaScheduledDeckSelectionPermit
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.status.LifecycleTrace
@@ -485,9 +486,25 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             val exactWindow = pid != null && hwnd != null &&
                 GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong())
             val currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
-            val postResultRecoveryProof =
-                (runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) || currentSessionReady) &&
-                    ActionDispatchGate.isFreshConfiguredDeckSelectionStartProofReady()
+            val terminalState = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true)
+            val terminalCleanupPending = MandatoryRankSurrenderGuard.isTerminalCleanupPending()
+            val expectedMode = DeckStrategyManager.currentRunMode?.name
+            val freshForegroundSelector = pid != null && hwnd != null &&
+                expectedMode != null && StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                    pid, hwnd.toString(), expectedMode, now,
+                )
+            val freshSameWindowModeStartProof = pid != null && hwnd != null && expectedMode != null &&
+                StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                    pid, hwnd.toString(), expectedMode, now,
+                )
+            val postResultRecoveryProof = BetaManualTestPostResultRecoveryProofPolicy.allows(
+                recoveryContextActive = currentSessionReady || terminalState || terminalCleanupPending,
+                terminalCleanupPending = terminalCleanupPending,
+                terminalPowerLogConfirmed = PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+                exactWindowVerified = exactWindow,
+                foregroundVerified = freshForegroundSelector,
+                freshSameWindowModeStartProof = freshSameWindowModeStartProof,
+            )
             val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
                 LifecycleTrace.hasRecentMatchmakingInputIntent() && !postResultRecoveryProof ||
                 LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
@@ -505,8 +522,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
                 pid = pid,
                 hwnd = hwnd?.toString(),
                 exactWindowVerified = exactWindow,
-                freshForegroundSelector = pid != null && hwnd != null &&
-                    StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(pid, hwnd.toString(), now),
+                freshForegroundSelector = freshForegroundSelector,
                 paused = PauseStatus.isPause,
                 working = WorkTimeListener.working,
                 currentSessionReady = currentSessionReady,

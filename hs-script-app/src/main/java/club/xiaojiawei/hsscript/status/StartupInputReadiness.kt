@@ -144,7 +144,15 @@ internal object StartupInputReadiness {
         if (observedRunMode == expectedRunMode) {
             recordSelectedTournamentMode(pid, hwnd, expectedRunMode!!, now)
         }
-        proof.set(Proof(pid, hwnd, DECK_SELECTION_START_SCREEN, now, foregroundVerified = foregroundVerified))
+        proof.set(Proof(
+            pid = pid,
+            hwnd = hwnd,
+            screen = DECK_SELECTION_START_SCREEN,
+            observedAt = now,
+            expectedMode = expectedRunMode,
+            observedMode = observedRunMode,
+            foregroundVerified = foregroundVerified,
+        ))
         return true
     }
 
@@ -303,7 +311,7 @@ internal object StartupInputReadiness {
         val current = proof.get() ?: return false
         return marked === current && current.pid == pid && current.hwnd == hwnd &&
             current.screen == DECK_SELECTION_START_SCREEN && current.expectedMode == expectedMode &&
-            current.observedMode == expectedMode && now >= current.observedAt &&
+            current.observedMode == expectedMode && current.foregroundVerified && now >= current.observedAt &&
             now - current.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
     }
 
@@ -316,6 +324,18 @@ internal object StartupInputReadiness {
         it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_START_SCREEN &&
             it.foregroundVerified && now >= it.observedAt &&
             now - it.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
+    } == true
+
+    /** Fresh enabled Start proof for the exact configured mode and foreground game window. */
+    fun isForegroundVerifiedConfiguredModeDeckSelectionReady(
+        pid: Int,
+        hwnd: String,
+        expectedMode: String,
+        now: Long = System.currentTimeMillis(),
+    ): Boolean = proof.get()?.let {
+        it.pid == pid && it.hwnd == hwnd && it.screen == DECK_SELECTION_START_SCREEN &&
+            it.expectedMode == expectedMode && it.observedMode == expectedMode && it.foregroundVerified &&
+            now >= it.observedAt && now - it.observedAt <= DECK_SELECTION_START_PROOF_MAX_AGE_MS
     } == true
 
     fun isDeckSelectionModeNavigationReady(

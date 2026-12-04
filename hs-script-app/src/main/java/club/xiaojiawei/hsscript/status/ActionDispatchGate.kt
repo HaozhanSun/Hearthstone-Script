@@ -551,7 +551,24 @@ object ActionDispatchGate {
             runCatching { TournamentModeStrategy.expectedDeckSlot(it) }.getOrNull()
         } ?: 0
         val terminalState = runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true)
-        val postResultRecoveryProof = terminalState && isFreshConfiguredDeckSelectionStartProofReady()
+        val terminalCleanupPending = MandatoryRankSurrenderGuard.isTerminalCleanupPending()
+        val expectedMode = DeckStrategyManager.currentRunMode?.name
+        val freshForegroundSelector = processId != null && !hwnd.isNullOrBlank() &&
+            expectedMode != null && StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                processId, hwnd, expectedMode, now,
+            )
+        val freshSameWindowModeStartProof = processId != null && !hwnd.isNullOrBlank() &&
+            expectedMode != null && StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                processId, hwnd, expectedMode, now,
+            )
+        val postResultRecoveryProof = BetaManualTestPostResultRecoveryProofPolicy.allows(
+            recoveryContextActive = currentSessionReady || terminalState || terminalCleanupPending,
+            terminalCleanupPending = terminalCleanupPending,
+            terminalPowerLogConfirmed = PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+            exactWindowVerified = exactWindowVerified,
+            foregroundVerified = freshForegroundSelector,
+            freshSameWindowModeStartProof = freshSameWindowModeStartProof,
+        )
         val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
             LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() ||
             LifecycleTrace.hasRecentMatchmakingInputIntent() && !postResultRecoveryProof &&
@@ -573,8 +590,7 @@ object ActionDispatchGate {
                 exactWindowVerified = exactWindowVerified && processId != null && gameWindow != null &&
                     runCatching { GameUtil.isVerifiedCurrentGameWindow(gameWindow, processId.toLong()) }
                         .getOrDefault(false),
-                freshForegroundSelector = processId != null && !hwnd.isNullOrBlank() &&
-                    StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(processId, hwnd),
+                freshForegroundSelector = freshForegroundSelector,
                 paused = paused,
                 working = working,
                 currentSessionReady = currentSessionReady,
