@@ -15,12 +15,81 @@ class BetaStartupResultConfirmationPolicyTest {
     fun reset() = StartupInputReadiness.resetForTest()
 
     @Test
-    fun `only exact previous ranked win confirmation matches`() {
+    fun `only exact previous ranked or casual win confirmations match`() {
         assertTrue(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场排名对战的对战中获胜。 确定"))
         assertTrue(BetaStartupResultConfirmationPolicy.matches("游戏结果\n你在上一场排名对战的对战中获胜\n确定"))
+        assertTrue(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场休闲对战的对战中获胜。 确定"))
+        assertTrue(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场休岂对战的对战中获胜。 确定"))
+        assertTrue(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场休岂对战的对战中煞胜。 确定"))
         assertFalse(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场排名对战的对战中失败。 确定"))
         assertFalse(BetaStartupResultConfirmationPolicy.matches("游戏结果 你在上一场对战中获胜。 确定"))
         assertFalse(BetaStartupResultConfirmationPolicy.matches("其他弹窗 确定"))
+    }
+
+    @Test
+    fun `fresh casual prior-win fixture uses exact modal evidence and existing one-shot confirm gate`() {
+        val fixture = javaClass.getResourceAsStream(
+            "/offline-ocr/screen-recovery/beta-previous-casual-result-confirmation-live-20261203.png",
+        )?.use(ImageIO::read) ?: error("missing captured Beta casual result-confirmation fixture")
+        val chineseModel = javaClass.getResource("/resources/tessdata/chi_sim.traineddata")
+            ?: error("missing classpath Chinese Tesseract model")
+        val tessData = File(chineseModel.toURI()).parentFile
+        val observedOcr = "你在上一场休岂对战的对战中获胜。"
+
+        assertEquals(
+            "BETA_RESULT_CONFIRMATION",
+            UpstreamScreenStateRecovery.classifyBetaResultConfirmationImageForTest(fixture, tessData),
+            "the captured casual prior-win modal must flow through production's bounded OCR classifier",
+        )
+        assertTrue(BetaStartupResultConfirmationPolicy.matchesLiveModal(observedOcr, fixture, centeredModalVisible = true))
+        assertTrue(BetaStartupResultConfirmationPolicy.matchesLiveModal(
+            "你在上一场休岂对战的对战中煞胜。", fixture, centeredModalVisible = true,
+        ), "the production bounded-crop OCR substitution is accepted only with this exact modal structure")
+        assertFalse(BetaStartupResultConfirmationPolicy.matchesLiveModal(
+            "你在上一场休闲对战的对战中失败。", fixture, centeredModalVisible = true,
+        ), "a loss or other result must not be acknowledged")
+        assertFalse(BetaStartupResultConfirmationPolicy.matchesLiveModal(
+            "你在上一场对战中获胜。", fixture, centeredModalVisible = true,
+        ), "generic prior-win text is not this exact modal")
+        assertFalse(BetaStartupResultConfirmationPolicy.matchesLiveModal(
+            observedOcr, fixture, centeredModalVisible = false,
+        ), "fresh OCR without the currently visible modal is insufficient")
+
+        fun startupAllowed(
+            purpose: ScreenRecoveryCapturePurpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+            trusted: Boolean = true,
+            ready: Boolean = false,
+            inGame: Boolean = false,
+            queue: Boolean = false,
+        ) = BetaStartupResultConfirmationPolicy.mayAcknowledge(
+            betaChannel = true,
+            purpose = purpose,
+            currentSessionReady = ready,
+            activeGame = inGame,
+            activeMatchmaking = queue,
+            mode = "LOGIN",
+            trustedCurrentWindow = trusted,
+        )
+        val point = BetaStartupResultConfirmationPolicy.confirmButtonPoint(fixture.width, fixture.height)
+        assertTrue(startupAllowed() && point != null, "only a fresh trusted startup capture offers the exact confirm point")
+        assertFalse(startupAllowed(trusted = false), "changed PID/HWND or untrusted window blocks acknowledgement")
+        assertFalse(startupAllowed(ready = true), "an established session blocks startup acknowledgement")
+        assertFalse(startupAllowed(inGame = true), "active game blocks startup acknowledgement")
+        assertFalse(startupAllowed(queue = true), "matchmaking blocks startup acknowledgement")
+        assertFalse(startupAllowed(purpose = ScreenRecoveryCapturePurpose.IDLE_CLIENT_PROBE), "idle evidence cannot dispatch")
+
+        val exactPoint = point!!
+        assertTrue(StartupInputReadiness.issueBetaResultConfirmationPermit(43012, "casual-hwnd", exactPoint, 1_000L))
+        assertTrue(StartupInputAuthorizationPolicy.allows(
+            BetaStartupResultConfirmationPolicy.DISPATCH_ACTION, false, false, betaResultConfirmationPermitValid = true,
+        ), "the exact confirm action passes only with its fresh PID/HWND/point permit")
+        assertFalse(StartupInputAuthorizationPolicy.allows(
+            BetaStartupResultConfirmationPolicy.DISPATCH_ACTION, false, false,
+        ), "without the one-shot permit no consumer may dispatch confirm")
+        assertFalse(StartupInputAuthorizationPolicy.allows("matchmaking.start", false, false,
+            betaResultConfirmationPermitValid = true), "result confirmation evidence cannot authorize matchmaking")
+        assertTrue(StartupInputReadiness.consumeBetaResultConfirmationPermit(43012, "casual-hwnd", exactPoint, 1_500L))
+        assertFalse(StartupInputReadiness.hasBetaResultConfirmationPermit(43012, "casual-hwnd", exactPoint, 1_500L))
     }
 
     @Test

@@ -4,7 +4,7 @@ import java.awt.Point
 import java.awt.image.BufferedImage
 import java.util.Locale
 
-/** Beta-only authorization for Hearthstone's exact previous-ranked-result confirmation modal. */
+/** Beta-only authorization for Hearthstone's exact previous-game result confirmation modal. */
 internal object BetaStartupResultConfirmationPolicy {
     const val DISPATCH_ACTION = "startup.beta-result-confirmation"
     const val PERMIT_LIFETIME_MS = 2_000L
@@ -12,14 +12,14 @@ internal object BetaStartupResultConfirmationPolicy {
     fun matches(ocrText: String): Boolean {
         val text = normalize(ocrText)
         return text.contains("游戏结果") &&
-            matchesPreviousRankedWinBody(text) &&
+            matchesPreviousGameWinBody(text) &&
             text.contains("确定")
     }
 
     /** OCR often reads the sentence but drops the small plaque title and button label. */
     fun matchesLiveModal(ocrText: String, image: BufferedImage?, centeredModalVisible: Boolean): Boolean =
         matches(ocrText) || centeredModalVisible && image != null &&
-            matchesPreviousRankedWinBody(normalize(ocrText)) && hasStableConfirmButtonVisual(image)
+            matchesPreviousGameWinBody(normalize(ocrText)) && hasStableConfirmButtonVisual(image)
 
     fun hasStableConfirmButtonVisual(image: BufferedImage): Boolean {
         if (image.width < 800 || image.height < 500) return false
@@ -76,9 +76,13 @@ internal object BetaStartupResultConfirmationPolicy {
     private fun normalize(value: String): String = value.lowercase(Locale.ROOT)
         .replace(Regex("[\\s，。、“”‘’：:！!？?]"), "")
 
-    private fun matchesPreviousRankedWinBody(normalizedText: String): Boolean =
+    private fun matchesPreviousGameWinBody(normalizedText: String): Boolean =
         normalizedText.contains("你在上一场排名对战的对战中获胜") ||
             // The captured live dialog is consistently read as 煞胜 by
             // chi_sim when OCR is constrained to the single sentence line.
-            normalizedText.contains("在上一场排名对战的对战中煞胜")
+            normalizedText.contains("在上一场排名对战的对战中煞胜") ||
+            normalizedText.contains("你在上一场休闲对战的对战中获胜") ||
+            // Exact observed chi_sim substitutions from the fresh casual startup modal.
+            normalizedText.contains("你在上一场休岂对战的对战中获胜") ||
+            normalizedText.contains("你在上一场休岂对战的对战中煞胜")
 }
