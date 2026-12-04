@@ -120,6 +120,23 @@ class PirateHeroTauntSafetyTest {
     }
 
     @Test
+    fun `deployed Patches state does not sacrifice its one one into four four taunt`() {
+        val war = testWar()
+        val patches = card("CFM_637", "69", CardTypeEnum.MINION, 1, 1)
+        val tarCreeper = card("TLC_468", "6", CardTypeEnum.MINION, 4, 4).apply { isTaunt = true }
+        war.addCard(patches, war.me.playArea)
+        war.addCard(tarCreeper, war.rival.playArea)
+
+        val attack = AttackAction({}, {}, patches, targetEntityId = tarCreeper.entityId)
+
+        assertFalse(PirateWarriorMctsModel.isActionLegal(attack, war))
+        assertTrue(
+            PirateWarriorMctsModel.actionFilterReason(attack, war)
+                ?.startsWith("TAUNT_ATTACK_BLOCKED reason=friendly-minion-cannot-kill-and-would-be-sacrificed") == true,
+        )
+    }
+
+    @Test
     fun `combined friendly attacks may still complete a taunt kill`() {
         val war = testWar()
         val first = card("FIRST_ATTACKER", "first-attacker", CardTypeEnum.MINION, 3, 2)

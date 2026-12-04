@@ -367,6 +367,7 @@ object WindowUtil {
             stage.xProperty().addListener { _, _, newValue ->
                 windowConfig[windowEnum]?.let {
                     it.x = newValue.toInt()
+                    if (windowEnum === WindowEnum.MAIN) it.userPositioned = true
                 } ?: let {
                     windowConfig[windowEnum] =
                         WindowConfig(
@@ -381,6 +382,7 @@ object WindowUtil {
             stage.yProperty().addListener { _, _, newValue ->
                 windowConfig[windowEnum]?.let {
                     it.y = newValue.toInt()
+                    if (windowEnum === WindowEnum.MAIN) it.userPositioned = true
                 } ?: let {
                     windowConfig[windowEnum] =
                         WindowConfig(
@@ -483,12 +485,14 @@ object WindowUtil {
                     stage.width = it.width.toDouble()
                 }
                 stage.height = it.height.toDouble()
-                stage.x = if (windowEnum === WindowEnum.MAIN && it.x.toDouble() + stage.width > SCREEN_WIDTH) {
-                    (SCREEN_WIDTH - stage.width - MAIN_RIGHT_MARGIN).coerceAtLeast(0.0)
+                if (windowEnum === WindowEnum.MAIN) {
+                    val position = mainWindowPosition(it.x.toDouble(), it.y.toDouble(), stage.width, stage.height, it.userPositioned)
+                    stage.x = position.x
+                    stage.y = position.y
                 } else {
-                    it.x.toDouble()
+                    stage.x = it.x.toDouble()
+                    stage.y = it.y.toDouble()
                 }
-                stage.y = it.y.toDouble()
             } ?: let {
                 (windowEnum.width > 0).isTrue {
                     stage.width = windowEnum.width
@@ -498,7 +502,11 @@ object WindowUtil {
                     stage.height = windowEnum.height
                     stage.minHeight = windowEnum.height
                 }
-                if (windowEnum.initXY && windowEnum.x == -1.0 && windowEnum.y == -1.0 && windowEnum.width > 0 && windowEnum.height > 0) {
+                if (windowEnum === WindowEnum.MAIN) {
+                    val position = mainWindowPosition(windowEnum.x, windowEnum.y, stage.width, stage.height, userPositioned = false)
+                    stage.x = position.x
+                    stage.y = position.y
+                } else if (windowEnum.initXY && windowEnum.x == -1.0 && windowEnum.y == -1.0 && windowEnum.width > 0 && windowEnum.height > 0) {
                     stage.x = (SCREEN_WIDTH - windowEnum.width) / 2.0
                     stage.y = (SCREEN_HEIGHT - windowEnum.height) / 2.0
                 } else {
@@ -521,6 +529,35 @@ object WindowUtil {
             throw RuntimeException("创建[$windowEnum]窗口异常", e)
         }
         return stage
+    }
+
+    private fun mainWindowPosition(
+        savedX: Double,
+        savedY: Double,
+        width: Double,
+        height: Double,
+        userPositioned: Boolean,
+    ): MainWindowPlacementPolicy.Position {
+        val primary = Screen.getPrimary()
+        val screens = Screen.getScreens().map { screen ->
+            val bounds = screen.visualBounds
+            MainWindowPlacementPolicy.ScreenBounds(
+                left = bounds.minX,
+                top = bounds.minY,
+                right = bounds.maxX,
+                bottom = bounds.maxY,
+                primary = screen == primary,
+            )
+        }
+        return MainWindowPlacementPolicy.resolve(
+            screens = screens,
+            savedX = savedX,
+            savedY = savedY,
+            windowWidth = width,
+            windowHeight = height,
+            rightMargin = MAIN_RIGHT_MARGIN,
+            userPositioned = userPositioned,
+        )
     }
 
     /**
