@@ -395,6 +395,57 @@ object UpstreamScreenStateRecovery {
                 detection?.confidence ?: 0, detection?.evidence, true,
             ) + " purpose=${authorizedCapture.purpose}"
         }
+        val fastTerminalVisual = if (detection?.kind == ScreenKind.RESULT) {
+            ScreenStateRecovery.fastResultVisualForFixture(capture.image)
+        } else null
+        val currentPidForTerminalReentry = GameUtil.findGameProcessIdForDiagnostics()
+        val currentHwndForTerminalReentry = ScriptStatus.gameHWND?.toString()
+        val sameTrustedTerminalWindow = currentPidForTerminalReentry == capture.processId &&
+            currentHwndForTerminalReentry == authorizedCapture.gameWindow.toString() &&
+            GameUtil.isVerifiedCurrentGameWindow(authorizedCapture.gameWindow)
+        val terminalCapabilityForReentry = MandatoryRankSurrenderGuard.existingTerminalCleanupCapability()
+        val currentPurposeAllowsTerminalReentry = authorizedCapture.purpose in setOf(
+            ScreenRecoveryCapturePurpose.SCREEN_STATE_RECOVERY,
+            ScreenRecoveryCapturePurpose.STALE_CLIENT_PROBE,
+        )
+        val terminalRecoveryObservation = fastTerminalVisual?.let { visual ->
+            ResultScreenObservation(
+                resultVisible = visual.resultVisible,
+                captureAuthorized = authorizedCapture.foregroundVerified,
+                visualOnlyResultEvidence = true,
+                continueControlVisible = visual.continueControlVisible,
+                capturedAtNanos = capture.capturedAtNanos,
+            )
+        }
+        val resumed = terminalRecoveryObservation?.let { observation ->
+            TerminalResultRecoveryReentryConsumer.reenterIfEligible(
+                captureAuthorized = authorizedCapture.foregroundVerified &&
+                    currentPurposeAllowsTerminalReentry && stateStillCurrent(),
+                currentSessionReady = currentSessionReadyBeforeOcr,
+                trustedCurrentWindow = sameTrustedTerminalWindow,
+                terminalCapabilityValid = MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(
+                    terminalCapabilityForReentry,
+                ),
+                paused = PauseStatus.isPause,
+                sameGame = terminalCapabilityForReentry != null && GameUtil.isTerminalGameState(),
+                observation = observation,
+                resumeBoundedController = GameUtil::resumeTerminalResultSequenceFromFreshRecovery,
+            )
+        }
+        if (resumed == true) {
+            log.warn {
+                "SCREEN_RECOVERY_TERMINAL_RESULT_REENTRY result=REARMED " +
+                    "purpose=${authorizedCapture.purpose} confidence=${detection?.confidence ?: 0} " +
+                    "evidence=${detection?.evidence ?: "unknown"} captureAuthorized=${authorizedCapture.foregroundVerified} " +
+                    "continueVisible=true action=BOUNDED_TERMINAL_CONTROLLER"
+            }
+        } else if (terminalRecoveryObservation != null && fastTerminalVisual?.continueControlVisible == true) {
+            log.debug {
+                "SCREEN_RECOVERY_TERMINAL_RESULT_REENTRY result=NOOP " +
+                    "purpose=${authorizedCapture.purpose} evidence=${detection?.evidence ?: "unknown"} " +
+                    "captureAuthorized=${authorizedCapture.foregroundVerified} action=NO_INPUT"
+            }
+        }
         val freshModalVisible = ScreenStateRecovery.hasCenteredModalPanel(capture.image)
         if (!freshModalVisible) startupErrorDialogDismissalGate.reset()
         if (detection?.kind == ScreenKind.START_GAME_ERROR_DIALOG) {

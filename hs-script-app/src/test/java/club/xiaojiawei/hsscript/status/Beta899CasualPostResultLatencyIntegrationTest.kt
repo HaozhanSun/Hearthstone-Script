@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscript.strategy.mode.TournamentModeStrategy
 import club.xiaojiawei.hsscript.strategy.mode.DeckSelectionInputPermit
+import club.xiaojiawei.hsscript.utils.TerminalPageCleanupCoordinator
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import java.io.File
 import java.util.concurrent.CountDownLatch
@@ -10,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import javax.imageio.ImageIO
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -128,10 +130,16 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
-    fun `v918 Casual victory capture completes Continue deck proof and accepted Start`() {
-        val win = fixtureFromV918()
+    fun `v920 live victory frames reenter an exhausted bounded episode and complete fresh deck proof`() {
+        listOf(
+            fixtureFromV920(),
+            fixtureFromV920Alternate(),
+            fixtureFromV920AlternateAnimation(),
+            fixtureFromV920VictoryPlus8(),
+        ).forEachIndexed { index, win ->
         val visual = requireNotNull(ScreenStateRecovery.fastResultVisualForFixture(win))
-        assertEquals("RESULT", ScreenStateRecovery.classifyImageForResultFixture(win))
+        assertEquals("RESULT", ScreenStateRecovery.classifyImageForResultFixture(win),
+            ScreenStateRecovery.resultVisualEvidenceForFixture(win))
         assertEquals(true, visual.resultVisible)
         assertTrue(visual.continueControlVisible)
         assertFalse(visual.rankProgressVisible)
@@ -144,9 +152,45 @@ class Beta899CasualPostResultLatencyIntegrationTest {
         val destinationAccepted = AtomicBoolean(false)
         val deckProofRecorded = AtomicBoolean(false)
         val startReached = CountDownLatch(1)
+        val cleanup = TerminalPageCleanupCoordinator()
+        val expiredTicket = cleanup.begin().ticket!!
+        repeat(TerminalPageCleanupCoordinator.DEFAULT_MAX_PROBES) {
+            assertTrue(cleanup.nextProbe(expiredTicket) != null)
+        }
+        assertTrue(cleanup.fail(expiredTicket, "episode-deadline"))
+        val failedEpisode = cleanup.begin()
+        assertEquals(TerminalPageCleanupCoordinator.BeginState.FAILED, failedEpisode.state)
+        val reenteredTicket = AtomicReference<TerminalPageCleanupCoordinator.Ticket?>()
+        assertTrue(TerminalResultRecoveryReentryConsumer.reenterIfEligible(
+            captureAuthorized = true,
+            currentSessionReady = true,
+            trustedCurrentWindow = true,
+            terminalCapabilityValid = true,
+            paused = false,
+            sameGame = true,
+            observation = ResultScreenObservation(
+                resultVisible = visual.resultVisible,
+                captureAuthorized = true,
+                visualOnlyResultEvidence = true,
+                continueControlVisible = visual.continueControlVisible,
+                capturedAtNanos = System.nanoTime(),
+            ),
+            resumeBoundedController = { freshObservation ->
+                reenteredTicket.set(cleanup.rearmAfterDeadline(
+                    failedTicket = failedEpisode.ticket!!,
+                    paused = false,
+                    terminalCleanupAuthorized = true,
+                    freshCaptureAuthorized = freshObservation.captureAuthorized == true,
+                    resultPageVisible = freshObservation.resultVisible,
+                ))
+                reenteredTicket.get() != null
+            },
+        ), "a fresh authorized generic-recovery frame should reenter the exhausted episode")
+        val resumedTicket = requireNotNull(reenteredTicket.get())
+        assertEquals(1, cleanup.snapshot().failedEpisodeRearms)
         val deck = fixture("casual-deck.png")
-        val pid = 89_918
-        val hwnd = "beta-v918-casual-win-fixture"
+        val pid = 89_918 + index
+        val hwnd = "beta-v920-casual-win-fixture-$index"
         StartupInputReadiness.resetForTest()
         val controller = TerminalResultSequenceController(
             observerExecutor = observer,
@@ -158,6 +202,7 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             monitorIntervalMillis = 10L,
             maxDurationMillis = 10_000L,
             observe = {
+                assertTrue(cleanup.nextProbe(resumedTicket) != null)
                 if (calls.incrementAndGet() == 1) {
                     ResultScreenObservation(
                         resultVisible = visual.resultVisible,
@@ -199,12 +244,15 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             paused = { false },
             sameGame = { true },
             dispatchContinue = { _, _, _, markDispatch ->
+                assertTrue(cleanup.reserveInput(resumedTicket) != null)
                 markDispatch()
                 continues.incrementAndGet()
                 TerminalResultSequenceController.DispatchOutcome(attempted = true, dispatchAccepted = true)
             },
             confirmDestination = { observation ->
+                val cleanupConfirmed = cleanup.confirmDestination(resumedTicket)
                 val sameCasualDestination = observation.destinationScreen == "DECK_SELECTION" &&
+                    cleanupConfirmed &&
                     deckProofRecorded.get() &&
                     StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, System.currentTimeMillis())
                 destinationAccepted.set(sameCasualDestination)
@@ -227,22 +275,52 @@ class Beta899CasualPostResultLatencyIntegrationTest {
         )
         try {
             controller.start()
-            assertTrue(startReached.await(9, TimeUnit.SECONDS), "snapshot=${controller.snapshot()} calls=${calls.get()}")
+            assertTrue(startReached.await(9, TimeUnit.SECONDS), "snapshot=${controller.snapshot()} calls=${calls.get()} frame=$index")
             assertEquals(1, continues.get(), "the retained Victory frame should dispatch one accepted Continue")
             assertTrue(destinationAccepted.get(), "fresh same-mode Casual deck proof must confirm the destination")
             assertTrue(deckProofRecorded.get())
             assertEquals(1, starts.get(), "fresh Casual Start proof should reach the accepted Start control")
+            assertEquals(TerminalPageCleanupCoordinator.State.COMPLETED, cleanup.snapshot().state)
+            assertEquals(TerminalPageCleanupCoordinator.DEFAULT_MAX_PROBES + 2, cleanup.snapshot().probes)
+            assertEquals(1, cleanup.snapshot().inputs)
         } finally {
             controller.cancel("test-cleanup")
             observer.shutdownNow()
             input.shutdownNow()
             StartupInputReadiness.resetForTest()
         }
+        }
     }
 
     private fun fixtureFromV918() = requireNotNull(
         javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v918-casual/casual-win-click-to-continue.png"),
     ).use(ImageIO::read)
+
+    private fun fixtureFromV920() = requireNotNull(
+        javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue.png"),
+    ).use(ImageIO::read)
+
+    private fun fixtureFromV920Alternate() = requireNotNull(
+        javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-alt-board.png"),
+    ).use(ImageIO::read)
+
+    private fun fixtureFromV920AlternateAnimation() = requireNotNull(
+        javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-alt-animation.png"),
+    ).use(ImageIO::read)
+
+    private fun fixtureFromV920VictoryPlus8() = requireNotNull(
+        javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-victory-plus8.png"),
+    ).use(ImageIO::read)
+
+    @Test
+    fun `v918 original board art victory remains classified after alternate board profile is added`() {
+        val win = fixtureFromV918()
+        val visual = requireNotNull(ScreenStateRecovery.fastResultVisualForFixture(win))
+        assertEquals("RESULT", ScreenStateRecovery.classifyImageForResultFixture(win))
+        assertEquals(true, visual.resultVisible)
+        assertTrue(visual.continueControlVisible)
+        assertFalse(visual.rankProgressVisible)
+    }
 
     @Test
     fun `fresh same-mode result proof renews manual selector lease through accepted queue Start`() {

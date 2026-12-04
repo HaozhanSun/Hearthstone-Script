@@ -9,6 +9,84 @@ import kotlin.test.assertTrue
 
 class ResultPageEvidencePolicyTest {
     @Test
+    fun `v920 exact live board-art frames stay result pages after player-name redaction`() {
+        listOf(
+            "/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue.png",
+            "/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-alt-board.png",
+            "/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-alt-animation.png",
+            "/offline-ocr/result-flow/beta-v920-casual/casual-win-click-to-continue-victory-plus8.png",
+        ).forEach { path ->
+            val image = requireNotNull(ImageIO.read(requireNotNull(javaClass.getResourceAsStream(path))))
+            val visual = requireNotNull(ScreenStateRecovery.fastResultVisualForFixture(image)) {
+                ScreenStateRecovery.resultVisualEvidenceForFixture(image)
+            }
+            assertEquals(
+                "RESULT",
+                ScreenStateRecovery.classifyImageForResultFixture(image),
+                "$path ${ScreenStateRecovery.resultVisualEvidenceForFixture(image)}",
+            )
+            assertEquals(
+                "RESULT",
+                UpstreamScreenStateRecovery.classifyStartupProbeImageForTest(ocrText = "", image = image),
+                "generic recovery should recognize the same fresh pixels without broad OCR: $path",
+            )
+            assertTrue(visual.resultVisible == true, path)
+            assertTrue(visual.continueControlVisible, path)
+            assertFalse(visual.rankProgressVisible, path)
+        }
+    }
+
+    @Test
+    fun `terminal result controller reentry requires the full fresh terminal safety fence`() {
+        fun eligible(
+            captureAuthorized: Boolean = true,
+            currentSessionReady: Boolean = true,
+            trustedCurrentWindow: Boolean = true,
+            terminalCapabilityValid: Boolean = true,
+            paused: Boolean = false,
+            sameGame: Boolean = true,
+            resultVisible: Boolean? = true,
+            continueControlVisible: Boolean = true,
+        ) = TerminalResultRecoveryReentryPolicy.mayReenter(
+            captureAuthorized, currentSessionReady, trustedCurrentWindow, terminalCapabilityValid,
+            paused, sameGame, resultVisible, continueControlVisible,
+        )
+        assertTrue(eligible())
+        assertFalse(eligible(captureAuthorized = false))
+        assertFalse(eligible(currentSessionReady = false))
+        assertFalse(eligible(trustedCurrentWindow = false))
+        assertFalse(eligible(terminalCapabilityValid = false))
+        assertFalse(eligible(paused = true))
+        assertFalse(eligible(sameGame = false))
+        assertFalse(eligible(resultVisible = null))
+        assertFalse(eligible(continueControlVisible = false))
+    }
+
+    @Test
+    fun `generic recovery consumer never forwards an unauthorized or stale observation`() {
+        val stale = ResultScreenObservation(
+            resultVisible = true,
+            captureAuthorized = false,
+            visualOnlyResultEvidence = true,
+            continueControlVisible = true,
+            capturedAtNanos = System.nanoTime(),
+        )
+        var controllerCalls = 0
+        val reentered = TerminalResultRecoveryReentryConsumer.reenterIfEligible(
+            captureAuthorized = true,
+            currentSessionReady = true,
+            trustedCurrentWindow = true,
+            terminalCapabilityValid = true,
+            paused = false,
+            sameGame = true,
+            observation = stale,
+            resumeBoundedController = { controllerCalls++; true },
+        )
+        assertFalse(reentered)
+        assertEquals(0, controllerCalls, "unauthorized pixels must not reach controller re-entry")
+    }
+
+    @Test
     fun `v918 Casual victory continue capture is recognized by the production result classifier`() {
         val image = requireNotNull(ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
             "/offline-ocr/result-flow/beta-v918-casual/casual-win-click-to-continue.png",

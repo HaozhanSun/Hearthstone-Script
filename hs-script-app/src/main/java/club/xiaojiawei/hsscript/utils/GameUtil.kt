@@ -1653,6 +1653,12 @@ object GameUtil {
     fun dismissStaleGameEndScreen(
         resultAlreadyObserved: Boolean = false,
         terminalCleanupCapability: MandatoryRankSurrenderGuard.TerminalCleanupCapability? = null,
+    ) = dismissStaleGameEndScreenInternal(resultAlreadyObserved, terminalCleanupCapability, null)
+
+    private fun dismissStaleGameEndScreenInternal(
+        resultAlreadyObserved: Boolean,
+        terminalCleanupCapability: MandatoryRankSurrenderGuard.TerminalCleanupCapability?,
+        freshRecoveryObservation: ResultScreenObservation? = null,
     ) {
         val terminalCleanupAuthorized =
             MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(terminalCleanupCapability)
@@ -1744,7 +1750,7 @@ object GameUtil {
                 }
                 TerminalPageCleanupCoordinator.BeginState.FAILED -> {
                     val snapshot = terminalPageCleanupCoordinator.snapshot()
-                    val observation = runCatching {
+                    val observation = freshRecoveryObservation ?: runCatching {
                         ScreenStateRecovery.observeResultScreenForRecovery()
                     }.getOrElse { ResultScreenObservation(null, captureAuthorized = false) }
                     val destinationConfirmed =
@@ -2239,6 +2245,38 @@ object GameUtil {
                 }
         }
         gameEndTasks.add(future, GameEndTaskRegistry.Kind.TERMINAL_PAGE)
+    }
+
+    /** Re-enter a failed terminal episode only from a fresh authorized result/control frame. */
+    internal fun resumeTerminalResultSequenceFromFreshRecovery(
+        observation: ResultScreenObservation,
+    ): Boolean {
+        if (observation.captureAuthorized != true || observation.resultVisible != true ||
+            observation.continueControlVisible != true || PauseStatus.isPause
+        ) return false
+        val capability = MandatoryRankSurrenderGuard.existingTerminalCleanupCapability() ?: return false
+        if (!MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability)) return false
+        val before = terminalPageCleanupCoordinator.snapshot()
+        if (before.state != TerminalPageCleanupCoordinator.State.FAILED) return false
+        val startingWarCount = WarEx.warCount
+        dismissStaleGameEndScreenInternal(
+            resultAlreadyObserved = true,
+            terminalCleanupCapability = capability,
+            freshRecoveryObservation = observation,
+        )
+        val after = terminalPageCleanupCoordinator.snapshot()
+        val resumed = after.state == TerminalPageCleanupCoordinator.State.RUNNING &&
+            after.generation == before.generation &&
+            WarEx.warCount == startingWarCount &&
+            MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability)
+        log.warn {
+            "RESULT_PAGE_RECOVERY_REENTRY result=${if (resumed) "REARMED" else "BLOCKED"} " +
+                "freshCapture=${observation.captureAuthorized} resultVisible=${observation.resultVisible} " +
+                "continueVisible=${observation.continueControlVisible} priorState=${before.state} " +
+                "rearms=${after.failedEpisodeRearms} probes=${after.probes} inputs=${after.inputs} " +
+                "action=BOUNDED_TERMINAL_CONTROLLER"
+        }
+        return resumed
     }
 
     private fun startTerminalResultSequence(

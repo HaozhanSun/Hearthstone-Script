@@ -135,8 +135,42 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.418..0.438 &&
             centerDarkRatio in 0.378..0.403 &&
             bannerWarmRatio in 0.445..0.475
+        // v4.16.920's live Casual Victory frame (2026-12-04 08:29:30) kept
+        // the same Victory +5 plaque and Continue band while its different
+        // board art shifted the center/banner ratios: continue=.0413,
+        // low-saturation=.3873, center-dark=.2696, warm=.4871. Keep this
+        // alternate four-region cluster tight; it grants only the existing
+        // same-frame result classification and visible-Continue path.
+        val liveCasualGoldVictoryAlternateBoardVariant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.375..0.39 &&
+            centerDarkRatio in 0.255..0.285 &&
+            bannerWarmRatio in 0.48..0.51
+        // A second v920 frame has the same plaque over a slightly different
+        // animation crop. Its independently sampled values are calibrated in
+        // the paired fixture regression below.
+        val liveCasualGoldVictoryAlternateAnimationVariant = continueGrayLightRatio in 0.038..0.043 &&
+            bannerLowSaturationRatio in 0.40..0.43 &&
+            centerDarkRatio in 0.27..0.31 &&
+            bannerWarmRatio in 0.45..0.49
+        // The 08:52:19 v920 recovery frame kept the Continue band and banner
+        // ratios, but a different animation crop lowered center darkness to
+        // .209. Treat that independently measured crop as its own narrow
+        // profile so the label remains tied to the result plaque geometry.
+        val liveCasualGoldVictoryAlternateAnimationCrop = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.405..0.415 &&
+            centerDarkRatio in 0.195..0.22 &&
+            bannerWarmRatio in 0.45..0.47
+        // The 09:29:30 Victory +8 board has another art crop; the lower banner
+        // saturation rises to .438 and central darkness to .2405. Keep its
+        // independently measured four-region match constrained to this frame.
+        val liveCasualGoldVictoryPlusEightVariant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.432..0.445 &&
+            centerDarkRatio in 0.232..0.25 &&
+            bannerWarmRatio in 0.46..0.477
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
-            liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant
+            liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant ||
+            liveCasualGoldVictoryAlternateBoardVariant || liveCasualGoldVictoryAlternateAnimationVariant ||
+            liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay
@@ -318,4 +352,45 @@ internal object ResultPageEvidencePolicy {
     /** The saved live trace showed GAME_OVER before its authoritative result proof arrived. */
     fun shouldStopSurrenderRetry(authoritativeTerminalState: Boolean, terminalProofAccepted: Boolean): Boolean =
         authoritativeTerminalState || terminalProofAccepted
+}
+
+/** Generic recovery may only re-enter the bounded terminal controller on a fresh, identified result control. */
+internal object TerminalResultRecoveryReentryPolicy {
+    fun mayReenter(
+        captureAuthorized: Boolean,
+        currentSessionReady: Boolean,
+        trustedCurrentWindow: Boolean,
+        terminalCapabilityValid: Boolean,
+        paused: Boolean,
+        sameGame: Boolean,
+        resultVisible: Boolean?,
+        continueControlVisible: Boolean,
+    ): Boolean = captureAuthorized && currentSessionReady && trustedCurrentWindow &&
+        terminalCapabilityValid && !paused && sameGame && resultVisible == true && continueControlVisible
+}
+
+/** Shared recovery-consumer boundary: stale or untrusted probes never reach the terminal controller. */
+internal object TerminalResultRecoveryReentryConsumer {
+    fun reenterIfEligible(
+        captureAuthorized: Boolean,
+        currentSessionReady: Boolean,
+        trustedCurrentWindow: Boolean,
+        terminalCapabilityValid: Boolean,
+        paused: Boolean,
+        sameGame: Boolean,
+        observation: ResultScreenObservation,
+        resumeBoundedController: (ResultScreenObservation) -> Boolean,
+    ): Boolean {
+        val eligible = TerminalResultRecoveryReentryPolicy.mayReenter(
+            captureAuthorized = captureAuthorized && observation.captureAuthorized == true,
+            currentSessionReady = currentSessionReady,
+            trustedCurrentWindow = trustedCurrentWindow,
+            terminalCapabilityValid = terminalCapabilityValid,
+            paused = paused,
+            sameGame = sameGame,
+            resultVisible = observation.resultVisible,
+            continueControlVisible = observation.continueControlVisible,
+        )
+        return eligible && resumeBoundedController(observation)
+    }
 }
