@@ -91,11 +91,6 @@ internal class BetaCandidateScreenWatchdog(
     private var exhausted = false
     private var requireFreshBaseline = false
     private var missingObservationSinceMs: Long? = null
-    private var matchmakingIdentity: Identity? = null
-    private var matchmakingStableSinceMs: Long? = null
-    private var matchmakingPositiveObservations = 0
-    private var matchmakingRestartCount = 0
-    private var matchmakingLastRestartAtMs: Long? = null
 
     fun reset() {
         identity = null
@@ -107,7 +102,6 @@ internal class BetaCandidateScreenWatchdog(
         exhausted = false
         requireFreshBaseline = false
         missingObservationSinceMs = null
-        resetMatchmakingEpisode()
     }
 
     fun observe(snapshot: Snapshot): Decision {
@@ -125,23 +119,14 @@ internal class BetaCandidateScreenWatchdog(
 
         // An authoritative active war remains the strongest fence, even when
         // a stale queue visual is still present in the same observation.
-        // Only a non-war MATCHMAKING frame may enter the bounded queue
-        // episode; this keeps the existing live-game safety contract intact.
         if (snapshot.inWar && snapshot.screen?.equals("MATCHMAKING", ignoreCase = true) == true) {
-            resetMatchmakingEpisode()
             return deferProgress(Action.DEFER_ACTIVE_GAME, "active-game")
         }
 
-        // Preserve the established queue fence for every non-search frame.
-        // Only an exact, positively captured MATCHMAKING frame gets the new
-        // bounded queue episode clock. This check intentionally precedes the
-        // ordinary live-game/result branches: a fresh non-war queue visual
-        // remains a hard fence while stale session latches are reconciled.
+        // Preserve the queue fence for every frame while a search is active.
+        // A long queue is not evidence that the client is stuck; only a fresh
+        // no-queue startup screen may qualify for bounded restart.
         if (!snapshot.noActiveMatchmakingEvidence) {
-            if (snapshot.screen?.equals("MATCHMAKING", ignoreCase = true) == true) {
-                return observeMatchmaking(snapshot)
-            }
-            resetMatchmakingEpisode()
             return deferProgress(Action.DEFER_ACTIVE_MATCHMAKING, "active-matchmaking-evidence")
         }
 
@@ -159,7 +144,6 @@ internal class BetaCandidateScreenWatchdog(
         val screen = snapshot.screen?.takeIf { it.isNotBlank() }
         val dialog = snapshot.dialogScreen?.takeIf { it.isNotBlank() }
         val terminalScreen = isTerminalScreen(screen)
-        resetMatchmakingEpisode()
         if (terminalScreen) {
             // A visible result page is a safe restart candidate only when the
             // current process/session has authoritative terminal proof. This
@@ -291,90 +275,6 @@ internal class BetaCandidateScreenWatchdog(
         return Decision(action, reason, stableForMs = 0L, positiveObservations = 0, restartCount = 0)
     }
 
-    /**
-     * A fresh exact search screen remains a safety fence against duplicate
-     * Start input, but it is not proof that matchmaking is making progress.
-     * Keep a separate semantic episode clock so a repeated MATCHMAKING frame
-     * can reach the bounded Beta restart without weakening the ordinary queue
-     * input gate.  Only a screen/PID/HWND identity change starts a new clock.
-     */
-    private fun observeMatchmaking(snapshot: Snapshot): Decision {
-        val screen = snapshot.screen?.uppercase()
-        if (screen != "MATCHMAKING" || !snapshot.captureConfirmed ||
-            !snapshot.foregroundConfirmed || snapshot.pid == null || snapshot.pid <= 0L ||
-            snapshot.hwnd.isNullOrBlank() || snapshot.foregroundIdentity.isNullOrBlank() ||
-            snapshot.confidence < MIN_POSITIVE_CONFIDENCE
-        ) {
-            resetMatchmakingEpisode()
-            return Decision(Action.DEFER_ACTIVE_MATCHMAKING, "active-matchmaking-evidence", 0L, 0, 0)
-        }
-        // A real non-war MATCHMAKING frame remains the queue fence even when
-        // stale lifecycle data says a prior session is current. The final
-        // dispatch fence still rejects contradictory live-session states;
-        // an authoritative in-war frame was handled above.
-        if (snapshot.currentSessionReady || snapshot.terminal) {
-            resetMatchmakingEpisode()
-            return Decision(Action.DEFER_ACTIVE_MATCHMAKING, "active-matchmaking-evidence", 0L, 0, 0)
-        }
-
-        val currentIdentity = Identity(
-            screen = "MATCHMAKING",
-            pid = snapshot.pid,
-            hwnd = snapshot.hwnd,
-            foregroundIdentity = snapshot.foregroundIdentity,
-        )
-        if (matchmakingIdentity != currentIdentity || matchmakingStableSinceMs == null) {
-            if (matchmakingIdentity != null && matchmakingIdentity != currentIdentity) {
-                // Keep observability scoped to the exact PID/HWND foreground
-                // identity, not to the whole process run. The queue retry
-                // itself is rate-limited rather than permanently capped.
-                matchmakingRestartCount = 0
-            }
-            matchmakingIdentity = currentIdentity
-            matchmakingStableSinceMs = episodeBaseline(snapshot)
-            matchmakingPositiveObservations = 1
-            matchmakingLastRestartAtMs = null
-            return queueDecision(Action.WAIT, "matchmaking-episode-baseline", 0L)
-        }
-
-        matchmakingPositiveObservations++
-        val stableForMs = (snapshot.nowMs - requireNotNull(matchmakingStableSinceMs)).coerceAtLeast(0L)
-        val lastRestart = matchmakingLastRestartAtMs
-        if (lastRestart != null) {
-            if (snapshot.nowMs - lastRestart < DEFAULT_REPEAT_BACKOFF_MS) {
-                return queueDecision(Action.BACKOFF, "matchmaking-repeat-backoff", stableForMs)
-            }
-            matchmakingStableSinceMs = snapshot.nowMs
-            matchmakingPositiveObservations = 1
-            matchmakingLastRestartAtMs = null
-            return queueDecision(Action.REARM, "matchmaking-repeat-backoff-expired", 0L)
-        }
-        // A positively re-observed MATCHMAKING PID/HWND is still the same
-        // stuck client even when Core was suppressed or the close callback
-        // failed to produce a new process. Do not permanently exhaust this
-        // queue path after two attempts: retain the two-minute repeat
-        // backoff above, then give the final Beta fence another opportunity.
-        // The generic candidate/modal path keeps its separate bounded budget.
-        if (matchmakingPositiveObservations < MIN_POSITIVE_OBSERVATIONS ||
-            stableForMs < DEFAULT_STABLE_THRESHOLD_MS
-        ) {
-            return queueDecision(Action.WAIT, "matchmaking-stable-below-threshold", stableForMs)
-        }
-        matchmakingRestartCount++
-        matchmakingLastRestartAtMs = snapshot.nowMs
-        return queueDecision(Action.RESTART_STUCK_MATCHMAKING, "matchmaking-stable-threshold-reached", stableForMs)
-    }
-
-    internal fun resetMatchmakingEpisodeForTest() = resetMatchmakingEpisode()
-
-    private fun resetMatchmakingEpisode() {
-        matchmakingIdentity = null
-        matchmakingStableSinceMs = null
-        matchmakingPositiveObservations = 0
-        matchmakingRestartCount = 0
-        matchmakingLastRestartAtMs = null
-    }
-
     private fun episodeBaseline(snapshot: Snapshot): Long {
         val anchor = snapshot.episodeAnchorMs ?: return snapshot.nowMs
         if (anchor > snapshot.nowMs) return snapshot.nowMs
@@ -386,14 +286,6 @@ internal class BetaCandidateScreenWatchdog(
         }
         return anchor
     }
-
-    private fun queueDecision(action: Action, reason: String, stableForMs: Long): Decision = Decision(
-        action = action,
-        reason = reason,
-        stableForMs = stableForMs,
-        positiveObservations = matchmakingPositiveObservations,
-        restartCount = matchmakingRestartCount,
-    )
 
     /** Preserve the semantic restart budget, but require a fresh positive baseline before aging again. */
     private fun deferWithoutEvidence(snapshot: Snapshot, action: Action, reason: String): Decision {

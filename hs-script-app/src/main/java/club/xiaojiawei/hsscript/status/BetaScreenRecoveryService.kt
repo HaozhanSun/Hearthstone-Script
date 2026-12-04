@@ -436,7 +436,6 @@ internal object BetaScreenRecoveryService {
                     queueObservation,
                     queueStableForMs = decision.stableForMs,
                 )) {
-                candidateScreenWatchdog.resetMatchmakingEpisodeForTest()
                 log.warn {
                     "BETA_STUCK_MATCHMAKING_RESTART_DEFERRED reason=final-queue-fence " +
                         "pid=${queueObservation?.pid ?: "none"} hwnd=${queueObservation?.hwnd ?: "none"} dispatch=false"
@@ -1205,7 +1204,10 @@ internal object BetaScreenRecoveryService {
             MandatoryRankSurrenderGuard.isTerminalCleanupPending()
         val authoritativeTerminalPowerLog =
             PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence() || acceptedCleanupProof
+        // Preserve the older process-owned latch semantics for activeMatchmaking;
+        // a fresh visual gets its own short missing-client veto below.
         val activeMatchmakingScreen = pid != null && LifecycleTrace.hasRecentActiveMatchmakingScreen()
+        val freshMatchmakingVisual = LifecycleTrace.hasRecentActiveMatchmakingScreen()
         val recentMatchmakingIntent = LifecycleTrace.hasRecentMatchmakingInputIntent()
         val activeOrRecentMatchmaking = activeMatchmakingScreen || recentMatchmakingIntent
         // A missing diagnostic PID is not proof that the client exited. The
@@ -1268,6 +1270,7 @@ internal object BetaScreenRecoveryService {
                 startupChainActive = startupChainActive,
                 activeGame = liveMatch,
                 activeMatchmaking = activeMatchmakingScreen,
+                freshMatchmakingVisual = freshMatchmakingVisual,
                 terminalState = terminal,
                 authoritativeTerminalProof = authoritativeTerminalPowerLog,
                 recentMatchmakingIntent = recentMatchmakingIntent,
@@ -1360,6 +1363,7 @@ internal object BetaScreenRecoveryService {
         startupChainActive: Boolean,
         activeGame: Boolean,
         activeMatchmaking: Boolean,
+        freshMatchmakingVisual: Boolean,
         terminalState: Boolean,
         authoritativeTerminalProof: Boolean,
         recentMatchmakingIntent: Boolean,
@@ -1385,6 +1389,7 @@ internal object BetaScreenRecoveryService {
                 gameAlive = gameProcessAlive,
                 activeGame = activeGame,
                 activeMatchmaking = activeMatchmaking,
+                freshMatchmakingVisual = freshMatchmakingVisual,
                 terminalState = terminalState,
                 authoritativeTerminalProof = authoritativeTerminalProof,
                 recentMatchmakingIntent = recentMatchmakingIntent,

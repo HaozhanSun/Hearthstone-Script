@@ -128,6 +128,123 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
+    fun `v918 Casual victory capture completes Continue deck proof and accepted Start`() {
+        val win = fixtureFromV918()
+        val visual = requireNotNull(ScreenStateRecovery.fastResultVisualForFixture(win))
+        assertEquals("RESULT", ScreenStateRecovery.classifyImageForResultFixture(win))
+        assertEquals(true, visual.resultVisible)
+        assertTrue(visual.continueControlVisible)
+        assertFalse(visual.rankProgressVisible)
+
+        val observer = Executors.newSingleThreadScheduledExecutor()
+        val input = Executors.newSingleThreadScheduledExecutor()
+        val calls = AtomicInteger()
+        val continues = AtomicInteger()
+        val starts = AtomicInteger()
+        val destinationAccepted = AtomicBoolean(false)
+        val deckProofRecorded = AtomicBoolean(false)
+        val startReached = CountDownLatch(1)
+        val deck = fixture("casual-deck.png")
+        val pid = 89_918
+        val hwnd = "beta-v918-casual-win-fixture"
+        StartupInputReadiness.resetForTest()
+        val controller = TerminalResultSequenceController(
+            observerExecutor = observer,
+            inputExecutor = input,
+            initialInputCount = 0,
+            initialRetryIntervalMillis = 0L,
+            retryIntervalMillis = { 60_000L },
+            observerIntervalMillis = 1_500L,
+            monitorIntervalMillis = 10L,
+            maxDurationMillis = 10_000L,
+            observe = {
+                if (calls.incrementAndGet() == 1) {
+                    ResultScreenObservation(
+                        resultVisible = visual.resultVisible,
+                        captureAuthorized = true,
+                        visualOnlyResultEvidence = true,
+                        continueControlVisible = visual.continueControlVisible,
+                        capturedAtNanos = System.nanoTime(),
+                    )
+                } else {
+                    val observedMode = TournamentModeConfirmation.observeImageVisualOnly(deck).observedMode.name
+                    val deckEvidence = requireNotNull(ResultDeckSelectionStartProofPolicy.fastVisualEvidence(
+                        image = deck,
+                        expectedMode = RunModeEnum.CASUAL.name,
+                        modalVisible = false,
+                        continueControlVisible = false,
+                    ))
+                    deckProofRecorded.set(StartupInputReadiness.recordStartupOnlineScreen(
+                        pid = pid,
+                        hwnd = hwnd,
+                        screen = "DECK_SELECTION",
+                        confidence = deckEvidence.confidence,
+                        evidence = deckEvidence.evidence,
+                        expectedRunMode = RunModeEnum.CASUAL.name,
+                        observedRunMode = observedMode,
+                        enabledStartButtonVisible = ScreenWatchdog.hasEnabledDeckSelectionStartButton(deck),
+                        modalVisible = ScreenStateRecovery.hasCenteredModalPanel(deck),
+                        foregroundVerified = true,
+                    ))
+                    ResultScreenObservation(
+                        resultVisible = false,
+                        captureAuthorized = true,
+                        destinationScreen = "DECK_SELECTION",
+                        destinationConfidence = deckEvidence.confidence,
+                        capturedAtNanos = System.nanoTime(),
+                    )
+                }
+            },
+            terminalProofValid = { true },
+            paused = { false },
+            sameGame = { true },
+            dispatchContinue = { _, _, _, markDispatch ->
+                markDispatch()
+                continues.incrementAndGet()
+                TerminalResultSequenceController.DispatchOutcome(attempted = true, dispatchAccepted = true)
+            },
+            confirmDestination = { observation ->
+                val sameCasualDestination = observation.destinationScreen == "DECK_SELECTION" &&
+                    deckProofRecorded.get() &&
+                    StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, System.currentTimeMillis())
+                destinationAccepted.set(sameCasualDestination)
+                sameCasualDestination
+            },
+            onStopped = { reason, confirmed ->
+                if (reason == "destination-confirmed" && confirmed) {
+                    val accepted = TournamentModeStrategy.dispatchMatchmakingStartControlAfterFreshProof(
+                        refreshProof = {
+                            ScreenWatchdog.hasEnabledDeckSelectionStartButton(deck) && deckProofRecorded.get()
+                        },
+                        isAuthorized = {
+                            StartupInputReadiness.isDeckSelectionStartReady(pid, hwnd, System.currentTimeMillis())
+                        },
+                        dispatchStartControl = { starts.incrementAndGet(); true },
+                    )
+                    if (accepted) startReached.countDown()
+                }
+            },
+        )
+        try {
+            controller.start()
+            assertTrue(startReached.await(9, TimeUnit.SECONDS), "snapshot=${controller.snapshot()} calls=${calls.get()}")
+            assertEquals(1, continues.get(), "the retained Victory frame should dispatch one accepted Continue")
+            assertTrue(destinationAccepted.get(), "fresh same-mode Casual deck proof must confirm the destination")
+            assertTrue(deckProofRecorded.get())
+            assertEquals(1, starts.get(), "fresh Casual Start proof should reach the accepted Start control")
+        } finally {
+            controller.cancel("test-cleanup")
+            observer.shutdownNow()
+            input.shutdownNow()
+            StartupInputReadiness.resetForTest()
+        }
+    }
+
+    private fun fixtureFromV918() = requireNotNull(
+        javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v918-casual/casual-win-click-to-continue.png"),
+    ).use(ImageIO::read)
+
+    @Test
     fun `fresh same-mode result proof renews manual selector lease through accepted queue Start`() {
         val deck = fixture("casual-deck.png")
         val pid = 89_904

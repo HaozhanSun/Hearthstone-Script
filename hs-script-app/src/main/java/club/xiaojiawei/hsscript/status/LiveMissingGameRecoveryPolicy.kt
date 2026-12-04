@@ -142,6 +142,8 @@ internal object LiveMissingGameRecoveryPolicy {
         val nowMs: Long,
         val authoritativeTerminalProof: Boolean = false,
         val recentMatchmakingIntent: Boolean = false,
+        /** Fresh visual queue proof remains authoritative briefly even if PID enumeration misses. */
+        val freshMatchmakingVisual: Boolean = false,
     )
 
     data class Evaluation(val state: State, val decision: Decision)
@@ -165,10 +167,16 @@ internal object LiveMissingGameRecoveryPolicy {
         if (evidence.gameAlive) {
             return Evaluation(State(), Decision.WAIT_ACTIVE_OR_TERMINAL)
         }
-
         val missingSince = state.missingSinceMs.takeIf { it > 0L } ?: evidence.nowMs
         val activeState = state.copy(missingSinceMs = missingSince)
         val missingForMs = evidence.nowMs - missingSince
+        // A fresh visual search observation remains authoritative through its
+        // short TTL even if process enumeration briefly misses the client.
+        // Unlike click intent, this evidence expires, so a truly absent client
+        // still reaches the bounded missing-game recovery path.
+        if (evidence.freshMatchmakingVisual) {
+            return Evaluation(activeState, Decision.WAIT_ACTIVE_OR_TERMINAL)
+        }
         if (evidence.startupChainActive && !allowStartupChainRecoveryAfterMissingGrace) {
             return Evaluation(activeState, Decision.WAIT_STARTUP_CHAIN)
         }

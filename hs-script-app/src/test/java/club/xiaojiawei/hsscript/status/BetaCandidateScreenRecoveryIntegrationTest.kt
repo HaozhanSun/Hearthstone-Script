@@ -243,10 +243,10 @@ class BetaCandidateScreenRecoveryIntegrationTest {
     }
 
     @Test
-    fun `stuck matchmaking search reaches bounded Beta restart while duplicate Start remains fenced`() {
+    fun `fresh active matchmaking observation cannot dispatch a restart`() {
         val observation = ScreenStateRecovery.FreshScreenObservation(
             screen = "MATCHMAKING",
-            mode = "TOURNAMENT",
+            mode = "CASUAL",
             confidence = 96,
             evidence = "matchmaking-search-screen-visible",
             pid = 38_552L,
@@ -262,96 +262,13 @@ class BetaCandidateScreenRecoveryIntegrationTest {
         val snapshot = BetaScreenRecoveryService.candidateSnapshotForTest(0L, observation)
             .copy(working = true, paused = false, inWar = false, terminal = false)
         val watchdog = BetaCandidateScreenWatchdog()
-        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(snapshot).action)
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.WAIT,
-            watchdog.observe(snapshot.copy(nowMs = 119_999L)).action,
-            "the queue episode must remain below the exact two-minute threshold",
-        )
-        val threshold = watchdog.observe(snapshot.copy(nowMs = 120_000L))
-        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, threshold.action)
 
-        var restartCount = 0
-        assertTrue(
-            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
-                decision = threshold,
-                observation = observation,
-                currentPid = observation.pid,
-                currentHwnd = observation.hwnd,
-                currentWindowVerified = true,
-                entryGuard = true,
-                restartAction = { restartCount++ },
-            ),
-            "the production queue final fence must permit only the exact current Beta search identity",
-        )
-        assertEquals(1, restartCount)
-        assertFalse(
-            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
-                decision = threshold,
-                observation = observation,
-                currentPid = observation.pid + 1,
-                currentHwnd = observation.hwnd,
-                currentWindowVerified = true,
-                restartAction = { restartCount++ },
-            ),
-            "a replaced game PID must veto the queued restart",
-        )
-        assertFalse(
-            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
-                decision = threshold,
-                observation = observation,
-                currentPid = observation.pid,
-                currentHwnd = observation.hwnd,
-                currentWindowVerified = true,
-                currentSessionReady = true,
-                restartAction = { restartCount++ },
-            ),
-            "current-session proof must veto the pre-session queue restart",
-        )
-        assertFalse(
-            BetaScreenRecoveryService.dispatchStuckMatchmakingRestartForTest(
-                decision = threshold,
-                observation = observation,
-                currentPid = observation.pid,
-                currentHwnd = observation.hwnd,
-                currentWindowVerified = true,
-                paused = true,
-                restartAction = { restartCount++ },
-            ),
-            "manual pause must remain a hard restart fence",
-        )
-        assertEquals(1, restartCount)
-
-        val changedIdentity = watchdog.observe(
-            snapshot.copy(
-                nowMs = 120_001L,
-                pid = observation.pid + 1,
-                hwnd = "native@changed-queue",
-                foregroundIdentity = "native@changed-queue",
-            ),
-        )
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.WAIT,
-            changedIdentity.action,
-            "a changed PID starts a new queue episode baseline",
-        )
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
-            watchdog.observe(
-                snapshot.copy(
-                    nowMs = 240_001L,
-                    pid = observation.pid + 1,
-                    hwnd = "native@changed-queue",
-                    foregroundIdentity = "native@changed-queue",
-                ),
-            ).action,
-            "the restart budget is scoped to the exact PID/HWND queue identity",
-        )
-        val service = Files.readString(sourceRootFrom(Path.of("")).resolve(
-            "src/main/java/club/xiaojiawei/hsscript/status/BetaScreenRecoveryService.kt",
-        ))
-        assertTrue(service.contains("RESTART_STUCK_MATCHMAKING"))
-        assertTrue(service.contains("dispatchStuckMatchmakingRestart"))
+        repeat(4) { tick ->
+            assertEquals(
+                BetaCandidateScreenWatchdog.Action.DEFER_ACTIVE_MATCHMAKING,
+                watchdog.observe(snapshot.copy(nowMs = tick * 120_000L)).action,
+            )
+        }
     }
 
     @Test

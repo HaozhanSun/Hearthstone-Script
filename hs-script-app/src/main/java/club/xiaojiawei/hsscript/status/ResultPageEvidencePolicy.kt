@@ -128,8 +128,15 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.425..0.447 &&
             centerDarkRatio in 0.175..0.199 &&
             bannerWarmRatio in 0.45..0.49
+        // v4.16.918's live Casual win retained the gold Victory plaque and
+        // +4 badge but had a darker, wider central medal than the earlier
+        // Casual captures. Keep this exact four-region cluster narrow.
+        val liveCasualGoldVictoryWidePanelVariant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.418..0.438 &&
+            centerDarkRatio in 0.378..0.403 &&
+            bannerWarmRatio in 0.445..0.475
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
-            liveCasualGoldVictoryRewardBadgeVariant
+            liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay

@@ -84,7 +84,7 @@ class BetaCandidateScreenWatchdogTest {
     }
 
     @Test
-    fun `accepted Start anchors exact matchmaking queue boundary`() {
+    fun `fresh active matchmaking remains fenced beyond startup restart boundary`() {
         val watchdog = BetaCandidateScreenWatchdog()
         val queue = candidate(
             nowMs = 30_000L,
@@ -95,14 +95,14 @@ class BetaCandidateScreenWatchdogTest {
             episodeAnchorPid = 42L,
             episodeAnchorHwnd = "hwnd-1",
         )
-        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(queue).action)
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.WAIT,
-            watchdog.observe(queue.copy(nowMs = 119_999L)).action,
-        )
-        val threshold = watchdog.observe(queue.copy(nowMs = 120_000L))
-        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, threshold.action)
-        assertEquals(120_000L, threshold.stableForMs)
+        repeat(4) { tick ->
+            val decision = watchdog.observe(queue.copy(nowMs = 30_000L + tick * 120_000L))
+            assertEquals(
+                BetaCandidateScreenWatchdog.Action.DEFER_ACTIVE_MATCHMAKING,
+                decision.action,
+                "an active search visual must never be converted into a client restart",
+            )
+        }
     }
 
     @Test
@@ -647,7 +647,7 @@ class BetaCandidateScreenWatchdogTest {
     }
 
     @Test
-    fun `stuck matchmaking keeps retrying after suppressed same-identity restarts`() {
+    fun `active matchmaking cannot enter restart retry or exhaustion states`() {
         val watchdog = BetaCandidateScreenWatchdog()
         val queue = { nowMs: Long ->
             candidate(
@@ -658,22 +658,11 @@ class BetaCandidateScreenWatchdogTest {
             )
         }
 
-        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT, watchdog.observe(queue(0L)).action)
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
-            watchdog.observe(queue(120_000L)).action,
-        )
-        assertEquals(BetaCandidateScreenWatchdog.Action.BACKOFF, watchdog.observe(queue(120_001L)).action)
-        assertEquals(BetaCandidateScreenWatchdog.Action.REARM, watchdog.observe(queue(240_000L)).action)
-        assertEquals(
-            BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING,
-            watchdog.observe(queue(360_000L)).action,
-        )
-        assertEquals(BetaCandidateScreenWatchdog.Action.BACKOFF, watchdog.observe(queue(360_001L)).action)
-        assertEquals(BetaCandidateScreenWatchdog.Action.REARM, watchdog.observe(queue(480_000L)).action)
-        val thirdAttempt = watchdog.observe(queue(600_000L))
-        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART_STUCK_MATCHMAKING, thirdAttempt.action)
-        assertEquals(3, thirdAttempt.restartCount)
+        repeat(8) { tick ->
+            val decision = watchdog.observe(queue(tick * 120_000L))
+            assertEquals(BetaCandidateScreenWatchdog.Action.DEFER_ACTIVE_MATCHMAKING, decision.action)
+            assertEquals(0, decision.restartCount)
+        }
     }
 
     private fun candidate(

@@ -138,6 +138,32 @@ class LiveMissingGameRecoveryPolicyTest {
     }
 
     @Test
+    fun `fresh matchmaking visual vetoes missing-client restart but no-queue startup stays bounded`() {
+        val first = LiveMissingGameRecoveryPolicy.evaluate(LiveMissingGameRecoveryPolicy.State(), evidence())
+        val atGraceWithFreshSearch = LiveMissingGameRecoveryPolicy.evaluate(
+            first.state,
+            evidence(
+                activeMatchmaking = true,
+                nowMs = now + LiveMissingGameRecoveryPolicy.MISSING_GAME_GRACE_MS,
+            ).copy(recentMatchmakingIntent = true, freshMatchmakingVisual = true),
+        )
+        assertEquals(LiveMissingGameRecoveryPolicy.Decision.WAIT_ACTIVE_OR_TERMINAL, atGraceWithFreshSearch.decision)
+        assertEquals(first.state.missingSinceMs, atGraceWithFreshSearch.state.missingSinceMs)
+
+        val afterVisualEvidenceExpires = LiveMissingGameRecoveryPolicy.evaluate(
+            atGraceWithFreshSearch.state,
+            evidence(
+                nowMs = now + LiveMissingGameRecoveryPolicy.MISSING_GAME_GRACE_MS + 1L,
+            ).copy(recentMatchmakingIntent = true),
+        )
+        assertEquals(
+            LiveMissingGameRecoveryPolicy.Decision.START_CONFIGURED_STARTER_CHAIN,
+            afterVisualEvidenceExpires.decision,
+            "without a fresh queue visual, absent-client startup recovery remains bounded",
+        )
+    }
+
+    @Test
     fun `production restart seam is inert at 119999 and runs at 120000`() {
         val first = LiveMissingGameRecoveryPolicy.evaluate(
             LiveMissingGameRecoveryPolicy.State(),

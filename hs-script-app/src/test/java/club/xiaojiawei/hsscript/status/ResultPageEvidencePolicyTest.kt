@@ -9,6 +9,18 @@ import kotlin.test.assertTrue
 
 class ResultPageEvidencePolicyTest {
     @Test
+    fun `v918 Casual victory continue capture is recognized by the production result classifier`() {
+        val image = requireNotNull(ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/result-flow/beta-v918-casual/casual-win-click-to-continue.png",
+        ))))
+        assertEquals(
+            "RESULT",
+            ScreenStateRecovery.classifyImageForResultFixture(image),
+            ScreenStateRecovery.resultVisualEvidenceForFixture(image),
+        )
+    }
+
+    @Test
     fun `live Beta Platinum 10 rank-up frame outranks broad Event Quest visual`() {
         val image = requireNotNull(ImageIO.read(requireNotNull(javaClass.getResourceAsStream(
             "/offline-ocr/screen-recovery/beta-live-platinum10-rank-reward-20261122-152811.png",
