@@ -1234,6 +1234,161 @@ class MatchmakingSearchRecoveryTest {
     }
 
     @Test
+    fun `casual deck start control wins over false queue colors and retains the normal Start consumer gates`() {
+        val deck = loadFixture("casual-deck-selection-false-matchmaking-live-20261203.png")
+        val realSearch = loadFixture("beta-live-matchmaking-search-20261122-120541.png")
+        assertTrue(MatchmakingSearchVisualPolicy.isVisible(deck), "the production false queue signature is preserved")
+        assertTrue(ScreenWatchdog.hasEnabledDeckSelectionStartButton(deck))
+        assertEquals(
+            ObservedTournamentMode.CASUAL,
+            TournamentModeConfirmation.observeImageVisualOnly(deck).observedMode,
+        )
+        assertEquals("DECK_SELECTION", UpstreamScreenStateRecovery.classifyStartupProbeImageForTest("", deck))
+        assertFalse(
+            UpstreamScreenStateRecovery.shouldSkipOcrForMatchmakingVisualForTest(
+                matchmakingSearchVisual = true,
+                hubModeChooserVisual = false,
+                modalVisible = false,
+                deckSelectionStartControlVisible = true,
+            ),
+            "a deck Start control must suppress the queue fast path for this same frame",
+        )
+
+        assertTrue(MatchmakingSearchVisualPolicy.isVisible(realSearch))
+        assertFalse(ScreenWatchdog.hasEnabledDeckSelectionStartButton(realSearch))
+        assertTrue(
+            UpstreamScreenStateRecovery.shouldSkipOcrForMatchmakingVisualForTest(
+                matchmakingSearchVisual = true,
+                hubModeChooserVisual = false,
+                modalVisible = false,
+            ),
+            "a genuine search without the deck Start control keeps the fast path",
+        )
+        assertEquals("MATCHMAKING", UpstreamScreenStateRecovery.classifyStartupProbeImageForTest("", realSearch))
+
+        val freshDeckQueueReconciliation = FreshDeckSelectionQueueReconciliationPolicy.allows(
+            screenKind = "DECK_SELECTION",
+            confidence = 94,
+            evidence = "deck-selection-start-control-visual",
+            purpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+            expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL",
+            foregroundVerified = true,
+            exactWindowVerified = true,
+            stateStillCurrent = true,
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            questOverlayVisible = false,
+            currentSessionReady = false,
+            activeGame = false,
+            terminalOrRankFence = false,
+            working = true,
+            paused = false,
+        )
+        assertTrue(freshDeckQueueReconciliation)
+        assertFalse(
+            FreshDeckSelectionQueueReconciliationPolicy.allows(
+                screenKind = "DECK_SELECTION", confidence = 94,
+                evidence = "deck-selection-start-control-visual",
+                purpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+                expectedRunMode = "CASUAL", observedRunMode = "CASUAL",
+                foregroundVerified = true, exactWindowVerified = false, stateStillCurrent = true,
+                enabledStartButtonVisible = true, modalVisible = false, questOverlayVisible = false,
+                currentSessionReady = false, activeGame = false, terminalOrRankFence = false,
+                working = true, paused = false,
+            ),
+            "a stale or different window cannot clear queue intent",
+        )
+        assertFalse(
+            FreshDeckSelectionQueueReconciliationPolicy.allows(
+                screenKind = "DECK_SELECTION", confidence = 94,
+                evidence = "deck-selection-start-control-visual",
+                purpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+                expectedRunMode = "CASUAL", observedRunMode = "CASUAL",
+                foregroundVerified = true, exactWindowVerified = true, stateStillCurrent = true,
+                enabledStartButtonVisible = true, modalVisible = false, questOverlayVisible = false,
+                currentSessionReady = false, activeGame = false, terminalOrRankFence = true,
+                working = true, paused = false,
+            ),
+            "rank and terminal fences remain authoritative",
+        )
+
+        val workingDirectory = Path.of("").toAbsolutePath().normalize()
+        val moduleRoot = sequenceOf(
+            workingDirectory,
+            workingDirectory.resolve("hs-script-app"),
+            workingDirectory.parent?.resolve("hs-script-app"),
+        ).filterNotNull().firstOrNull { Files.isDirectory(it.resolve("src")) }
+            ?: error("hs-script-app module root was not found from $workingDirectory")
+        val recoverySource = Files.readString(moduleRoot.resolve(
+            "src/main/java/club/xiaojiawei/hsscript/status/UpstreamScreenStateRecovery.kt",
+        ))
+        assertTrue(recoverySource.contains("FreshDeckSelectionQueueReconciliationPolicy.allows("))
+        assertTrue(recoverySource.contains("LifecycleTrace.clearActiveMatchmakingScreenObserved("))
+        assertTrue(
+            recoverySource.indexOf("LifecycleTrace.clearActiveMatchmakingScreenObserved(") <
+                recoverySource.indexOf("val activeQueueEvidence = StartupHubModeChooserPolicy.hasActiveMatchmakingEvidence("),
+            "fresh authorized deck evidence must reconcile the old queue before queue-dependent recovery decisions",
+        )
+
+        val pid = 48_163
+        val hwnd = "fresh-casual-deck-screenshot-window"
+        StartupInputReadiness.resetForTest()
+        LifecycleTrace.resetMatchmakingEvidenceForTest()
+        try {
+            LifecycleTrace.markActiveMatchmakingScreenObserved(now = 30_000L)
+            assertTrue(LifecycleTrace.hasRecentMatchmakingInputIntent(now = 30_001L))
+            if (freshDeckQueueReconciliation) {
+                LifecycleTrace.clearActiveMatchmakingScreenObserved("fresh-authorized-same-window-deck-selection")
+            }
+            assertFalse(LifecycleTrace.hasRecentMatchmakingInputIntent(now = 30_002L))
+
+            assertTrue(StartupInputReadiness.recordStartupOnlineScreen(
+                pid = pid,
+                hwnd = hwnd,
+                screen = "DECK_SELECTION",
+                confidence = 94,
+                evidence = "deck-selection-start-control-visual",
+                expectedRunMode = "CASUAL",
+                observedRunMode = "CASUAL",
+                enabledStartButtonVisible = true,
+                modalVisible = false,
+                foregroundVerified = true,
+                now = 31_000L,
+            ), "the existing startup consumer records the fresh configured CASUAL Start proof")
+            val freshStartProof = StartupInputReadiness.isForegroundVerifiedDeckSelectionReady(pid, hwnd, 31_001L)
+            assertTrue(freshStartProof)
+            assertFalse(StartupDeckModeNavigationPolicy.requiresClassificationOnly(
+                purpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+                screenKind = "DECK_SELECTION",
+                freshConfiguredModeStartProof = freshStartProof,
+            ))
+            var startAcceptedByExistingGate = false
+            assertTrue(TournamentModeStrategy.dispatchDeckSelectionRecovery(
+                freshStartProofReady = freshStartProof,
+                strategyId = "fixture-casual-strategy",
+                runMode = club.xiaojiawei.hsscriptbase.enums.RunModeEnum.CASUAL,
+                deckSlot = 1,
+                selectDeck = { true },
+                waitAfterSelection = {},
+                startMatching = {
+                    startAcceptedByExistingGate = ActionDispatchGate.allowForState(
+                        action = "matchmaking.start",
+                        paused = false,
+                        working = true,
+                        currentSessionReady = false,
+                        freshDeckSelectionStartReady = freshStartProof,
+                    )
+                },
+            ))
+            assertTrue(startAcceptedByExistingGate, "the recovery consumer reaches Start only via its existing input gate")
+        } finally {
+            StartupInputReadiness.resetForTest()
+            LifecycleTrace.resetMatchmakingEvidenceForTest()
+        }
+    }
+
+    @Test
     fun `fresh queue observation suppresses stale FILL_DECK lifecycle recovery during normal search`() {
         assertTrue(LifecycleTrace.shouldSuppressStateRecoveryForMatchmaking(observedAt = 10_000, now = 10_001))
         assertTrue(LifecycleTrace.shouldSuppressStateRecoveryForMatchmaking(observedAt = 10_000, now = 129_999))

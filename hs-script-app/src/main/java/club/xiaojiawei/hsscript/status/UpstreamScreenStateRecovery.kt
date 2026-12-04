@@ -326,18 +326,21 @@ object UpstreamScreenStateRecovery {
         }
 
         val questOverlayVisual = capture.visual.startupQuestOverlayVisual
-        val deckSelectionVisualCandidate = authorizedCapture.purpose in setOf(
-            ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
-            ScreenRecoveryCapturePurpose.STALE_CLIENT_PROBE,
-            ScreenRecoveryCapturePurpose.IDLE_CLIENT_PROBE,
-        ) && !questOverlayVisual && !capture.visual.matchmakingSearchVisual &&
-            !ScreenStateRecovery.hasCenteredModalPanel(capture.image) &&
-            DeckStrategyManager.currentDeckStrategy != null && DeckStrategyManager.currentRunMode != null &&
-            ScreenWatchdog.hasEnabledDeckSelectionStartButton(capture.image)
+        val deckSelectionVisualCandidate = startupDeckSelectionStartControlCandidate(
+            purpose = authorizedCapture.purpose,
+            image = capture.image,
+            questOverlayVisible = questOverlayVisual,
+            modalVisible = ScreenStateRecovery.hasCenteredModalPanel(capture.image),
+            configuredDeckSelected = DeckStrategyManager.currentDeckStrategy != null &&
+                DeckStrategyManager.currentRunMode != null,
+        )
         val queueVisualOcrSkip = shouldSkipOcrForMatchmakingVisual(
+            // Queue colors can overlap the Casual chooser's red panel and
+            // lower-right Start control. Prefer its exact Start proof first.
             matchmakingSearchVisual = capture.visual.matchmakingSearchVisual,
             hubModeChooserVisual = capture.visual.hubModeChooserVisual,
             modalVisible = ScreenStateRecovery.hasCenteredModalPanel(capture.image),
+            deckSelectionStartControlVisible = deckSelectionVisualCandidate,
         )
         val ocrText = when {
             questOverlayVisual -> ""
@@ -374,22 +377,15 @@ object UpstreamScreenStateRecovery {
             return false
         }
         val decisionStartedAt = System.nanoTime()
-        val ocrDetection = detect(
-            ocrText,
-            capture.visual,
-            ScreenStateRecovery.hasCenteredModalPanel(capture.image),
-            capture.image,
-        )
-        val detection = ocrDetection ?: startupDeckSelectionVisualDetection(
-            purpose = authorizedCapture.purpose,
+        val detection = classifyStartupProbe(
+            ocrText = ocrText,
+            visual = capture.visual,
             image = capture.image,
-            ocrUnknown = ocrDetection == null,
-            questOverlayVisible = capture.visual.startupQuestOverlayVisual,
-            matchmakingVisible = capture.visual.matchmakingSearchVisual,
-            modalVisible = ScreenStateRecovery.hasCenteredModalPanel(capture.image) &&
-                !ScreenStateRecovery.isWrongModeDeckTooltip(capture.image),
+            purpose = authorizedCapture.purpose,
+            questOverlayVisible = questOverlayVisual,
             configuredDeckSelected = DeckStrategyManager.currentDeckStrategy != null &&
                 DeckStrategyManager.currentRunMode != null,
+            deckSelectionVisualCandidate = deckSelectionVisualCandidate,
         )
         decisionMs = ResultScreenProbeTelemetry.elapsedMs(decisionStartedAt)
         log.info {
@@ -510,8 +506,53 @@ object UpstreamScreenStateRecovery {
         val currentHwnd = ScriptStatus.gameHWND?.toString().orEmpty()
         val chooserModalPanelVisual = ScreenStateRecovery.hasCenteredModalPanel(capture.image)
         val chooserModalVisible = chooserModalPanelVisual
+        val observedDeckModeForQueueReconciliation = if (detection?.kind == ScreenKind.DECK_SELECTION) {
+            TournamentModeConfirmation.observeImageVisualOnly(capture.image).observedMode.name
+        } else null
+        val activeGameForQueueReconciliation = ScreenStateRecovery.isCurrentGameSessionReadyForStart() ||
+            WarEx.inWar || Mode.currMode == ModeEnum.GAMEPLAY || Mode.nextMode == ModeEnum.GAMEPLAY
+        val terminalOrRankFence = GameUtil.isTerminalGameState() || MandatoryRankSurrenderGuard.isPending() ||
+            MandatoryRankSurrenderGuard.isTerminalCleanupPending() ||
+            PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence()
+        val freshSameWindowDeckSelection = FreshDeckSelectionQueueReconciliationPolicy.allows(
+            screenKind = detection?.kind?.code,
+            confidence = detection?.confidence ?: 0,
+            evidence = detection?.evidence,
+            purpose = authorizedCapture.purpose,
+            expectedRunMode = DeckStrategyManager.currentRunMode?.name,
+            observedRunMode = observedDeckModeForQueueReconciliation,
+            foregroundVerified = authorizedCapture.foregroundVerified,
+            exactWindowVerified = currentPid != null && currentPid > 0 &&
+                currentHwnd == authorizedCapture.gameWindow.toString() &&
+                capture.processId == currentPid.toLong() && capture.windowId == currentHwnd &&
+                GameUtil.isVerifiedCurrentGameWindow(authorizedCapture.gameWindow, currentPid.toLong()),
+            stateStillCurrent = stateStillCurrent(),
+            enabledStartButtonVisible = ScreenWatchdog.hasEnabledDeckSelectionStartButton(capture.image),
+            modalVisible = chooserModalVisible,
+            questOverlayVisible = questOverlayVisual,
+            currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart(),
+            activeGame = activeGameForQueueReconciliation,
+            terminalOrRankFence = terminalOrRankFence,
+            working = WorkTimeListener.working,
+            paused = PauseStatus.isPause,
+        )
+        if (freshSameWindowDeckSelection) {
+            // Only an authorized, same-window deck page with a visible Start
+            // control can supersede stale queue intent. Rank, pause, focus,
+            // active-game, terminal, and state-fingerprint fences remain intact.
+            LifecycleTrace.clearActiveMatchmakingScreenObserved(
+                "fresh-authorized-same-window-deck-selection",
+            )
+            log.info {
+                "SCREEN_RECOVERY_QUEUE_RECONCILED screen=DECK_SELECTION " +
+                    "mode=$observedDeckModeForQueueReconciliation pid=$currentPid hwnd=$currentHwnd " +
+                    "foregroundVerified=${authorizedCapture.foregroundVerified} startVisible=true " +
+                    "terminalOrRankFence=$terminalOrRankFence activeGame=$activeGameForQueueReconciliation " +
+                    "action=CLEAR_STALE_QUEUE_INTENT"
+            }
+        }
         val activeQueueEvidence = StartupHubModeChooserPolicy.hasActiveMatchmakingEvidence(
-            matchmakingSearchVisual = capture.visual.matchmakingSearchVisual,
+            matchmakingSearchVisual = capture.visual.matchmakingSearchVisual && !freshSameWindowDeckSelection,
             hubModeChooserVisual = capture.visual.hubModeChooserVisual,
             screenKind = detection?.kind?.code,
             screenMode = detection?.mode?.name,
@@ -1589,16 +1630,20 @@ object UpstreamScreenStateRecovery {
         matchmakingSearchVisual: Boolean,
         hubModeChooserVisual: Boolean,
         modalVisible: Boolean,
-    ): Boolean = matchmakingSearchVisual && !hubModeChooserVisual && !modalVisible
+        deckSelectionStartControlVisible: Boolean = false,
+    ): Boolean = matchmakingSearchVisual && !hubModeChooserVisual && !modalVisible &&
+        !deckSelectionStartControlVisible
 
     internal fun shouldSkipOcrForMatchmakingVisualForTest(
         matchmakingSearchVisual: Boolean,
         hubModeChooserVisual: Boolean,
         modalVisible: Boolean,
+        deckSelectionStartControlVisible: Boolean = false,
     ): Boolean = shouldSkipOcrForMatchmakingVisual(
         matchmakingSearchVisual,
         hubModeChooserVisual,
         modalVisible,
+        deckSelectionStartControlVisible,
     )
 
     private fun windowProcessId(hwnd: WinDef.HWND): Long {
@@ -2666,23 +2711,77 @@ object UpstreamScreenStateRecovery {
         return Detection(ScreenKind.DECK_SELECTION, ModeEnum.TOURNAMENT, 94, "deck-selection-start-control-visual")
     }
 
-    internal fun classifyStartupDeckSelectionVisualForTest(
+    private fun startupDeckSelectionStartControlCandidate(
+        purpose: ScreenRecoveryCapturePurpose,
+        image: BufferedImage,
+        questOverlayVisible: Boolean,
+        modalVisible: Boolean,
+        configuredDeckSelected: Boolean,
+    ): Boolean = purpose in setOf(
+        ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+        ScreenRecoveryCapturePurpose.STALE_CLIENT_PROBE,
+        ScreenRecoveryCapturePurpose.IDLE_CLIENT_PROBE,
+    ) && !questOverlayVisible && !modalVisible && configuredDeckSelected &&
+        ScreenWatchdog.hasEnabledDeckSelectionStartButton(image)
+
+    private fun classifyStartupProbe(
+        ocrText: String,
+        visual: VisualSignature,
+        image: BufferedImage,
+        purpose: ScreenRecoveryCapturePurpose,
+        questOverlayVisible: Boolean,
+        configuredDeckSelected: Boolean,
+        deckSelectionVisualCandidate: Boolean,
+    ): Detection? {
+        val modalVisible = ScreenStateRecovery.hasCenteredModalPanel(image)
+        val ocrDetection = if (deckSelectionVisualCandidate) null else detect(
+            ocrText = ocrText,
+            visual = visual,
+            modalVisible = modalVisible,
+            image = image,
+        )
+        return ocrDetection ?: startupDeckSelectionVisualDetection(
+            purpose = purpose,
+            image = image,
+            ocrUnknown = ocrDetection == null,
+            questOverlayVisible = questOverlayVisible,
+            matchmakingVisible = visual.matchmakingSearchVisual && !deckSelectionVisualCandidate,
+            modalVisible = modalVisible && !ScreenStateRecovery.isWrongModeDeckTooltip(image),
+            configuredDeckSelected = configuredDeckSelected,
+        )
+    }
+
+    internal fun classifyStartupProbeImageForTest(
         ocrText: String,
         image: BufferedImage,
         purpose: ScreenRecoveryCapturePurpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
         configuredDeckSelected: Boolean = true,
     ): String? {
-        val detected = detect(ocrText, visualSignature(image))
-        return (detected ?: startupDeckSelectionVisualDetection(
+        val visual = visualSignature(image)
+        val candidate = startupDeckSelectionStartControlCandidate(
             purpose = purpose,
             image = image,
-            ocrUnknown = detected == null,
             questOverlayVisible = StartupQuestOverlayVisualClassifier.isQuestOverlay(image),
-            matchmakingVisible = visualSignature(image).matchmakingSearchVisual,
             modalVisible = ScreenStateRecovery.hasCenteredModalPanel(image),
             configuredDeckSelected = configuredDeckSelected,
-        ))?.kind?.code
+        )
+        return classifyStartupProbe(
+            ocrText = ocrText,
+            visual = visual,
+            image = image,
+            purpose = purpose,
+            questOverlayVisible = StartupQuestOverlayVisualClassifier.isQuestOverlay(image),
+            configuredDeckSelected = configuredDeckSelected,
+            deckSelectionVisualCandidate = candidate,
+        )?.kind?.code
     }
+
+    internal fun classifyStartupDeckSelectionVisualForTest(
+        ocrText: String,
+        image: BufferedImage,
+        purpose: ScreenRecoveryCapturePurpose = ScreenRecoveryCapturePurpose.STARTUP_CLIENT_PROBE,
+        configuredDeckSelected: Boolean = true,
+    ): String? = classifyStartupProbeImageForTest(ocrText, image, purpose, configuredDeckSelected)
 
     internal fun classificationEvidenceForImageTest(ocrText: String, image: BufferedImage): String? = detect(
         ocrText,
