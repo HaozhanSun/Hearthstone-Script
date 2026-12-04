@@ -27,8 +27,19 @@ internal class TerminalResultSequenceController(
     private val dispatchContinue: (Page, Int, plannedIntervalMillis: Long, recordDispatch: () -> Long?) -> DispatchOutcome,
     private val confirmDestination: (ResultScreenObservation) -> Boolean,
     private val onStopped: (reason: String, destinationConfirmed: Boolean) -> Unit,
+    private val observeContinueBoundary: (ContinueBoundaryTrace) -> Unit = {},
 ) {
     enum class Page { DEFEAT, RANK_PROGRESS }
+
+    /** Structured seam for verifying fresh observation-to-input eligibility without dispatching real input. */
+    data class ContinueBoundaryTrace(
+        val boundary: String,
+        val captureAuthorized: Boolean?,
+        val continueControlVisible: Boolean?,
+        val observationAgeMs: Long?,
+        val actionable: Boolean?,
+        val scheduled: Boolean?,
+    )
 
     /** Separates an attempted input from the OS input API's dispatch result. */
     data class DispatchOutcome(val attempted: Boolean, val dispatchAccepted: Boolean)
@@ -127,7 +138,17 @@ internal class TerminalResultSequenceController(
         if (probeCount.incrementAndGet() > MAX_OBSERVATIONS) {
             return stop("observation-budget-exhausted", destinationConfirmed = false)
         }
-        val observation = runCatching(observe).getOrElse { return }
+        val observation = runCatching(observe).getOrElse { error ->
+            observeContinueBoundary(ContinueBoundaryTrace(
+                boundary = "observer-failed:${error.javaClass.simpleName}",
+                captureAuthorized = null,
+                continueControlVisible = null,
+                observationAgeMs = null,
+                actionable = false,
+                scheduled = false,
+            ))
+            return
+        }
         if (stopped.get()) return
         latestObservation.set(observation)
         latestObservationAtNanos.set(observation.capturedAtNanos)
@@ -170,13 +191,24 @@ internal class TerminalResultSequenceController(
             // UNKNOWN keeps the known two-page sequence eligible. The timer is
             // authorized by terminal proof, not by OCR completing on time.
         }
-        if (TerminalResultSequenceTimingPolicy.actionable(observation, lastInputAtNanos.get(), System.nanoTime())) {
-            scheduleInput(0L, plannedIntervalMillis)
+        val lastInputAt = lastInputAtNanos.get()
+        val now = System.nanoTime()
+        val actionable = TerminalResultSequenceTimingPolicy.actionable(observation, lastInputAt, now)
+        if (observation.continueControlVisible) {
+            val scheduled = actionable && scheduleInput(0L, plannedIntervalMillis)
+            observeContinueBoundary(ContinueBoundaryTrace(
+                boundary = "observer-eligibility",
+                captureAuthorized = observation.captureAuthorized,
+                continueControlVisible = observation.continueControlVisible,
+                observationAgeMs = TimeUnit.NANOSECONDS.toMillis(now - observation.capturedAtNanos),
+                actionable = actionable,
+                scheduled = scheduled,
+            ))
         }
     }
 
-    private fun scheduleInput(delayMillis: Long, plannedMillis: Long = delayMillis) {
-        if (stopped.get() || inputCount.get() >= MAX_CONTINUE_INPUTS || !inputScheduled.compareAndSet(false, true)) return
+    private fun scheduleInput(delayMillis: Long, plannedMillis: Long = delayMillis): Boolean {
+        if (stopped.get() || inputCount.get() >= MAX_CONTINUE_INPUTS || !inputScheduled.compareAndSet(false, true)) return false
         plannedIntervalMillis = plannedMillis
         val task = inputExecutor.schedule({
             inputScheduled.set(false)
@@ -184,6 +216,7 @@ internal class TerminalResultSequenceController(
         }, delayMillis.coerceAtLeast(0L), TimeUnit.MILLISECONDS)
         scheduledTasks += task
         if (stopped.get()) task.cancel(false)
+        return !task.isCancelled
     }
 
     private fun dispatchNext() {
@@ -207,11 +240,27 @@ internal class TerminalResultSequenceController(
         // This is deliberately narrower than accepting UNKNOWN pixels alone:
         // the lower-center control must be visibly present in this frame.
         if (!TerminalResultSequenceTimingPolicy.actionable(observed, lastInputAt, System.nanoTime())) {
+            if (observed?.continueControlVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
+                boundary = "input-recheck-rejected",
+                captureAuthorized = observed.captureAuthorized,
+                continueControlVisible = observed.continueControlVisible,
+                observationAgeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - observed.capturedAtNanos),
+                actionable = false,
+                scheduled = false,
+            ))
             // Only a fresh authorized capture with the calibrated visible
             // Continue control can trigger an input. The next observer event
             // will reconsider; timer expiry never grants click authority.
             return
         }
+        if (observed?.continueControlVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
+            boundary = "input-recheck-accepted",
+            captureAuthorized = observed.captureAuthorized,
+            continueControlVisible = observed.continueControlVisible,
+            observationAgeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - observed.capturedAtNanos),
+            actionable = true,
+            scheduled = true,
+        ))
         when {
             stopped.get() || destinationDetected.get() -> return
             paused() -> return stop("paused", destinationConfirmed = false)

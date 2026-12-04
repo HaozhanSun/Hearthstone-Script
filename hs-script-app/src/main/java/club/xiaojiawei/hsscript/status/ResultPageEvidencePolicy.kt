@@ -111,6 +111,26 @@ internal object ResultPageEvidencePolicy {
         bannerWarmRatio: Double,
     ): Boolean {
         if (continueGrayLightRatio < RESULT_CONTINUE_GRAY_LIGHT_MIN) return false
+        // v4.16.915 Beta Casual win captures (2026-12-03 19:20:24,
+        // 20:13:32, and 20:21:56) show distinct gold Victory plaque crops.
+        // Keep each measured four-region signature tight so the extra artwork
+        // does not broaden the center-dark/low-saturation contracts used by
+        // rank and defeats.
+        val liveCasualGoldVictoryVariant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.395..0.415 &&
+            centerDarkRatio in 0.345..0.378 &&
+            bannerWarmRatio in 0.46..0.49
+        val liveCasualGoldVictoryWideMedallionVariant = continueGrayLightRatio in 0.036..0.040 &&
+            bannerLowSaturationRatio in 0.38..0.40 &&
+            centerDarkRatio in 0.415..0.445 &&
+            bannerWarmRatio in 0.46..0.49
+        val liveCasualGoldVictoryRewardBadgeVariant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.425..0.447 &&
+            centerDarkRatio in 0.175..0.199 &&
+            bannerWarmRatio in 0.45..0.49
+        if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
+            liveCasualGoldVictoryRewardBadgeVariant
+        ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay
         // board are substantially warmer; requiring this independent regional

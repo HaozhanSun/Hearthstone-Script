@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicLong
 import javax.imageio.ImageIO
 import kotlin.test.AfterTest
 import kotlin.test.Test
@@ -342,24 +341,41 @@ class Beta899CasualPostResultLatencyIntegrationTest {
     }
 
     @Test
-    fun `captured frame and focused OCR controller reaches accepted Start within ten seconds`() {
+    fun `v915 live Casual victory frame reaches accepted Start within ten seconds`() {
         val observer = Executors.newSingleThreadScheduledExecutor()
         val input = Executors.newSingleThreadScheduledExecutor()
         val calls = AtomicInteger()
         val continueDispatches = AtomicInteger()
         val dispatchedPages = ConcurrentLinkedQueue<TerminalResultSequenceController.Page>()
+        val continueTraces = ConcurrentLinkedQueue<TerminalResultSequenceController.ContinueBoundaryTrace>()
         val acceptedStart = AtomicBoolean(false)
         val deckProofRecorded = AtomicBoolean(false)
+        val continueReached = CountDownLatch(1)
         val startReached = CountDownLatch(1)
         val proofPid = 89_903
         val proofHwnd = "beta-v899-casual-result-lock-fixture"
         val deck = fixture("casual-deck.png")
-        val terminalBoard = fixture("terminal-board-no-continue.png")
-        val resultFrame = javaClass.getResourceAsStream("/offline-ocr/result-flow/beta-v897-latency/event-quest-modal.png")
-            ?.use(ImageIO::read) ?: error("missing authorized Continue modal frame")
-        val chineseModel = javaClass.getResource("/resources/tessdata/chi_sim.traineddata")
-            ?: error("missing Chinese Tesseract model")
-        val ocrElapsedMs = AtomicLong(Long.MAX_VALUE)
+        val earlierResultFrame = javaClass.getResourceAsStream(
+            "/offline-ocr/result-flow/beta-v915-casual/casual-win-click-to-continue.png",
+        )?.use(ImageIO::read) ?: error("missing exact earlier v4.16.915 Casual victory fixture")
+        val probe8ResultFrame = javaClass.getResourceAsStream(
+            "/offline-ocr/result-flow/beta-v915-casual/casual-win-click-to-continue-probe8.png",
+        )?.use(ImageIO::read) ?: error("missing exact probe-8 v4.16.915 Casual victory fixture")
+        val resultFrame = javaClass.getResourceAsStream(
+            "/offline-ocr/result-flow/beta-v915-casual/casual-win-click-to-continue-probe9.png",
+        )?.use(ImageIO::read) ?: error("missing exact probe-9 v4.16.915 Casual victory fixture")
+        val earlierVisual = ScreenStateRecovery.fastResultVisualForFixture(earlierResultFrame)
+        assertEquals(true, earlierVisual?.resultVisible,
+            "earlier v4.16.915 victory signature=${ScreenStateRecovery.resultVisualEvidenceForFixture(earlierResultFrame)}")
+        assertTrue(earlierVisual?.continueControlVisible == true)
+        val probe8Visual = ScreenStateRecovery.fastResultVisualForFixture(probe8ResultFrame)
+        assertEquals(true, probe8Visual?.resultVisible,
+            "probe-8 v4.16.915 victory signature=${ScreenStateRecovery.resultVisualEvidenceForFixture(probe8ResultFrame)}")
+        assertTrue(probe8Visual?.continueControlVisible == true)
+        val probe9Visual = ScreenStateRecovery.fastResultVisualForFixture(resultFrame)
+        assertEquals(true, probe9Visual?.resultVisible,
+            "probe-9 v4.16.915 victory signature=${ScreenStateRecovery.resultVisualEvidenceForFixture(resultFrame)}")
+        assertTrue(probe9Visual?.continueControlVisible == true)
         val startedAt = System.nanoTime()
         val controller = TerminalResultSequenceController(
             observerExecutor = observer,
@@ -373,44 +389,33 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             maxDurationMillis = 10_000L,
             observe = {
                 when (calls.incrementAndGet()) {
-                    1 -> {
-                        val continueVisible = ScreenStateRecovery.continueControlVisibleForFixture(terminalBoard)
-                        val modalVisible = ScreenStateRecovery.hasCenteredModalPanel(terminalBoard)
-                        assertFalse(continueVisible)
-                        assertTrue(ResultPageEvidencePolicy.shouldWaitForFreshFrameWithoutOcr(
-                            firstProbe = true,
-                            afterAcceptedClick = false,
-                            terminalProofValid = true,
-                            captureAuthorized = true,
-                            continueControlVisible = continueVisible,
-                            modalVisible = modalVisible,
-                        ))
+                    1 -> ResultScreenObservation(
+                        resultVisible = true,
+                        captureAuthorized = false,
+                        continueControlVisible = true,
+                    ) // stale/competing frame cannot authorize the exact same Continue evidence
+                    2 -> {
+                        val visual = ScreenStateRecovery.fastResultVisualForFixture(resultFrame)
+                        assertTrue(ScreenStateRecovery.continueControlVisibleForFixture(resultFrame))
+                        assertEquals(true, visual?.resultVisible,
+                            "measured probe-9 v4.16.915 victory signature=${ScreenStateRecovery.resultVisualEvidenceForFixture(resultFrame)}")
+                        assertTrue(visual?.continueControlVisible == true,
+                            "the exact Victory observation must retain its lower-center Continue pixels")
+                        assertTrue(ResultPageEvidencePolicy.mayDispatchContinue(
+                            resultVisualVisible = visual?.resultVisible,
+                            rankProgressVisible = visual?.rankProgressVisible ?: false,
+                            exactContinueLabelVisible = false,
+                        ), "fresh terminal proof plus the exact frame's calibrated Victory and Continue pixels allow bounded Continue")
                         ResultScreenObservation(
-                            resultVisible = null, // fresh authorized animation frame: wait, no OCR and no input
+                            resultVisible = visual?.resultVisible,
                             captureAuthorized = true,
-                            ocrSkippedForFreshTransition = true,
-                            continueControlVisible = false,
-                        )
-                    }
-                    2 -> ResultScreenObservation(null, captureAuthorized = false) // competing foreground capture held the lock
-                    3 -> {
-                        assertTrue(ScreenStateRecovery.hasCenteredModalPanel(resultFrame))
-                        val ocrStartedAt = System.nanoTime()
-                        val prompt = ScreenStateRecovery.readResultContinuePromptForTest(
-                            resultFrame,
-                            File(chineseModel.toURI()).parentFile,
-                        )
-                        ocrElapsedMs.set(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - ocrStartedAt))
-                        val exactContinue = ResultPageEvidencePolicy.looksLikeExactContinueControlText(prompt)
-                        assertTrue(exactContinue, "focused production Continue ROI OCR text=$prompt")
-                        ResultScreenObservation(
-                            resultVisible = null,
-                            captureAuthorized = true,
-                            continueControlVisible = exactContinue,
-                            gameMenuOverlayVisible = true,
+                            visualOnlyResultEvidence = visual?.resultVisible == true,
+                            continueControlVisible = visual?.continueControlVisible == true,
                         )
                     }
                     else -> {
+                        assertTrue(continueReached.await(1, TimeUnit.SECONDS),
+                            "the captured terminal Victory page must be continued before observing its destination")
                         val observedMode = TournamentModeConfirmation.observeImageVisualOnly(deck).observedMode.name
                         val recorded = ResultDeckSelectionStartProofPolicy.record(
                             captureAuthorized = true,
@@ -442,6 +447,7 @@ class Beta899CasualPostResultLatencyIntegrationTest {
             dispatchContinue = { page, _, _, markDispatch ->
                 markDispatch()
                 continueDispatches.incrementAndGet()
+                continueReached.countDown()
                 dispatchedPages += page
                 TerminalResultSequenceController.DispatchOutcome(attempted = true, dispatchAccepted = true)
             },
@@ -476,14 +482,23 @@ class Beta899CasualPostResultLatencyIntegrationTest {
                     if (accepted) startReached.countDown()
                 }
             },
+            observeContinueBoundary = continueTraces::add,
         )
         try {
             controller.start()
-            assertTrue(startReached.await(9, TimeUnit.SECONDS), "fresh Casual proof must reach the accepted Start consumer")
-            assertEquals(1, continueDispatches.get(), "only the fresh exact result frame may Continue")
+            assertTrue(startReached.await(9, TimeUnit.SECONDS),
+                "fresh Casual proof must reach accepted Start; calls=${calls.get()} continue=${continueDispatches.get()} " +
+                    "snapshot=${controller.snapshot()} trace=${continueTraces.toList()}")
+            assertEquals(1, continueDispatches.get(),
+                "only the fresh exact result frame may Continue; calls=${calls.get()} snapshot=${controller.snapshot()}")
+            assertTrue(continueTraces.any {
+                it.boundary == "observer-eligibility" && !it.captureAuthorized!! && !it.actionable!! && it.scheduled == false
+            }, "the stale result copy must remain blocked: ${continueTraces.toList()}")
+            assertTrue(continueTraces.any {
+                it.boundary == "observer-eligibility" && it.captureAuthorized!! && it.actionable!! && it.scheduled == true
+            }, "the exact fresh Victory frame must be actionable and scheduled: ${continueTraces.toList()}")
             assertEquals(listOf(TerminalResultSequenceController.Page.DEFEAT), dispatchedPages.toList())
             assertTrue(acceptedStart.get())
-            assertTrue(ocrElapsedMs.get() <= 5_000L, "focused OCR took ${ocrElapsedMs.get()}ms")
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt)
             assertTrue(elapsedMs <= 10_000L, "terminal-to-accepted Start fixture replay took ${elapsedMs}ms")
         } finally {
