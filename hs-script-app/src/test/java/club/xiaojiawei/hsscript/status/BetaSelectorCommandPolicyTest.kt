@@ -57,11 +57,12 @@ class BetaSelectorCommandPolicyTest {
         manualTestLeaseRunMode: String? = null,
         manualTestLeaseStrategyId: String? = null,
         manualTestStartAvailable: Boolean = false,
+        terminalCleanupPending: Boolean = false,
     ) = BetaSelectorSafeState(
         paused, working, gameAlive, currentSessionReady, inWar,
         activeMatchmaking, scheduleOverrideActive, manualTestLeaseActive,
         manualTestLeaseExpiresAtEpochMs, manualTestLeaseRunMode, manualTestLeaseStrategyId,
-        manualTestStartAvailable,
+        manualTestStartAvailable, terminalCleanupPending,
     )
 
     @Test
@@ -327,5 +328,40 @@ class BetaSelectorCommandPolicyTest {
         )
         assertTrue(decision.accepted)
         assertEquals("manual-test-pause-accepted", decision.reason)
+    }
+
+    @Test
+    fun `active schedule mode change requires exact casual target and all runtime safety fences`() {
+        val update = request().copy(
+            operation = BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL,
+            schedulePresetId = "preset-three",
+            scheduleRuleIndex = 1,
+            expectedScheduleStartTime = "00:00",
+            expectedScheduleEndTime = "00:00",
+            expectedScheduleRunMode = "WILD",
+        )
+        assertTrue(BetaSelectorCommandPolicy.evaluate(
+            update, identity, safeState(scheduleOverrideActive = true), strategies,
+        ).accepted, "a normal active schedule is the target of this operation")
+        assertEquals("terminal-cleanup-pending", BetaSelectorCommandPolicy.evaluate(
+            update, identity, safeState(terminalCleanupPending = true), strategies,
+        ).reason)
+        listOf(
+            safeState(paused = false) to "paused-required",
+            safeState(working = true) to "working",
+            safeState(manualTestLeaseActive = true) to "manual-test-lease-active",
+            safeState(gameAlive = true) to "game-alive",
+            safeState(currentSessionReady = true) to "current-game-session",
+            safeState(inWar = true) to "active-game",
+            safeState(activeMatchmaking = true) to "active-matchmaking",
+        ).forEach { (unsafe, reason) ->
+            assertEquals(reason, BetaSelectorCommandPolicy.evaluate(update, identity, unsafe, strategies).reason)
+        }
+        assertEquals("schedule-update-identity-invalid", BetaSelectorCommandPolicy.evaluate(
+            update.copy(expectedScheduleStartTime = "25:00"), identity, safeState(), strategies,
+        ).reason)
+        assertEquals("schedule-update-identity-invalid", BetaSelectorCommandPolicy.evaluate(
+            update.copy(expectedScheduleRunMode = "CASUAL"), identity, safeState(), strategies,
+        ).reason)
     }
 }

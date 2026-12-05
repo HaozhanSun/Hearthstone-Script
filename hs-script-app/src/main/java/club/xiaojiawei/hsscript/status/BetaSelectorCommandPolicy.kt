@@ -57,6 +57,36 @@ object BetaSelectorCommandPolicy {
         if (request.operation !in BetaSelectorOperation.values) {
             return Decision(false, "unsupported-operation")
         }
+        if (request.operation == BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL) {
+            if (request.runMode != BetaSelectorAllowlist.CASUAL_MODE) {
+                return Decision(false, "run-mode-not-allowlisted")
+            }
+            if (request.strategyId !in BetaSelectorAllowlist.strategyIds) {
+                return Decision(false, "strategy-not-allowlisted")
+            }
+            val strategy = strategies.firstOrNull { it.id == request.strategyId }
+                ?: return Decision(false, "strategy-not-loaded")
+            if (RunModeEnum.CASUAL !in strategy.runModes) {
+                return Decision(false, "strategy-does-not-support-casual", strategy)
+            }
+            if (request.schedulePresetId.isBlank() || request.schedulePresetId.length > 80 ||
+                request.scheduleRuleIndex !in 0..31 || request.expectedScheduleRunMode != "WILD" ||
+                !request.expectedScheduleStartTime.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) ||
+                !request.expectedScheduleEndTime.matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) ||
+                request.manualTestLeaseExpiresAtEpochMs != null
+            ) {
+                return Decision(false, "schedule-update-identity-invalid", strategy)
+            }
+            if (!safeState.paused) return Decision(false, "paused-required", strategy)
+            if (safeState.working) return Decision(false, "working", strategy)
+            if (safeState.manualTestLeaseActive) return Decision(false, "manual-test-lease-active", strategy)
+            if (safeState.gameAlive) return Decision(false, "game-alive", strategy)
+            if (safeState.currentSessionReady) return Decision(false, "current-game-session", strategy)
+            if (safeState.inWar) return Decision(false, "active-game", strategy)
+            if (safeState.activeMatchmaking) return Decision(false, "active-matchmaking", strategy)
+            if (safeState.terminalCleanupPending) return Decision(false, "terminal-cleanup-pending", strategy)
+            return Decision(true, "schedule-update-accepted", strategy)
+        }
         if (request.operation == BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE) {
             if (request.runMode.isNotBlank() || request.strategyId.isNotBlank()) {
                 return Decision(false, "cancel-selection-fields-forbidden")
@@ -198,6 +228,9 @@ class BetaSelectorCommandService(
     private val cancelManualTestLease: () -> Unit = {},
     private val resumeManualTest: (BetaSelectorRequest) -> Unit = {},
     private val pauseManualTest: (BetaSelectorRequest) -> Unit = {},
+    private val updateScheduleRuleMode: (BetaSelectorRequest) -> BetaSelectorScheduleRuleReadback = {
+        error("schedule-rule-update-not-configured")
+    },
 ) {
     fun handle(request: BetaSelectorRequest, beginCommit: () -> Boolean = { true }): BetaSelectorResponse {
         val identity = expectedIdentity()
@@ -213,7 +246,35 @@ class BetaSelectorCommandService(
         }
         var manualLeaseStarted = false
         return try {
-            if (request.operation == BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE) {
+            if (request.operation == BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL) {
+                val changed = updateScheduleRuleMode(request)
+                val matchesRequest = changed.presetId == request.schedulePresetId &&
+                    changed.ruleIndex == request.scheduleRuleIndex &&
+                    changed.runMode == BetaSelectorAllowlist.CASUAL_MODE &&
+                    changed.startTime == request.expectedScheduleStartTime &&
+                    changed.endTime == request.expectedScheduleEndTime &&
+                    changed.strategyId == request.strategyId
+                val after = readback().copy(
+                    schedulePresetId = changed.presetId,
+                    scheduleRuleIndex = changed.ruleIndex,
+                    scheduleRuleRunMode = changed.runMode,
+                    scheduleRuleStartTime = changed.startTime,
+                    scheduleRuleEndTime = changed.endTime,
+                    scheduleRuleStrategyId = changed.strategyId,
+                )
+                if (!matchesRequest || after.identity != identity ||
+                    after.schedulePresetId != request.schedulePresetId ||
+                    after.scheduleRuleIndex != request.scheduleRuleIndex ||
+                    after.scheduleRuleRunMode != BetaSelectorAllowlist.CASUAL_MODE ||
+                    after.scheduleRuleStartTime != request.expectedScheduleStartTime ||
+                    after.scheduleRuleEndTime != request.expectedScheduleEndTime ||
+                    after.scheduleRuleStrategyId != request.strategyId
+                ) {
+                    response(request.requestId, false, "schedule-update-readback-mismatch", after.identity)
+                } else {
+                    BetaSelectorResponse(request.requestId, true, "schedule-rule-updated", after)
+                }
+            } else if (request.operation == BetaSelectorOperation.CANCEL_MANUAL_TEST_LEASE) {
                 cancelManualTestLease()
                 val after = readback()
                 if (after.manualTestLeaseState != BetaSelectorManualLeaseState.NONE) {

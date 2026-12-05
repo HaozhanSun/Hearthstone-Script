@@ -13,6 +13,7 @@ import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
 import com.fasterxml.jackson.databind.ObjectMapper
 import javafx.application.Platform
 import java.nio.charset.StandardCharsets
@@ -163,6 +164,29 @@ object BetaSelectorCommandWatcher {
                 error("manual-test-pause-request-rejected")
             }
         },
+        updateScheduleRuleMode = { request ->
+            require(WorkTimeListener.isCurrentScheduledRule(request.schedulePresetId, request.scheduleRuleIndex)) {
+                "schedule-rule-not-currently-active"
+            }
+            val currentRuleSets = WorkTimeStatus.readOnlyWorkTimeRuleSet().toList()
+            val activePresetId = WorkTimeStatus.nowWorkTimeRuleSet()?.id
+            val update = BetaScheduleRuleModeUpdate.apply(currentRuleSets, activePresetId, request)
+            WorkTimeStatus.storeWorkTimeRuleSet(update.ruleSets, changeId = request.requestId)
+            val persistedPreset = WorkTimeStatus.readOnlyWorkTimeRuleSet()
+                .toList()
+                .singleOrNull { it.id == request.schedulePresetId }
+                ?: error("schedule-preset-readback-missing")
+            val persistedRule = persistedPreset.getTimeRules().getOrNull(request.scheduleRuleIndex)
+                ?: error("schedule-rule-readback-missing")
+            BetaSelectorScheduleRuleReadback(
+                presetId = persistedPreset.id,
+                ruleIndex = request.scheduleRuleIndex,
+                runMode = persistedRule.runMode.name,
+                startTime = persistedRule.workTime.startTime.orEmpty(),
+                endTime = persistedRule.workTime.endTime.orEmpty(),
+                strategyId = persistedRule.strategyId,
+            )
+        },
         applySelection = { mode, descriptor ->
             val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == descriptor.id }
                 ?: error("strategy-not-loaded")
@@ -215,6 +239,10 @@ object BetaSelectorCommandWatcher {
             activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
                 LifecycleTrace.hasRecentMatchmakingInputIntent(),
             scheduleOverrideActive = snapshot.fromSchedule,
+            terminalCleanupPending = runCatching {
+                GameUtil.isTerminalGameState() || MandatoryRankSurrenderGuard.isPending() ||
+                    MandatoryRankSurrenderGuard.isTerminalCleanupPending()
+            }.getOrDefault(true),
             manualTestLeaseActive = manualLeaseActive,
             manualTestLeaseExpiresAtEpochMs = manualLease.second,
             manualTestLeaseRunMode = DeckStrategyManager.betaManualTestSelectionRunMode().takeIf { manualLeaseActive },

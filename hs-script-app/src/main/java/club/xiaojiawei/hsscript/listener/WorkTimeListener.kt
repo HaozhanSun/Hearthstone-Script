@@ -357,6 +357,10 @@ object WorkTimeListener {
     /** True only when the ordinary configured schedule contains the current time. */
     private var scheduledDuringWorkDate = false
 
+    /** Exact scheduler-owned active row proof for guarded Beta schedule edits. */
+    fun isCurrentScheduledRule(ruleSetId: String, ruleIndex: Int): Boolean =
+        activeScheduleWindow()?.let { it.ruleSetId == ruleSetId && it.ruleIndex == ruleIndex } == true
+
     /**
      * 是否处于工作中
      */

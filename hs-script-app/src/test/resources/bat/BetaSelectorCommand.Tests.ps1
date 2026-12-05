@@ -27,6 +27,14 @@ foreach ($required in @(
     'CancelManualTestLease',
     'ResumeManualTestLease',
     'Pause',
+    'SetActiveScheduleRuleCasual',
+    'schema=2',
+    'SET_ACTIVE_SCHEDULE_RULE_CASUAL',
+    'SchedulePresetId',
+    'ScheduleRuleIndex',
+    'ExpectedStartTime',
+    'ExpectedEndTime',
+    'expectedScheduleRunMode',
     'CANCEL_MANUAL_TEST_LEASE',
     'RESUME_MANUAL_TEST',
     'PAUSE_MANUAL_TEST',
@@ -47,6 +55,18 @@ foreach ($required in @(
     "fields.state -cne 'USER_DEFAULT'"
 )) {
     if ($source -notlike "*$required*") { throw "Beta selector helper is missing acknowledgement/lock contract text: $required" }
+}
+foreach ($required in @(
+    'schedulePresetId',
+    'scheduleRuleIndex',
+    'scheduleRuleRunMode',
+    'scheduleRuleStartTime',
+    'scheduleRuleEndTime',
+    'scheduleRuleStrategyId',
+    'scheduleMismatch',
+    'Schedule rule identity fields require SetActiveScheduleRuleCasual'
+)) {
+    if ($source -notlike "*$required*") { throw "Beta selector schedule update is missing contract text: $required" }
 }
 foreach ($required in @(
     'beginBetaManualTestSelection',

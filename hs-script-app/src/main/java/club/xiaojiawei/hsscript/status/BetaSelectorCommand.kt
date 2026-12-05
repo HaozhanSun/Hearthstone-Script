@@ -26,6 +26,11 @@ data class BetaSelectorRequest(
     val expiresAtEpochMs: Long = Long.MAX_VALUE,
     val operation: String = BetaSelectorOperation.SELECT,
     val manualTestLeaseExpiresAtEpochMs: Long? = null,
+    val schedulePresetId: String = "",
+    val scheduleRuleIndex: Int = -1,
+    val expectedScheduleStartTime: String = "",
+    val expectedScheduleEndTime: String = "",
+    val expectedScheduleRunMode: String = "",
 )
 
 data class BetaSelectorStrategyDescriptor(
@@ -47,6 +52,7 @@ data class BetaSelectorSafeState(
     val manualTestLeaseRunMode: String? = null,
     val manualTestLeaseStrategyId: String? = null,
     val manualTestStartAvailable: Boolean = false,
+    val terminalCleanupPending: Boolean = false,
 )
 
 data class BetaSelectorReadback(
@@ -58,6 +64,21 @@ data class BetaSelectorReadback(
     val manualTestLeaseState: String = BetaSelectorManualLeaseState.NONE,
     val manualTestLeaseExpiresAtEpochMs: Long? = null,
     val paused: Boolean = true,
+    val schedulePresetId: String? = null,
+    val scheduleRuleIndex: Int? = null,
+    val scheduleRuleRunMode: String? = null,
+    val scheduleRuleStartTime: String? = null,
+    val scheduleRuleEndTime: String? = null,
+    val scheduleRuleStrategyId: String? = null,
+)
+
+data class BetaSelectorScheduleRuleReadback(
+    val presetId: String,
+    val ruleIndex: Int,
+    val runMode: String,
+    val startTime: String,
+    val endTime: String,
+    val strategyId: String,
 )
 
 data class BetaSelectorResponse(
@@ -88,7 +109,11 @@ object BetaSelectorOperation {
     const val CANCEL_MANUAL_TEST_LEASE = "CANCEL_MANUAL_TEST_LEASE"
     const val RESUME_MANUAL_TEST = "RESUME_MANUAL_TEST"
     const val PAUSE_MANUAL_TEST = "PAUSE_MANUAL_TEST"
-    val values: Set<String> = setOf(SELECT, CANCEL_MANUAL_TEST_LEASE, RESUME_MANUAL_TEST, PAUSE_MANUAL_TEST)
+    const val SET_ACTIVE_SCHEDULE_RULE_CASUAL = "SET_ACTIVE_SCHEDULE_RULE_CASUAL"
+    val values: Set<String> = setOf(
+        SELECT, CANCEL_MANUAL_TEST_LEASE, RESUME_MANUAL_TEST, PAUSE_MANUAL_TEST,
+        SET_ACTIVE_SCHEDULE_RULE_CASUAL,
+    )
 }
 
 object BetaSelectorManualLeaseState {
@@ -98,7 +123,7 @@ object BetaSelectorManualLeaseState {
 }
 
 object BetaSelectorCommandCodec {
-    const val SCHEMA = "1"
+    const val SCHEMA = "2"
     private const val MAX_REQUEST_BYTES = 16 * 1024
     private val KEY_PATTERN = Regex("[A-Za-z][A-Za-z0-9]*")
 
@@ -120,7 +145,8 @@ object BetaSelectorCommandCodec {
         val required = setOf(
             "schema", "requestId", "channel", "version", "buildTimestampPacific",
             "artifactId", "deploymentId", "runMode", "strategyId", "expiresAtEpochMs",
-            "operation", "manualTestLeaseExpiresAtEpochMs",
+            "operation", "manualTestLeaseExpiresAtEpochMs", "schedulePresetId", "scheduleRuleIndex",
+            "expectedScheduleStartTime", "expectedScheduleEndTime", "expectedScheduleRunMode",
         )
         require(fields.keys == required) { "unexpected-request-fields" }
         require(fields["schema"] == SCHEMA) { "unsupported-schema" }
@@ -138,9 +164,33 @@ object BetaSelectorCommandCodec {
         require(fields.getValue("manualTestLeaseExpiresAtEpochMs").isBlank() ||
             manualTestLeaseExpiresAtEpochMs != null && manualTestLeaseExpiresAtEpochMs > 0
         ) { "invalid-manual-test-lease-expiry" }
+        val scheduleRuleIndexText = fields.getValue("scheduleRuleIndex")
+        val scheduleRuleIndex = scheduleRuleIndexText.toIntOrNull()
+        require(scheduleRuleIndexText.isBlank() || scheduleRuleIndex != null) { "invalid-schedule-rule-index" }
+        if (operation == BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL) {
+            require(runMode == BetaSelectorAllowlist.CASUAL_MODE && strategyId.isNotBlank()) {
+                "schedule-selection-fields-required"
+            }
+            require(fields.getValue("schedulePresetId").matches(Regex("[A-Za-z0-9_-]{1,80}"))) {
+                "invalid-schedule-preset-id"
+            }
+            require(scheduleRuleIndex != null && scheduleRuleIndex in 0..31) { "invalid-schedule-rule-index" }
+            require(fields.getValue("expectedScheduleStartTime").matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d")) &&
+                fields.getValue("expectedScheduleEndTime").matches(Regex("(?:[01]\\d|2[0-3]):[0-5]\\d"))) {
+                "invalid-schedule-rule-time"
+            }
+            require(fields.getValue("expectedScheduleRunMode") == "WILD") { "unsupported-expected-schedule-mode" }
+            require(manualTestLeaseExpiresAtEpochMs == null) { "schedule-change-lease-forbidden" }
+        } else {
+            require(fields.getValue("schedulePresetId").isBlank() && scheduleRuleIndexText.isBlank() &&
+                fields.getValue("expectedScheduleStartTime").isBlank() &&
+                fields.getValue("expectedScheduleEndTime").isBlank() &&
+                fields.getValue("expectedScheduleRunMode").isBlank()) { "schedule-fields-forbidden" }
+        }
         if (operation == BetaSelectorOperation.SELECT ||
             operation == BetaSelectorOperation.RESUME_MANUAL_TEST ||
-            operation == BetaSelectorOperation.PAUSE_MANUAL_TEST
+            operation == BetaSelectorOperation.PAUSE_MANUAL_TEST ||
+            operation == BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL
         ) {
             require(runMode.isNotBlank() && strategyId.isNotBlank()) { "selection-fields-required" }
             if (operation != BetaSelectorOperation.SELECT) {
@@ -164,6 +214,11 @@ object BetaSelectorCommandCodec {
             expiresAtEpochMs = expiresAtEpochMs,
             operation = operation,
             manualTestLeaseExpiresAtEpochMs = manualTestLeaseExpiresAtEpochMs,
+            schedulePresetId = fields.getValue("schedulePresetId"),
+            scheduleRuleIndex = scheduleRuleIndex ?: -1,
+            expectedScheduleStartTime = fields.getValue("expectedScheduleStartTime"),
+            expectedScheduleEndTime = fields.getValue("expectedScheduleEndTime"),
+            expectedScheduleRunMode = fields.getValue("expectedScheduleRunMode"),
         )
     }
 
@@ -180,6 +235,11 @@ object BetaSelectorCommandCodec {
         appendLine("expiresAtEpochMs=${request.expiresAtEpochMs}")
         appendLine("operation=${request.operation}")
         appendLine("manualTestLeaseExpiresAtEpochMs=${request.manualTestLeaseExpiresAtEpochMs ?: ""}")
+        appendLine("schedulePresetId=${request.schedulePresetId}")
+        appendLine("scheduleRuleIndex=${request.scheduleRuleIndex.takeIf { it >= 0 } ?: ""}")
+        appendLine("expectedScheduleStartTime=${request.expectedScheduleStartTime}")
+        appendLine("expectedScheduleEndTime=${request.expectedScheduleEndTime}")
+        appendLine("expectedScheduleRunMode=${request.expectedScheduleRunMode}")
     }
 
     fun encodeResponse(response: BetaSelectorResponse): String = buildString {
@@ -199,5 +259,11 @@ object BetaSelectorCommandCodec {
         appendLine("manualTestLeaseState=${response.readback.manualTestLeaseState}")
         appendLine("manualTestLeaseExpiresAtEpochMs=${response.readback.manualTestLeaseExpiresAtEpochMs ?: ""}")
         appendLine("paused=${response.readback.paused}")
+        appendLine("schedulePresetId=${response.readback.schedulePresetId ?: ""}")
+        appendLine("scheduleRuleIndex=${response.readback.scheduleRuleIndex ?: ""}")
+        appendLine("scheduleRuleRunMode=${response.readback.scheduleRuleRunMode ?: ""}")
+        appendLine("scheduleRuleStartTime=${response.readback.scheduleRuleStartTime ?: ""}")
+        appendLine("scheduleRuleEndTime=${response.readback.scheduleRuleEndTime ?: ""}")
+        appendLine("scheduleRuleStrategyId=${response.readback.scheduleRuleStrategyId ?: ""}")
     }
 }

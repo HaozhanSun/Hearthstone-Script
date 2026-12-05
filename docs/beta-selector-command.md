@@ -103,3 +103,41 @@ closed.
 
 The command is intentionally Beta-only. Stable and Release Candidate do not
 start the watcher and their deployment paths do not install this helper.
+
+## Change a scheduled rule's mode
+
+The selector command does not edit schedules. Use the existing schedule editor
+when a preset itself must change:
+
+1. Open **设置 → 排班日程表** and select the preset by its displayed name.
+2. In the rule table, identify the intended row using its start/end time,
+   current mode, strategy, and enabled state. Do not rely on the row number
+   alone if the preset has changed since it was inspected.
+3. Change only that row's **模式** cell to **休闲模式 (CASUAL)**, then click
+   **保存**. The editor saves the complete preset list, so other presets and
+   rows retain their existing values.
+4. Re-open the preset and confirm the target row reads CASUAL and adjacent rows
+   still match their recorded values. The app resolves the active weekday
+   schedule through the saved preset ID; confirm the selected weekday maps to
+   this preset before expecting the change to affect runtime selection.
+
+Changing the mode cell updates the in-memory schedule model; **保存** persists
+it through the normal `WorkTimeStatus.storeWorkTimeSchedule` and
+`ConfigExUtil.storeWorkTimeRuleSet` path. When the elevated UI cannot be used,
+the Beta-only selector helper also supports a single guarded WILD-to-CASUAL
+update for the currently active scheduled row. It requires the preset ID,
+zero-based row index, expected start/end, and the allowlisted strategy ID; the
+running app confirms the preset/day mapping, current active row, expected
+values, paused/game-free/no-matchmaking state, and terminal-cleanup state
+before changing only that row's mode. Example (replace the ID and times with
+the exact observed row values):
+
+```powershell
+& .\set-beta-selector.ps1 -Mode CASUAL -Strategy PirateWarriorMcts `
+  -SetActiveScheduleRuleCasual -SchedulePresetId 'preset-id' `
+  -ScheduleRuleIndex 1 -ExpectedStartTime '00:00' -ExpectedEndTime '00:00'
+```
+
+The helper requires a matching persisted readback of preset, row, mode, times,
+and strategy. A stale identity, a non-active row, or any active game/queue/
+session/terminal cleanup fails closed. It never starts or resumes the app.

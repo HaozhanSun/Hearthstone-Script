@@ -72,6 +72,32 @@ class WorkTimeRuleSetTest {
     }
 
     @Test
+    fun `changing one scheduled row mode preserves other rows through preset persistence`() {
+        val original = WorkTimeRuleSet(
+            "预设3",
+            listOf(
+                WorkTimeRule(WorkTime("00:00", "06:00"), emptySet(), RunModeEnum.WILD, "wild-one", setOf(1), true),
+                WorkTimeRule(WorkTime("06:00", "12:00"), emptySet(), RunModeEnum.WILD, "pirate-warrior", setOf(2), true),
+                WorkTimeRule(WorkTime("12:00", "18:00"), emptySet(), RunModeEnum.STANDARD, "standard-three", setOf(3), false),
+            ),
+            id = "active-preset-three",
+        )
+
+        original.getTimeRules()[1].runMode = RunModeEnum.CASUAL
+
+        val mapper = jacksonObjectMapper()
+        val restored = mapper.readValue(mapper.writeValueAsString(original), WorkTimeRuleSet::class.java)
+        val rows = restored.getTimeRules()
+
+        assertEquals("active-preset-three", restored.id)
+        assertEquals(listOf(RunModeEnum.WILD, RunModeEnum.CASUAL, RunModeEnum.STANDARD), rows.map { it.runMode })
+        assertEquals(listOf("wild-one", "pirate-warrior", "standard-three"), rows.map { it.strategyId })
+        assertEquals(listOf(setOf(1), setOf(2), setOf(3)), rows.map { it.deckPos })
+        assertEquals(listOf(true, true, false), rows.map { it.enable })
+        assertEquals(listOf("00:00", "06:00", "12:00"), rows.map { it.workTime.startTime })
+    }
+
+    @Test
     fun `invalid work time text remains invalid instead of becoming midnight`() {
         val workTime = WorkTime("not-a-time", "00:18")
 

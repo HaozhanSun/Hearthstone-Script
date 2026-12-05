@@ -1,6 +1,9 @@
 package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import club.xiaojiawei.hsscript.bean.WorkTime
+import club.xiaojiawei.hsscript.bean.WorkTimeRule
+import club.xiaojiawei.hsscript.bean.WorkTimeRuleSet
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -214,6 +217,20 @@ class BetaSelectorCommandIntegrationTest {
             operation = BetaSelectorOperation.PAUSE_MANUAL_TEST,
         )
         assertEquals(pauseRequest, BetaSelectorCommandCodec.parseRequest(BetaSelectorCommandCodec.encodeRequest(pauseRequest)))
+        val scheduleRequest = request(
+            "schedule-codec-request",
+            BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+            operation = BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL,
+        ).copy(
+            schedulePresetId = "preset-three",
+            scheduleRuleIndex = 1,
+            expectedScheduleStartTime = "00:00",
+            expectedScheduleEndTime = "00:00",
+            expectedScheduleRunMode = "WILD",
+        )
+        assertEquals(scheduleRequest, BetaSelectorCommandCodec.parseRequest(
+            BetaSelectorCommandCodec.encodeRequest(scheduleRequest),
+        ))
         val malformed = BetaSelectorCommandCodec.encodeRequest(request) + "arbitraryConfigKey=value\n"
         var rejected = false
         try {
@@ -392,4 +409,54 @@ class BetaSelectorCommandIntegrationTest {
         assertTrue(restored)
         assertTrue(coordinator.post { })
     }
+
+    @Test
+    fun `schedule update consumer mutates one verified row and acknowledges persisted mode`() {
+        val rules = mutableListOf(
+            WorkTimeRule(WorkTime("00:00", "00:00"), emptySet(), RunModeEnum.WILD, "other", setOf(1), true),
+            WorkTimeRule(WorkTime("00:00", "00:00"), emptySet(), RunModeEnum.WILD,
+                BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID, setOf(2), true),
+        )
+        var persistedPreset = WorkTimeRuleSet("预设3", rules, id = "preset-three")
+        val operation = BetaScheduleRuleModeUpdateTestIdentity.request(identity)
+        val service = BetaSelectorCommandService(
+            expectedIdentity = { identity },
+            safeState = ::state,
+            strategies = { catalog },
+            applySelection = { _, _ -> error("schedule update must not change the user selector") },
+            readback = {
+                BetaSelectorReadback(identity, RunModeEnum.WILD.name, null, null,
+                    RuntimeSelectionState.SCHEDULE_CONFIRMED.name)
+            },
+            updateScheduleRuleMode = { request ->
+                val result = BetaScheduleRuleModeUpdate.apply(listOf(persistedPreset), "preset-three", request)
+                persistedPreset = result.ruleSets.single()
+                result.readback
+            },
+        )
+
+        val response = service.handle(operation)
+
+        assertTrue(response.accepted, response.reason)
+        assertEquals("schedule-rule-updated", response.reason)
+        assertEquals("preset-three", response.readback.schedulePresetId)
+        assertEquals(1, response.readback.scheduleRuleIndex)
+        assertEquals("CASUAL", response.readback.scheduleRuleRunMode)
+        assertEquals(listOf(RunModeEnum.WILD, RunModeEnum.CASUAL), persistedPreset.getTimeRules().map { it.runMode })
+    }
+}
+
+private object BetaScheduleRuleModeUpdateTestIdentity {
+    fun request(identity: BetaSelectorRuntimeIdentity) = BetaSelectorRequest(
+        requestId = "schedule-consumer",
+        identity = identity,
+        runMode = "CASUAL",
+        strategyId = BetaSelectorAllowlist.PIRATE_WARRIOR_MCTS_ID,
+        operation = BetaSelectorOperation.SET_ACTIVE_SCHEDULE_RULE_CASUAL,
+        schedulePresetId = "preset-three",
+        scheduleRuleIndex = 1,
+        expectedScheduleStartTime = "00:00",
+        expectedScheduleEndTime = "00:00",
+        expectedScheduleRunMode = "WILD",
+    )
 }

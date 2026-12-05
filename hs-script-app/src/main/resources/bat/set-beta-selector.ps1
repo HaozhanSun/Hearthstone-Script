@@ -13,14 +13,29 @@ param(
     [switch]$CancelManualTestLease,
     [switch]$ResumeManualTestLease,
     [Alias('Pause')]
-    [switch]$PauseManualTestLease
+    [switch]$PauseManualTestLease,
+    [switch]$SetActiveScheduleRuleCasual,
+    [string]$SchedulePresetId,
+    [int]$ScheduleRuleIndex = -1,
+    [string]$ExpectedStartTime,
+    [string]$ExpectedEndTime
 )
 
 $ErrorActionPreference = 'Stop'
-$actionCount = @($ManualTestLease, $CancelManualTestLease, $ResumeManualTestLease, $PauseManualTestLease) |
+$actionCount = @($ManualTestLease, $CancelManualTestLease, $ResumeManualTestLease, $PauseManualTestLease, $SetActiveScheduleRuleCasual) |
     Where-Object { $_ } | Measure-Object | Select-Object -ExpandProperty Count
 if ($actionCount -gt 1) {
-    throw 'ManualTestLease, CancelManualTestLease, ResumeManualTestLease, and Pause are mutually exclusive'
+    throw 'ManualTestLease, CancelManualTestLease, ResumeManualTestLease, Pause, and SetActiveScheduleRuleCasual are mutually exclusive'
+}
+if ($SetActiveScheduleRuleCasual) {
+    if ([string]::IsNullOrWhiteSpace($SchedulePresetId) -or $SchedulePresetId -notmatch '^[A-Za-z0-9_-]{1,80}$' -or
+        $ScheduleRuleIndex -lt 0 -or $ExpectedStartTime -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$' -or
+        $ExpectedEndTime -notmatch '^(?:[01]\d|2[0-3]):[0-5]\d$' -or $ManualTestLease) {
+        throw 'SetActiveScheduleRuleCasual requires a preset ID, zero-based rule index, expected start/end, and no lease'
+    }
+} elseif ($PSBoundParameters.ContainsKey('SchedulePresetId') -or $PSBoundParameters.ContainsKey('ScheduleRuleIndex') -or
+    $PSBoundParameters.ContainsKey('ExpectedStartTime') -or $PSBoundParameters.ContainsKey('ExpectedEndTime')) {
+    throw 'Schedule rule identity fields require SetActiveScheduleRuleCasual'
 }
 $root = [System.IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
 $manifestPath = Join-Path $root 'deployment-manifest.json'
@@ -75,6 +90,8 @@ $operation = if ($CancelManualTestLease) {
     'RESUME_MANUAL_TEST'
 } elseif ($PauseManualTestLease) {
     'PAUSE_MANUAL_TEST'
+} elseif ($SetActiveScheduleRuleCasual) {
+    'SET_ACTIVE_SCHEDULE_RULE_CASUAL'
 } else {
     'SELECT'
 }
@@ -107,7 +124,7 @@ try {
     }
     Remove-Item -LiteralPath $responsePath -Force -ErrorAction SilentlyContinue
     $request = @(
-        'schema=1'
+        'schema=2'
         "requestId=$requestId"
         "channel=$([string]$buildInfo.channel)"
         "version=$([string]$buildInfo.version)"
@@ -119,6 +136,11 @@ try {
         "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds($TimeoutSeconds).ToUnixTimeMilliseconds())"
         "operation=$operation"
         "manualTestLeaseExpiresAtEpochMs=$manualLeaseExpiry"
+        "schedulePresetId=$(if ($SetActiveScheduleRuleCasual) { $SchedulePresetId } else { '' })"
+        "scheduleRuleIndex=$(if ($SetActiveScheduleRuleCasual) { $ScheduleRuleIndex } else { '' })"
+        "expectedScheduleStartTime=$(if ($SetActiveScheduleRuleCasual) { $ExpectedStartTime } else { '' })"
+        "expectedScheduleEndTime=$(if ($SetActiveScheduleRuleCasual) { $ExpectedEndTime } else { '' })"
+        "expectedScheduleRunMode=$(if ($SetActiveScheduleRuleCasual) { 'WILD' } else { '' })"
     ) -join "`n"
     $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
     [System.IO.File]::WriteAllText($temporaryPath, $request + "`n", $utf8NoBom)
@@ -141,10 +163,17 @@ try {
                     [string]$fields.buildTimestampPacific -cne [string]$buildInfo.buildTimestampPacific -or
                     [string]$fields.artifactId -cne [string]$buildInfo.artifactId -or
                     [string]$fields.deploymentId -cne [string]$manifest.deploymentId
-                $selectionMismatch = -not $CancelManualTestLease -and (
+                $selectionMismatch = (-not $CancelManualTestLease) -and (-not $SetActiveScheduleRuleCasual) -and (
                     [string]$fields.runMode -cne $Mode -or
                     [string]$fields.strategyId -cne $strategyId -or
                     [string]$fields.state -cne 'USER_DEFAULT')
+                $scheduleMismatch = $SetActiveScheduleRuleCasual -and (
+                    [string]$fields.schedulePresetId -cne $SchedulePresetId -or
+                    [int]$fields.scheduleRuleIndex -ne $ScheduleRuleIndex -or
+                    [string]$fields.scheduleRuleRunMode -cne 'CASUAL' -or
+                    [string]$fields.scheduleRuleStartTime -cne $ExpectedStartTime -or
+                    [string]$fields.scheduleRuleEndTime -cne $ExpectedEndTime -or
+                    [string]$fields.scheduleRuleStrategyId -cne $strategyId)
                 $leaseMismatch = $ManualTestLease -and (
                     [string]$fields.manualTestLeaseState -cne 'ACTIVE' -or
                     [long]$fields.manualTestLeaseExpiresAtEpochMs -ne [long]$manualLeaseExpiry)
@@ -155,13 +184,19 @@ try {
                 $normalMismatch = (-not $ManualTestLease) -and (-not $CancelManualTestLease) -and
                     (-not $ResumeManualTestLease) -and (-not $PauseManualTestLease) -and
                     [string]$fields.manualTestLeaseState -cne 'NONE'
-                if ($identityMismatch -or $selectionMismatch -or $leaseMismatch -or $resumeMismatch -or $cancelMismatch -or $normalMismatch) {
+                if ($identityMismatch -or $selectionMismatch -or $scheduleMismatch -or $leaseMismatch -or $resumeMismatch -or $cancelMismatch -or $normalMismatch) {
                     throw 'Beta selector acknowledgement failed identity/readback validation'
                 }
                 [pscustomobject]@{
                     RequestId = $requestId
                     Accepted = $true
                     Operation = $operation
+                    SchedulePresetId = [string]$fields.schedulePresetId
+                    ScheduleRuleIndex = [string]$fields.scheduleRuleIndex
+                    ScheduleRuleRunMode = [string]$fields.scheduleRuleRunMode
+                    ScheduleRuleStartTime = [string]$fields.scheduleRuleStartTime
+                    ScheduleRuleEndTime = [string]$fields.scheduleRuleEndTime
+                    ScheduleRuleStrategyId = [string]$fields.scheduleRuleStrategyId
                     Mode = [string]$fields.runMode
                     Strategy = $Strategy
                     StrategyId = [string]$fields.strategyId

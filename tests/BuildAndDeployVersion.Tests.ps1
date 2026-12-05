@@ -167,6 +167,7 @@ $requiredFocusedRegressionTests = @(
     'BetaUiCommandWatcherIntegrationTest',
     'BetaSelectorCommandPolicyTest',
     'BetaSelectorCommandIntegrationTest',
+    'BetaScheduleRuleModeUpdateTest',
     'BetaSelectorRuntimeSelectionApplyPolicyTest',
     'DeckStrategyManagerSelectionTest',
     'BetaManualTestStartConsumerTest',
