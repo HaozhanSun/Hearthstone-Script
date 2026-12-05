@@ -129,12 +129,13 @@ class DailySummaryStore(
 
     private fun DailySummary.add(event: DailyGameSummaryEvent): DailySummary {
         val realGame = event.surrendered != true
+        val totalDurationSeconds = playDurationSeconds + event.durationSeconds.coerceAtLeast(0L)
         return copy(
             totalGames = totalGames + 1,
             realGames = realGames + if (realGame) 1 else 0,
             wins = wins + if (realGame && event.result) 1 else 0,
-            playDurationMinutes = playDurationMinutes + GameExecutionTelemetry.displayDurationMinutes(event.durationSeconds),
-            playDurationSeconds = playDurationSeconds + event.durationSeconds.coerceAtLeast(0L),
+            playDurationMinutes = GameExecutionTelemetry.displayDurationMinutes(totalDurationSeconds),
+            playDurationSeconds = totalDurationSeconds,
             experience = experience + event.experience.coerceAtLeast(0),
             timedExperience = timedExperience + if (event.durationSeconds > 0L) event.experience.coerceAtLeast(0) else 0,
             recordIds = if (event.recordId == null) recordIds else recordIds + event.recordId,
@@ -153,14 +154,16 @@ class DailySummaryStore(
                         .let { runCatching { LocalDate.parse(it) }.getOrNull() }
                 }
             for (date in dates) {
+                val persistedMinutes = properties.intValue(date, "playDurationMinutes")
+                val durationSeconds = properties.longValue(date, "playDurationSeconds")
+                    ?: persistedMinutes.toLong() * 60L
                 summaries[date] = DailySummary(
                     date = date,
                     totalGames = properties.intValue(date, "totalGames"),
                     realGames = properties.intValue(date, "realGames"),
                     wins = properties.intValue(date, "wins"),
-                    playDurationMinutes = properties.intValue(date, "playDurationMinutes"),
-                    playDurationSeconds = properties.longValue(date, "playDurationSeconds")
-                        ?: properties.intValue(date, "playDurationMinutes").toLong() * 60L,
+                    playDurationMinutes = GameExecutionTelemetry.displayDurationMinutes(durationSeconds),
+                    playDurationSeconds = durationSeconds,
                     experience = properties.intValue(date, "experience"),
                     timedExperience = properties.intValueOrNull(date, "timedExperience")
                         ?: properties.intValue(date, "experience"),

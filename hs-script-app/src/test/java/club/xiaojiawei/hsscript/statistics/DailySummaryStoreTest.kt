@@ -1,6 +1,8 @@
 package club.xiaojiawei.hsscript.statistics
 
+import club.xiaojiawei.hsscript.controller.javafx.MainStatisticsSnapshot
 import org.junit.jupiter.api.Assertions.assertEquals
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.nio.charset.StandardCharsets
 import java.nio.file.Files
@@ -188,6 +190,88 @@ class DailySummaryStoreTest {
             assertEquals(900, summary.experience)
             assertEquals(900, summary.timedExperience)
             assertEquals(900.0 * 60.0 / 1_185.0, summary.experiencePerMinute)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `aggregate display keeps sub-minute remainders consistent with exact XP per minute`() {
+        val directory = Files.createTempDirectory("daily-summary-subminute-aggregate")
+        try {
+            val date = LocalDate.of(2026, 10, 23)
+            val instant = date.atTime(11, 0).atZone(pacific).toInstant()
+            val path = directory.resolve("daily-summary.properties")
+            val store = DailySummaryStore(path, pacific, Clock.fixed(instant, pacific))
+            val durations = List(14) { 11L * 60L + 22L } + listOf(10L * 60L + 22L, 10L * 60L + 33L)
+
+            durations.forEachIndexed { index, durationSeconds ->
+                store.record(
+                    event(
+                        id = 700 + index,
+                        completedAt = instant,
+                        result = index % 2 == 0,
+                        duration = (durationSeconds / 60L).toInt(),
+                        experience = if (index == 0) 866 else 0,
+                        durationSeconds = durationSeconds,
+                    ),
+                )
+            }
+
+            val summary = store.current(date)
+            assertEquals(10_803L, summary.playDurationSeconds)
+            assertEquals(174, durations.sumOf { GameExecutionTelemetry.displayDurationMinutes(it) })
+            assertEquals(180, summary.playDurationMinutes)
+            assertEquals(866, summary.timedExperience)
+            assertEquals(866.0 * 60.0 / 10_803.0, summary.experiencePerMinute!!, 1e-12)
+
+            val displayed = MainStatisticsSnapshot.from(
+                totalGameCount = summary.totalGames,
+                playedGameCount = summary.realGames,
+                playedWinCount = summary.wins,
+                hangingTimeMinutes = summary.playDurationMinutes,
+                experience = summary.experience,
+                playDurationSeconds = summary.playDurationSeconds,
+                timedExperience = summary.timedExperience,
+            )
+            assertEquals("3h", displayed.gameTime)
+            assertEquals("4.81", displayed.experiencePerMinute)
+
+            val restarted = DailySummaryStore(path, pacific, Clock.fixed(instant, pacific)).current(date)
+            assertEquals(180, restarted.playDurationMinutes)
+            assertEquals(10_803L, restarted.playDurationSeconds)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `loading legacy per-game floored aggregate derives display from persisted exact seconds`() {
+        val directory = Files.createTempDirectory("daily-summary-normalize-display")
+        try {
+            val date = LocalDate.of(2026, 10, 23)
+            val instant = date.atTime(11, 0).atZone(pacific).toInstant()
+            val path = directory.resolve("daily-summary.properties")
+            Files.writeString(
+                path,
+                """
+                    schema=3
+                    date.$date.totalGames=16
+                    date.$date.realGames=16
+                    date.$date.wins=8
+                    date.$date.playDurationMinutes=174
+                    date.$date.playDurationSeconds=10803
+                    date.$date.experience=866
+                    date.$date.timedExperience=866
+                """.trimIndent(),
+                StandardCharsets.UTF_8,
+            )
+
+            val loaded = DailySummaryStore(path, pacific, Clock.fixed(instant, pacific)).current(date)
+            assertEquals(180, loaded.playDurationMinutes)
+            assertEquals(10_803L, loaded.playDurationSeconds)
+            assertEquals(866.0 * 60.0 / 10_803.0, loaded.experiencePerMinute!!, 1e-12)
+            assertTrue(Files.readString(path).contains("date.$date.playDurationMinutes=174"))
         } finally {
             directory.toFile().deleteRecursively()
         }
