@@ -16,6 +16,13 @@ actual root action set and include selection state, visits, value, state score,
 prior, prior reason, and UCB when expanded. Hand and candidate details are
 capped at 64; filter decisions are capped at 128.
 
+Engine-generated non-common play actions rejected during generation also emit
+one bounded `ACTION_FILTER` row per rejected action. These rows keep timing
+policy legality separate from decision-model legality and include the model's
+machine-readable filter reason plus action/creator identity for diagnosis.
+They are diagnostic only: the existing legality predicates still determine
+which actions enter the search tree, and the same 128-row filter cap applies.
+
 Dispatch, callback-returned, confirmed, and unconfirmed records carry the same
 decision ID plus creator card/entity identity. The live strategy also records
 before/after state fingerprints where it waits for confirmation. A dispatch

@@ -223,6 +223,54 @@ class MctsCardDiagnosticsTest {
     }
 
     @Test
+    fun `engine generated action model rejection is recorded while accepted action remains available`() {
+        val war = testWar().apply { me.resources = 2 }
+        val rejected = Card(EngineLegalAction()).apply {
+            entityId = "entity-engine-rejected"
+            cardId = "ENGINE_REJECTED_ACTION"
+            entityName = "Engine rejected action"
+            cardType = CardTypeEnum.SPELL
+            cost = 1
+            action.belongCard = this
+        }
+        val accepted = Card(EngineLegalAction()).apply {
+            entityId = "entity-engine-accepted"
+            cardId = "ENGINE_ACCEPTED_ACTION"
+            entityName = "Engine accepted action"
+            cardType = CardTypeEnum.SPELL
+            cost = 1
+            action.belongCard = this
+        }
+        war.addCard(rejected, war.me.handArea)
+        war.addCard(accepted, war.me.handArea)
+
+        val node = rootNode(war, object : MctsDecisionModel {
+            override fun isActionLegal(
+                action: club.xiaojiawei.hsscriptcardsdk.bean.Action,
+                war: War,
+            ): Boolean = action.creator?.cardId != rejected.cardId
+
+            override fun actionFilterReason(
+                action: club.xiaojiawei.hsscriptcardsdk.bean.Action,
+                war: War,
+            ): String? = if (action.creator?.cardId == rejected.cardId) "test-model-veto" else null
+        })
+
+        assertTrue(node.actions.any { it.creator?.entityId == accepted.entityId })
+        assertFalse(node.actions.any { it.creator?.entityId == rejected.entityId })
+        val rejection = node.rootActionScan.single {
+            it["kind"] == "ACTION_FILTER" && it["source"] == "engine-generated-play-action"
+        }
+        assertEquals("FILTERED", rejection["outcome"])
+        assertTrue(rejection["timingLegal"] == true)
+        assertEquals(false, rejection["modelLegal"])
+        assertEquals("test-model-veto", rejection["actionFilterReason"])
+        assertEquals("test-model-veto", rejection["modelReason"])
+        assertEquals("ENGINE_REJECTED_ACTION", rejection["creatorCardId"])
+        assertEquals("entity-engine-rejected", rejection["creatorEntityId"])
+    }
+
+    @Test
     fun `engine legal targeted battlecry action is retained but illegal target is blocked`() {
         val war = testWar().apply { me.resources = 2 }
         val minion = Card(EngineLegalAction()).apply {

@@ -277,8 +277,33 @@ class MonteCarloTreeNode(
                 // still blocks a stale/illegal generated action.
                 val engineLegalPlayActions = if (!card.action.common) {
                     playActions.filter { action ->
-                        CardTimingPolicy.isActionLegal(action, war) &&
-                            (arg.decisionModel?.isActionLegal(action, war) != false)
+                        val timingLegal = CardTimingPolicy.isActionLegal(action, war)
+                        val modelLegal = arg.decisionModel?.isActionLegal(action, war) != false
+                        if (!timingLegal || !modelLegal) {
+                            val modelReason = if (modelLegal) null else {
+                                arg.decisionModel?.actionFilterReason(action, war)
+                            }
+                            addScan(
+                                linkedMapOf(
+                                    "kind" to "ACTION_FILTER",
+                                    "source" to "engine-generated-play-action",
+                                    "outcome" to "FILTERED",
+                                    "reason" to (CardTimingPolicy.actionFilterReason(action, war)
+                                        ?: modelReason
+                                        ?: "decision-model-illegal-action"),
+                                    "action" to actionDescription(action),
+                                    "timingLegal" to timingLegal,
+                                    "modelLegal" to modelLegal,
+                                    "actionFilterReason" to (modelReason ?: ""),
+                                    "modelReason" to (modelReason ?: ""),
+                                    "modelClass" to (arg.decisionModel?.javaClass?.name ?: "none"),
+                                    "actionClass" to action::class.java.name,
+                                    "creatorCardId" to (action.creator?.cardId ?: ""),
+                                    "creatorEntityId" to (action.creator?.entityId ?: ""),
+                                ),
+                            )
+                        }
+                        timingLegal && modelLegal
                     }
                 } else {
                     emptyList()

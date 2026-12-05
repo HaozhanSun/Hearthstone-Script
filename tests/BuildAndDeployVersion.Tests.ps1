@@ -114,6 +114,7 @@ $requiredFocusedRegressionTests = @(
     'MctsDecisionExplanationTest',
     'MctsReplayTraceTest',
     'MctsRootDecisionTelemetryTest',
+    'MctsCardDiagnosticsTest',
     'DiagnosticLogRateLimiterTest',
     'DiagnosticRetentionTest',
     'StartupModeEntryDispatchPolicyTest',
