@@ -326,6 +326,11 @@ class MainController : MainView() {
     }
 
     private fun applyRuntimeSnapshot(snapshot: RuntimeSelectionSnapshot) {
+        if (!RuntimeSelectionUiContract.isCurrentSnapshot(
+                snapshot,
+                DeckStrategyManager.currentRuntimeSelectionSnapshot(),
+            )
+        ) return
         applyingRuntimeSnapshot = true
         try {
             runModeBox.styleClass.remove(RuntimeSelectionUiContract.SCHEDULE_COMBO_STYLE)

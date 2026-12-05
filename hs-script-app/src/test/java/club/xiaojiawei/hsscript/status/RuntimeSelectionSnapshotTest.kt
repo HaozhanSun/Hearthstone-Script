@@ -81,6 +81,49 @@ class RuntimeSelectionSnapshotTest {
     }
 
     @Test
+    fun `stale delayed Casual UI snapshot cannot override current Wild runtime selection`() {
+        val delayedCasual = RuntimeSelectionSnapshot(
+            state = RuntimeSelectionState.SCHEDULE_CONFIRMED,
+            ruleSetId = "preset-a",
+            ruleIndex = 1,
+            effectiveWindow = "06:00-08:00",
+            runMode = RunModeEnum.CASUAL,
+            deckSlot = 1,
+            strategyId = "casual-strategy",
+            strategyName = "Casual strategy",
+        )
+        val currentWild = RuntimeSelectionSnapshot(
+            state = RuntimeSelectionState.SCHEDULE_CONFIRMED,
+            ruleSetId = "preset-a",
+            ruleIndex = 2,
+            effectiveWindow = "08:00-10:00",
+            runMode = RunModeEnum.WILD,
+            deckSlot = 2,
+            strategyId = DEFAULT_PIRATE_WARRIOR_STRATEGY_ID,
+            strategyName = "Pirate Warrior MCTS",
+        )
+
+        assertFalse(RuntimeSelectionUiContract.isCurrentSnapshot(delayedCasual, currentWild))
+        assertTrue(RuntimeSelectionUiContract.isCurrentSnapshot(currentWild, currentWild))
+        val controller = Files.readString(moduleRoot().resolve(Path.of(
+            "src", "main", "java", "club", "xiaojiawei", "hsscript", "controller", "javafx", "MainController.kt",
+        )))
+        assertTrue(controller.contains("RuntimeSelectionUiContract.isCurrentSnapshot"))
+        assertTrue(controller.contains("DeckStrategyManager.currentRuntimeSelectionSnapshot()"))
+        val staleGuard = controller.indexOf("RuntimeSelectionUiContract.isCurrentSnapshot")
+        val snapshotApplication = controller.indexOf("applyingRuntimeSnapshot = true", staleGuard)
+        assertTrue(staleGuard >= 0 && snapshotApplication > staleGuard)
+
+        val displayedMode = if (RuntimeSelectionUiContract.isCurrentSnapshot(delayedCasual, currentWild)) {
+            delayedCasual.runMode
+        } else {
+            currentWild.runMode
+        }
+        assertEquals(RunModeEnum.WILD, displayedMode)
+        assertEquals(RunModeEnum.WILD, currentWild.runMode)
+    }
+
+    @Test
     fun `live equivalent all day Wild deck two schedule resolves a confirmed runtime selection`() {
         val strategyId = DEFAULT_PIRATE_WARRIOR_STRATEGY_ID
         val row = snapshot(

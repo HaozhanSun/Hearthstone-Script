@@ -45,6 +45,10 @@ object RuntimeSelectionUiContract {
     const val SWITCHING_WORK_TIME_STYLE = "workTimeItemSwitching"
     const val SCHEDULE_COMBO_STYLE = "runtimeScheduleSelection"
 
+    /** Delayed UI work must not apply a snapshot superseded by a newer runtime selection. */
+    fun isCurrentSnapshot(candidate: RuntimeSelectionSnapshot, current: RuntimeSelectionSnapshot): Boolean =
+        candidate == current
+
     fun promptText(snapshot: RuntimeSelectionSnapshot): String =
         when (snapshot.state) {
             RuntimeSelectionState.USER_DEFAULT -> ""
