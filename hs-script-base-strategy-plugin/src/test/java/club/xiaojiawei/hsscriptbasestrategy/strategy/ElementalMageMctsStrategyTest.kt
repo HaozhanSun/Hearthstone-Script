@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscriptbasestrategy.strategy
 
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
+import club.xiaojiawei.hsscriptcardsdk.bean.MctsRootSelectionPolicy
 import club.xiaojiawei.hsscriptcardsdk.bean.AttackAction
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
 import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
@@ -23,8 +24,8 @@ class ElementalMageMctsStrategyTest {
     fun `elemental mage remains wild-first and is also visible in casual`() {
         val strategy = HsElementalMageMctsDeckStrategy()
 
-        assertEquals("元素法 V1.5", strategy.name().substringBefore(" ·"))
-        assertTrue(strategy.name().startsWith("元素法 V1.5 · build "))
+        assertEquals("元素法 V1.6", strategy.name().substringBefore(" ·"))
+        assertTrue(strategy.name().startsWith("元素法 V1.6 · build "))
         assertEquals(listOf(RunModeEnum.WILD, RunModeEnum.CASUAL), strategy.runModes.toList())
         assertFalse(strategy.runModes.contains(RunModeEnum.STANDARD))
         assertTrue(strategy.id().contains("elemental-mage-mcts-v1-2"))
@@ -47,6 +48,66 @@ class ElementalMageMctsStrategyTest {
         assertTrue(ElementalMageMctsModel.mustPlayElementalFirst(war))
         assertTrue(ElementalMageMctsModel.isMandatoryAction(elementalAction, war))
         assertFalse(ElementalMageMctsModel.isMandatoryAction(fillerAction, war))
+    }
+
+    @Test
+    fun `TTN095 retains its exact historical 1000 priority`() {
+        val war = testWar(turn = 3, mana = 3)
+        val archiveAdministrator = testCard("TTN_095", "流水档案管理员", 2, CardRaceEnum.ELEMENTAL)
+        val elemental = testCard("ELEMENTAL_TEST", "火光元素", 2, CardRaceEnum.ELEMENTAL)
+        val filler = testCard("FILLER_TEST", "普通随从", 1, CardRaceEnum.UNKNOWN)
+
+        assertTrue(ElementalMageMctsModel.isArchiveAdministrator(archiveAdministrator))
+        assertTrue(ElementalMageMctsModel.isArchiveAdministrator(
+            testCard("UNKNOWN", "流水档案管理员", 2, CardRaceEnum.ELEMENTAL),
+        ))
+        assertEquals(1_000.0, ElementalMageMctsModel.actionPrior(PlayAction({}, {}, archiveAdministrator), war))
+        assertTrue(ElementalMageMctsModel.actionPrior(PlayAction({}, {}, archiveAdministrator), war) >
+            ElementalMageMctsModel.actionPrior(PlayAction({}, {}, elemental), war))
+        assertEquals(0.0, ElementalMageMctsModel.actionPrior(PlayAction({}, {}, filler), war))
+    }
+
+    @Test
+    fun `playable DEEP036 is the explicit first action before the elemental chain`() {
+        val war = testWar(turn = 1, mana = 8)
+        val sei = testCard("DEEP_036", "塞拉赞恩", 7, CardRaceEnum.UNKNOWN)
+        val alternative = testCard("ALT_MINION", "普通随从", 4, CardRaceEnum.UNKNOWN)
+        war.addCard(sei, war.me.handArea)
+        war.addCard(alternative, war.me.handArea)
+
+        assertTrue(ElementalMageMctsModel.isPlayableSeiLaZan(sei, war))
+        assertTrue(ElementalMageMctsModel.isMandatoryAction(PlayAction({}, {}, sei), war))
+        assertFalse(ElementalMageMctsModel.isMandatoryAction(PlayAction({}, {}, alternative), war))
+        assertEquals(100.0, ElementalMageMctsModel.actionPrior(PlayAction({}, {}, sei), war))
+    }
+
+    @Test
+    fun `DEEP036 first-play fence disappears when mana or board space makes it illegal`() {
+        val lowManaWar = testWar(turn = 8, mana = 6)
+        val lowManaSei = testCard("DEEP_036", "塞拉赞恩", 7, CardRaceEnum.UNKNOWN)
+        lowManaWar.addCard(lowManaSei, lowManaWar.me.handArea)
+        assertFalse(ElementalMageMctsModel.isPlayableSeiLaZan(lowManaSei, lowManaWar))
+        assertFalse(ElementalMageMctsModel.isMandatoryAction(PlayAction({}, {}, lowManaSei), lowManaWar))
+
+        val fullBoardWar = testWar(turn = 8, mana = 7)
+        val fullBoardSei = testCard("DEEP_036", "塞拉赞恩", 7, CardRaceEnum.UNKNOWN)
+        fullBoardWar.addCard(fullBoardSei, fullBoardWar.me.handArea)
+        repeat(fullBoardWar.me.playArea.maxSize) { index ->
+            fullBoardWar.addCard(testCard("BOARD_$index", "场上随从", 1, CardRaceEnum.UNKNOWN), fullBoardWar.me.playArea)
+        }
+        assertFalse(ElementalMageMctsModel.isPlayableSeiLaZan(fullBoardSei, fullBoardWar))
+        assertFalse(ElementalMageMctsModel.isMandatoryAction(PlayAction({}, {}, fullBoardSei), fullBoardWar))
+    }
+
+    @Test
+    fun `elemental consumer passes this model to global turn-plan search`() {
+        val arg = HsElementalMageMctsDeckStrategy()
+            .executeMCTSOutCard(testWar(turn = 1, mana = 1)).single()
+
+        assertTrue(arg.experimentalSearch)
+        assertEquals(ElementalMageMctsModel, arg.decisionModel)
+        assertEquals(MctsRootSelectionPolicy.GLOBAL_TURN_PLAN, arg.rootSelectionPolicy)
+        assertTrue(arg.experimentalActionBudgetMillis > 0)
     }
 
     @Test
