@@ -49,6 +49,8 @@ internal class BetaCandidateScreenWatchdog(
          *  no-live-game mulligan recovery path.  It never overrides inWar. */
         val mandatoryRankSurrenderPending: Boolean = false,
         val terminal: Boolean,
+        /** Completed current-game Power.log terminal outcome, not just a stale lifecycle latch. */
+        val authoritativeTerminalProof: Boolean = false,
         /** Current Power.log/session proof is required before restarting a result page. */
         val currentSessionReady: Boolean = false,
         /** False when the fresh frame or lifecycle evidence says a queue is active. */
@@ -144,6 +146,12 @@ internal class BetaCandidateScreenWatchdog(
         val screen = snapshot.screen?.takeIf { it.isNotBlank() }
         val dialog = snapshot.dialogScreen?.takeIf { it.isNotBlank() }
         val terminalScreen = isTerminalScreen(screen)
+        val opponentDisconnectDialog = isOpponentDisconnectScreen(dialog ?: screen)
+        val disconnectRecoveryHasProof = opponentDisconnectDialog &&
+            (!snapshot.currentSessionReady || snapshot.authoritativeTerminalProof)
+        if (opponentDisconnectDialog && snapshot.currentSessionReady && !snapshot.authoritativeTerminalProof) {
+            return deferProgress(Action.DEFER_TERMINAL, "opponent-disconnect-terminal-proof-missing")
+        }
         if (terminalScreen) {
             // A visible result page is a safe restart candidate only when the
             // current process/session has authoritative terminal proof. This
@@ -151,7 +159,7 @@ internal class BetaCandidateScreenWatchdog(
             if (!snapshot.currentSessionReady || !snapshot.terminal) {
                 return deferProgress(Action.DEFER_TERMINAL, "terminal-proof-missing")
             }
-        } else if (snapshot.terminal) {
+        } else if (snapshot.terminal && !disconnectRecoveryHasProof) {
             return deferProgress(Action.DEFER_TERMINAL, "terminal-state")
         }
         val modalFingerprint = snapshot.visualModalFingerprint
@@ -380,6 +388,11 @@ internal class BetaCandidateScreenWatchdog(
     private fun isHealthyScreen(screen: String): Boolean = screen.uppercase() in HEALTHY_SCREENS
 
     private fun isTerminalScreen(screen: String?): Boolean = screen?.uppercase() in TERMINAL_SCREENS
+
+    private fun isOpponentDisconnectScreen(screen: String?): Boolean = screen?.uppercase() in setOf(
+        "START_GAME_ERROR_DIALOG",
+        "RECONNECT_FAILURE",
+    )
 
     companion object {
         const val DEFAULT_STABLE_THRESHOLD_MS = 120_000L

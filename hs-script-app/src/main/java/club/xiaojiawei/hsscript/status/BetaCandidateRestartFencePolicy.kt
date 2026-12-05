@@ -20,6 +20,8 @@ internal object BetaCandidateRestartFencePolicy {
         val screen: String,
         val lifecycleTerminalLatch: Boolean,
         val authorizedTerminalVisualProof: Boolean,
+        /** Completed current-game Power.log proof; lifecycle/phase latches alone do not qualify. */
+        val authoritativeTerminalProof: Boolean = false,
         /** Fail closed for synthetic/forged snapshots; production callsites pass capture authority explicitly. */
         val foregroundConfirmed: Boolean = false,
         val pidMatches: Boolean,
@@ -38,7 +40,6 @@ internal object BetaCandidateRestartFencePolicy {
         val mandatoryMulliganRestart = snapshot.inWar && exactMandatoryMulligan
         if (snapshot.inWar && !mandatoryMulliganRestart) return "active-game"
         if (snapshot.mulligan && !exactMandatoryMulligan) return "mulligan"
-        if (snapshot.terminalInputFence) return "terminal-input-fence"
         if (!snapshot.noActiveMatchmakingEvidence) return "active-matchmaking-evidence"
         if (!snapshot.foregroundConfirmed) return "foreground-unverified"
 
@@ -56,14 +57,17 @@ internal object BetaCandidateRestartFencePolicy {
             "START_GAME_ERROR_DIALOG",
             "RECONNECT_FAILURE",
         )
-        if (terminalState && !(terminalScreen && snapshot.currentSessionReady)) {
+        if (opponentDisconnectDialog && snapshot.currentSessionReady && !snapshot.authoritativeTerminalProof) {
+            return "opponent-disconnect-terminal-proof-missing"
+        }
+        val disconnectRecoveryHasProof = opponentDisconnectDialog &&
+            (!snapshot.currentSessionReady || snapshot.authoritativeTerminalProof)
+        if (snapshot.terminalInputFence && !disconnectRecoveryHasProof) return "terminal-input-fence"
+        if (terminalState && !(terminalScreen && snapshot.currentSessionReady) && !disconnectRecoveryHasProof) {
             return "terminal-proof-or-screen-missing"
         }
         if (terminalScreen && !(terminalState && snapshot.currentSessionReady)) {
             return "terminal-reward-proof-missing"
-        }
-        if (opponentDisconnectDialog && snapshot.currentSessionReady) {
-            return "opponent-disconnect-current-session-not-empty"
         }
         if (!terminalScreen && !opponentDisconnectDialog && snapshot.currentSessionReady && !mandatoryMulliganRestart) {
             return "current-session-ready"

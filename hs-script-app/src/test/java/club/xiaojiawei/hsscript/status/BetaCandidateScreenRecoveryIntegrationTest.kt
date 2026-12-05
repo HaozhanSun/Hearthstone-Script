@@ -506,6 +506,100 @@ class BetaCandidateScreenRecoveryIntegrationTest {
             BetaCandidateScreenWatchdog.Action.RESTART,
             watchdog.observe(first.copy(nowMs = BetaCandidateScreenWatchdog.DEFAULT_STABLE_THRESHOLD_MS)).action,
         )
+
+        val observation = ScreenStateRecovery.FreshScreenObservation(
+            screen = "START_GAME_ERROR_DIALOG",
+            mode = null,
+            confidence = classification.confidence,
+            evidence = "opponent-cannot-connect-dialog",
+            pid = 31_111L,
+            hwnd = "native@0x31001",
+            screenshot = "start-game-error-dialog-over-deck-selection.png",
+            perceptualFingerprint = 0x31111L,
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = true,
+            hubModeChooserVisible = false,
+            modalVisible = true,
+            foregroundConfirmed = true,
+        )
+        val productionWatchdog = BetaCandidateScreenWatchdog()
+        val productionFirst = BetaScreenRecoveryService.candidateSnapshotForTest(0L, observation)
+            .copy(working = true, paused = false)
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, productionWatchdog.observe(productionFirst).action)
+        val due = productionWatchdog.observe(
+            productionFirst.copy(nowMs = BetaCandidateScreenWatchdog.DEFAULT_STABLE_THRESHOLD_MS),
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART, due.action)
+
+        val restarts = mutableListOf<String>()
+        assertTrue(
+            BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+                decision = due,
+                observation = observation,
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                restartAction = { restarts += "restart" },
+            ),
+            "a fresh exact disconnect dialog with no current game session may recover the live client",
+        )
+        assertEquals(listOf("restart"), restarts)
+        assertFalse(
+            BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+                decision = due,
+                observation = observation,
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                pausedOverride = true,
+                restartAction = { restarts += "paused-restart" },
+            ),
+            "manual pause remains a final dispatch veto",
+        )
+        assertFalse(
+            BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+                decision = due,
+                observation = observation.copy(noActiveMatchmakingEvidence = false),
+                currentPid = observation.pid,
+                currentHwnd = observation.hwnd,
+                currentWindowVerified = true,
+                restartAction = { restarts += "queue-restart" },
+            ),
+            "queue evidence remains a final dispatch veto",
+        )
+        assertEquals(listOf("restart"), restarts)
+
+        val completedSession = observation.copy(currentSessionReady = true)
+        val unprovenSession = BetaScreenRecoveryService.candidateSnapshotForTest(
+            5L,
+            completedSession,
+        ).copy(working = true, paused = false, terminal = true, authoritativeTerminalProof = false)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.DEFER_TERMINAL,
+            BetaCandidateScreenWatchdog().observe(unprovenSession).action,
+            "a current session plus stale terminal latch cannot authorize this modal",
+        )
+        val terminalFirst = BetaScreenRecoveryService.candidateSnapshotForTest(10L, completedSession)
+            .copy(working = true, paused = false, terminal = true, authoritativeTerminalProof = true)
+        val terminalWatchdog = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, terminalWatchdog.observe(terminalFirst).action)
+        val terminalDue = terminalWatchdog.observe(
+            terminalFirst.copy(nowMs = 10L + BetaCandidateScreenWatchdog.DEFAULT_STABLE_THRESHOLD_MS),
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART, terminalDue.action)
+        assertTrue(
+            BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+                decision = terminalDue,
+                observation = completedSession,
+                currentPid = completedSession.pid,
+                currentHwnd = completedSession.hwnd,
+                currentWindowVerified = true,
+                authoritativeTerminalProofOverride = true,
+                restartAction = { restarts += "terminal-restart" },
+            ),
+            "a current session is eligible only with authoritative completed Power.log proof",
+        )
+        assertEquals(listOf("restart", "terminal-restart"), restarts)
     }
 
     @Test

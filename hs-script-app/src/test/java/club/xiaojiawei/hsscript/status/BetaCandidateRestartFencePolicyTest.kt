@@ -6,6 +6,83 @@ import kotlin.test.assertNull
 
 class BetaCandidateRestartFencePolicyTest {
     @Test
+    fun `disconnect dialog accepts only an empty session or authoritative completed proof`() {
+        val dialog = BetaCandidateRestartFencePolicy.Snapshot(
+            betaChannel = true,
+            observationPresent = true,
+            working = true,
+            paused = false,
+            inWar = false,
+            mulligan = false,
+            noActiveMatchmakingEvidence = true,
+            currentSessionReady = false,
+            screen = "RECONNECT_FAILURE",
+            lifecycleTerminalLatch = true,
+            authorizedTerminalVisualProof = false,
+            foregroundConfirmed = true,
+            pidMatches = true,
+            hwndMatches = true,
+            currentWindowVerified = true,
+        )
+        assertNull(BetaCandidateRestartFencePolicy.rejectionReason(dialog))
+        assertNull(
+            BetaCandidateRestartFencePolicy.rejectionReason(dialog.copy(terminalInputFence = true)),
+            "a terminal input fence blocks gameplay input, but not a fresh disconnect-dialog client recovery",
+        )
+        assertEquals(
+            "opponent-disconnect-terminal-proof-missing",
+            BetaCandidateRestartFencePolicy.rejectionReason(
+                dialog.copy(currentSessionReady = true, lifecycleTerminalLatch = true),
+            ),
+        )
+        assertNull(
+            BetaCandidateRestartFencePolicy.rejectionReason(
+                dialog.copy(
+                    currentSessionReady = true,
+                    lifecycleTerminalLatch = true,
+                    authoritativeTerminalProof = true,
+                    terminalInputFence = true,
+                ),
+            ),
+        )
+        assertEquals(
+            "opponent-disconnect-terminal-proof-missing",
+            BetaCandidateRestartFencePolicy.rejectionReason(
+                dialog.copy(
+                    currentSessionReady = true,
+                    authoritativeTerminalProof = false,
+                    terminalInputFence = true,
+                ),
+            ),
+            "a terminal input fence remains closed without completed-current-game proof",
+        )
+        assertEquals(
+            "active-game",
+            BetaCandidateRestartFencePolicy.rejectionReason(dialog.copy(inWar = true)),
+        )
+        assertEquals(
+            "active-matchmaking-evidence",
+            BetaCandidateRestartFencePolicy.rejectionReason(dialog.copy(noActiveMatchmakingEvidence = false)),
+        )
+        assertEquals(
+            "manual-pause",
+            BetaCandidateRestartFencePolicy.rejectionReason(dialog.copy(paused = true)),
+        )
+        assertEquals(
+            "terminal-input-fence",
+            BetaCandidateRestartFencePolicy.rejectionReason(
+                dialog.copy(screen = "DECK_SELECTION", terminalInputFence = true),
+            ),
+        )
+        assertEquals(
+            "current-session-ready",
+            BetaCandidateRestartFencePolicy.rejectionReason(
+                dialog.copy(screen = "DECK_SELECTION", currentSessionReady = true, lifecycleTerminalLatch = false),
+            ),
+        )
+    }
+
+    @Test
     fun `empty-session launcher ignores stale terminal latch but retains every live fence`() {
         val base = BetaCandidateRestartFencePolicy.Snapshot(
             betaChannel = true,

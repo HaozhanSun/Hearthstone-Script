@@ -523,6 +523,9 @@ internal object BetaScreenRecoveryService {
         currentWindowVerified: Boolean,
         restartAction: () -> Unit,
         inWarOverride: Boolean = false,
+        authoritativeTerminalProofOverride: Boolean? = null,
+        pausedOverride: Boolean = false,
+        workingOverride: Boolean = true,
     ): Boolean {
         if (decision.action != BetaCandidateScreenWatchdog.Action.RESTART) return false
         if (!candidateRestartStillSafe(
@@ -531,9 +534,10 @@ internal object BetaScreenRecoveryService {
                 currentHwndOverride = currentHwnd,
                 currentWindowVerifiedOverride = currentWindowVerified,
                 betaChannelOverride = true,
-                workingOverride = true,
-                pausedOverride = false,
+                workingOverride = workingOverride,
+                pausedOverride = pausedOverride,
                 inWarOverride = inWarOverride,
+                authoritativeTerminalProofOverride = authoritativeTerminalProofOverride,
             )) return false
         restartAction()
         return true
@@ -734,6 +738,7 @@ internal object BetaScreenRecoveryService {
         currentPid: Long,
         currentHwnd: String,
         currentWindowVerified: Boolean,
+        authoritativeTerminalProof: Boolean? = null,
     ): String? = candidateRestartFenceReason(
         observation,
         currentPidOverride = currentPid,
@@ -743,6 +748,7 @@ internal object BetaScreenRecoveryService {
         workingOverride = true,
         pausedOverride = false,
         inWarOverride = false,
+        authoritativeTerminalProofOverride = authoritativeTerminalProof,
     )
 
     /**
@@ -859,6 +865,7 @@ internal object BetaScreenRecoveryService {
                 (GameUtil.isTerminalGameState() || WarEx.war.currentPhase == WarPhaseEnum.GAME_OVER ||
                     PowerLogListener.hasVerifiedCurrentGameTerminalOutcome())) ||
                 hasAuthorizedTerminalVisualProof(effectiveObservation),
+            authoritativeTerminalProof = PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
             currentSessionReady = effectiveObservation?.currentSessionReady == true,
             noActiveMatchmakingEvidence = effectiveObservation?.noActiveMatchmakingEvidence == true &&
                 !activeQueueEvidence,
@@ -924,6 +931,7 @@ internal object BetaScreenRecoveryService {
         working: Boolean = true,
         paused: Boolean = false,
         inWar: Boolean = false,
+        authoritativeTerminalProof: Boolean? = null,
     ): String? {
         val reconciled = reconcileFreshCandidateObservation(observation, System.currentTimeMillis())
         val lifecycleQueueEvidence = hasCurrentCandidateQueueEvidence()
@@ -944,6 +952,8 @@ internal object BetaScreenRecoveryService {
                 lifecycleTerminalLatch = GameUtil.isTerminalGameState() ||
                     WarEx.war.currentPhase == WarPhaseEnum.GAME_OVER,
                 authorizedTerminalVisualProof = hasAuthorizedTerminalVisualProof(reconciled),
+                authoritativeTerminalProof = authoritativeTerminalProof
+                    ?: PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
                 foregroundConfirmed = reconciled.foregroundConfirmed,
                 pidMatches = pidMatches,
                 hwndMatches = hwndMatches,
@@ -970,6 +980,7 @@ internal object BetaScreenRecoveryService {
         workingOverride: Boolean? = null,
         pausedOverride: Boolean? = null,
         inWarOverride: Boolean? = null,
+        authoritativeTerminalProofOverride: Boolean? = null,
     ): Boolean = candidateRestartFenceReason(
         observation,
         currentPidOverride,
@@ -979,15 +990,16 @@ internal object BetaScreenRecoveryService {
         workingOverride,
         pausedOverride,
         inWarOverride,
+        authoritativeTerminalProofOverride,
     ) == null
 
     /**
      * Keep the full-close restart narrow at the final dispatch boundary.
      * Ordinary pre-session candidates still require an empty/unready session;
-     * the two explicit exceptions are (a) an opponent-disconnect/start-error
-     * dialog with no current session and (b) a terminal season-rank reward
-     * stage with current-session and terminal proof.  A queue visual, active
-     * game, mulligan, or manual pause always wins and blocks the restart.
+     * explicit exceptions are an opponent-disconnect/start-error dialog with
+     * no current session (or authoritative completed-game proof), and a
+     * terminal season-rank reward stage with current-session terminal proof.
+     * A queue visual, active game, mulligan, or manual pause always blocks.
      */
     private fun candidateRestartFenceReason(
         observation: ScreenStateRecovery.FreshScreenObservation?,
@@ -998,6 +1010,7 @@ internal object BetaScreenRecoveryService {
         workingOverride: Boolean? = null,
         pausedOverride: Boolean? = null,
         inWarOverride: Boolean? = null,
+        authoritativeTerminalProofOverride: Boolean? = null,
     ): String? {
         val currentPid = currentPidOverride ?: GameUtil.findGameProcessIdForDiagnostics()
         val currentHwnd = ScriptStatus.gameHWND
@@ -1029,6 +1042,8 @@ internal object BetaScreenRecoveryService {
                 screen = observation?.screen ?: "UNKNOWN",
                 lifecycleTerminalLatch = terminalLatch,
                 authorizedTerminalVisualProof = hasAuthorizedTerminalVisualProof(observation),
+                authoritativeTerminalProof = authoritativeTerminalProofOverride
+                    ?: PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
                 foregroundConfirmed = observation?.foregroundConfirmed == true,
                 pidMatches = observation != null && currentPid == observation.pid,
                 hwndMatches = observation != null && currentHwndText == observation.hwnd,
@@ -1052,8 +1067,7 @@ internal object BetaScreenRecoveryService {
     /** Final-dispatch queue evidence is shared by live and test seams. */
     private fun hasCurrentCandidateQueueEvidence(): Boolean =
         LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
-            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() ||
-            PowerLogListener.hasCurrentGameTerminalInputFence()
+            LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
 
     /** Beta-only, always-on guard for failed startup handoffs and native crash dialogs. */
     private fun startStartupFailureMonitor() {

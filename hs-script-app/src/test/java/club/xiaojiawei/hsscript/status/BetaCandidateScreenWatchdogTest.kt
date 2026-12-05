@@ -192,6 +192,7 @@ class BetaCandidateScreenWatchdogTest {
                 nowMs = 0L,
                 screen = "DECK_SELECTION",
                 dialogScreen = "START_GAME_ERROR_DIALOG",
+                currentSessionReady = false,
             ),
         )
         assertEquals(
@@ -201,6 +202,7 @@ class BetaCandidateScreenWatchdogTest {
                     nowMs = 120_000L,
                     screen = "DECK_SELECTION",
                     dialogScreen = "START_GAME_ERROR_DIALOG",
+                    currentSessionReady = false,
                 ),
             ).action,
             "the recognized modal must be the stable candidate, not the actionable underlay",
@@ -233,6 +235,50 @@ class BetaCandidateScreenWatchdogTest {
             BetaCandidateScreenWatchdog.Action.RESTART,
             watchdog.observe(dialog.copy(nowMs = 120_000L)).action,
         )
+    }
+
+    @Test
+    fun `disconnect recovery rearms after bounded backoff and rejects unproven current session`() {
+        val frame = candidate(
+            nowMs = 0L,
+            screen = "START_GAME_ERROR_DIALOG",
+            dialogScreen = "START_GAME_ERROR_DIALOG",
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = true,
+        )
+        val watchdog = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(frame).action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART,
+            watchdog.observe(frame.copy(nowMs = 120_000L)).action,
+        )
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.BACKOFF,
+            watchdog.observe(frame.copy(nowMs = 120_001L)).action,
+        )
+        val rearmed = watchdog.observe(
+            frame.copy(nowMs = 120_000L + BetaCandidateScreenWatchdog.DEFAULT_REPEAT_BACKOFF_MS),
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.REARM, rearmed.action)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.RESTART,
+            watchdog.observe(
+                frame.copy(
+                    nowMs = 240_000L + BetaCandidateScreenWatchdog.DEFAULT_REPEAT_BACKOFF_MS,
+                ),
+            ).action,
+            "a still-visible stale handoff can be retried after its bounded backoff",
+        )
+
+        val unproven = BetaCandidateScreenWatchdog().observe(
+            frame.copy(
+                currentSessionReady = true,
+                terminal = true,
+                authoritativeTerminalProof = false,
+            ),
+        )
+        assertEquals(BetaCandidateScreenWatchdog.Action.DEFER_TERMINAL, unproven.action)
+        assertEquals("opponent-disconnect-terminal-proof-missing", unproven.reason)
     }
 
     @Test
