@@ -21,6 +21,7 @@ import club.xiaojiawei.hsscript.enums.WindowEnum
 import club.xiaojiawei.hsscript.listener.VersionListener
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscript.status.BetaSelectorRuntimeSelectionApplyPolicy
 import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.DebugRunController
 import club.xiaojiawei.hsscript.status.DebugRunLease
@@ -95,6 +96,92 @@ class MainController : MainView() {
     /** Called by the Beta-only diagnostics IPC on the JavaFX thread. */
     fun showLogPanelFromCommand() {
         accordion.expandedPane = titledPaneLog
+    }
+
+    /** Beta control IPC uses these same controller-owned mutations as the UI. */
+    internal fun betaControlShowLog(): Boolean {
+        showLogPanelFromCommand()
+        return true
+    }
+
+    internal fun betaControlHideLog(): Boolean {
+        accordion.expandedPane = null
+        return true
+    }
+
+    internal fun betaControlOpenSettings(): Boolean = runCatching {
+        openSettings()
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenStatistics(): Boolean = runCatching {
+        WindowUtil.showStage(WindowEnum.STATISTICS, rootPane.scene.window)
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenTimeSettings(): Boolean = runCatching {
+        editWorkTime()
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlSelect(mode: RunModeEnum, strategyId: String): Boolean {
+        val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
+        val previousMode = DeckStrategyManager.currentRunModeProperty.get()
+        val previousStrategy = DeckStrategyManager.currentDeckStrategyProperty.get()
+        val previousDefaultMode = ConfigUtil.getString(ConfigEnum.DEFAULT_RUN_MODE)
+        val previousRunModes = strategy.runModes.copyOf()
+        return runCatching {
+            BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode(strategy.runModes, mode)
+            DeckStrategyManager.currentRunMode = mode
+            DeckStrategyManager.currentDeckStrategy = strategy
+            ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, mode.name, true)
+            runModeBox.value = mode
+            deckStrategyBox.items.setAll(runModeMap[mode].orEmpty().sortedBy { it.id() })
+            deckStrategyBox.value = strategy
+            updateDefaultDeckSlotView(strategy)
+            DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-select")
+            true
+        }.getOrElse {
+            previousRunModes.copyInto(strategy.runModes)
+            runCatching { DeckStrategyManager.currentDeckStrategy = previousStrategy }
+            runCatching { DeckStrategyManager.currentRunMode = previousMode }
+            runCatching { ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, previousDefaultMode, true) }
+            false
+        }
+    }
+
+    internal fun betaControlSaveDefaultDeck(strategyId: String, deckSlot: Int): Boolean {
+        val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
+        if (deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT) return false
+        StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
+        defaultDeckSlotBox.value = deckSlot
+        DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-default-deck-slot")
+        updateDefaultDeckSlotView(strategy)
+        return true
+    }
+
+    internal fun betaControlSetAutoStart(enabled: Boolean): Boolean {
+        ConfigUtil.putBoolean(ConfigEnum.START_ON_OPEN, enabled, true)
+        return ConfigUtil.getBoolean(ConfigEnum.START_ON_OPEN) == enabled
+    }
+
+    internal fun betaControlSetSchedulePriority(enabled: Boolean): Boolean {
+        ConfigUtil.putBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY, enabled, true)
+        return ConfigUtil.getBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY) == enabled
+    }
+
+    internal fun betaControlSetDebugRun(enabled: Boolean, minutes: Int?): Boolean {
+        if (enabled) {
+            val duration = (minutes ?: return false).toLong() * 60_000L
+            val active = DebugRunController.enable("beta-control", duration).state == DebugRunLease.State.ACTIVE
+            debugRunModeCheckBox.isSelected = active
+            updateDebugRunStatus()
+            return active
+        }
+        DebugRunController.disable("beta-control")
+        debugRunModeCheckBox.isSelected = false
+        updateDebugRunStatus()
+        return DebugRunController.snapshot().state != DebugRunLease.State.ACTIVE
     }
 
     @FXML

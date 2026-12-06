@@ -51,9 +51,9 @@ object DebugRunController {
         }
     }
 
-    fun enable(reason: String = "toggle-on"): DebugRunLease.Snapshot = synchronized(metadataLock) {
+    fun enable(reason: String = "toggle-on", durationMillis: Long = MAX_DURATION_MILLIS): DebugRunLease.Snapshot = synchronized(metadataLock) {
         val wasActive = lease.isActiveWithoutExpiring()
-        val snapshot = lease.enable()
+        val snapshot = lease.enable(durationMillis.coerceIn(1L, MAX_DURATION_MILLIS))
         if (snapshot.state == DebugRunLease.State.ACTIVE && !wasActive) {
             activeRunId = UUID.randomUUID().toString()
             hardCapRefusalReason = null

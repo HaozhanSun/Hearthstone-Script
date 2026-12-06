@@ -28,6 +28,14 @@ if (-not $selectorHelper.Contains('[string]$manifest.releaseChannel -cne ''beta'
     -not $selectorHelper.Contains('[string]$buildInfo.channel -cne ''beta''')) {
     throw 'Beta WILD selector helper must remain bound to exact Beta manifest/JAR identity'
 }
+$controlScript = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/resources/bat/beta-control.ps1') -Raw
+$controlProtocol = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaControlCommand.kt') -Raw
+if (-not $controlScript.Contains("ValidateSet('GetState','Start','Pause'") -or
+    -not $controlScript.Contains('[string]$manifest.releaseChannel -cne ''beta''') -or
+    -not $controlProtocol.Contains('const val GET_STATE = "GET_STATE"') -or
+    -not $controlProtocol.Contains('request-replayed')) {
+    throw 'Beta control bridge must remain explicitly allowlisted and Beta-identity bound'
+}
 
 & (Join-Path $projectRoot '.github/scripts/verify-release-channel.ps1') -BranchName $config.branch | Out-Null
 
@@ -64,6 +72,11 @@ try {
 }
 
 $deployScript = Get-Content -LiteralPath (Join-Path $projectRoot 'build-and-deploy.ps1') -Raw
+$controlDeployGuard = $deployScript.IndexOf("if (`$Channel -eq 'beta')", [System.StringComparison]::Ordinal)
+$controlSourceReference = $deployScript.IndexOf('betaControlCommandSource', [System.StringComparison]::Ordinal)
+if ($controlDeployGuard -lt 0 -or $controlSourceReference -lt $controlDeployGuard) {
+    throw 'Beta control bridge must be packaged only inside the Beta deployment branch'
+}
 $shortcutScript = Get-Content -LiteralPath (Join-Path $projectRoot 'sync-shortcuts.ps1') -Raw
 $iconScript = Get-Content -LiteralPath (Join-Path $projectRoot 'tools/create-channel-icon.ps1') -Raw
 if ($deployScript -notmatch "'release-candidate'") { throw 'Build/deploy does not allow the RC channel' }

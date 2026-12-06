@@ -165,6 +165,9 @@ $requiredFocusedRegressionTests = @(
     'MainLayoutTest',
     'BetaUiCommandPolicyTest',
     'BetaUiCommandWatcherIntegrationTest',
+    'BetaControlCommandPolicyTest',
+    'BetaControlCommandIntegrationTest',
+    'BetaControlCommandConsumerIntegrationTest',
     'BetaSelectorCommandPolicyTest',
     'BetaSelectorCommandIntegrationTest',
     'BetaScheduleRuleModeUpdateTest',
@@ -201,6 +204,10 @@ if ($deployScript -notmatch "BetaUiCommand\.Tests\.ps1" -or
     $deployScript -notmatch "beta-ui-command\.ps1" -or
     $deployScript -notmatch "beta-ui-window-capture\.psm1") {
     throw 'Beta release must test and package the PID-bound UI command and exact-window capture module'
+}
+if ($deployScript -notmatch "BetaControlCommand\.Tests\.ps1" -or
+    $deployScript -notmatch "beta-control\.ps1") {
+    throw 'Beta release must test and package the authenticated Beta control command'
 }
 $metadataCall = $deployScript.IndexOf('$releaseMetadata = Get-ReleaseBuildMetadata', [System.StringComparison]::Ordinal)
 $deployedVersionGuard = $deployScript.IndexOf('if (-not [string]::IsNullOrWhiteSpace($deployedVersion))', [System.StringComparison]::Ordinal)
