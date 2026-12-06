@@ -392,6 +392,7 @@ internal class BetaCandidateScreenWatchdog(
     private fun isOpponentDisconnectScreen(screen: String?): Boolean = screen?.uppercase() in setOf(
         "START_GAME_ERROR_DIALOG",
         "RECONNECT_FAILURE",
+        "SAVED_PROGRESS_RESTART_REQUIRED",
     )
 
     companion object {

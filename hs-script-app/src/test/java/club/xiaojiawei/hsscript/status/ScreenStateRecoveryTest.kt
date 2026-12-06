@@ -15,6 +15,27 @@ import kotlin.test.assertTrue
 class ScreenStateRecoveryTest {
 
     @Test
+    fun `saved progress restart modal requires exact OCR anchors and centered modal proof`() {
+        val noisyIncidentText = "断开连接 游戏进度已保生！请重新局动后继续游允。确定"
+        assertTrue(SavedProgressRestartModalClassifier.matches(noisyIncidentText, centeredModalVisible = true))
+        assertFalse(SavedProgressRestartModalClassifier.matches(noisyIncidentText, centeredModalVisible = false))
+        assertFalse(
+            SavedProgressRestartModalClassifier.matches(
+                "失败 点击继续 确定",
+                centeredModalVisible = true,
+            ),
+            "ordinary game results must not be reclassified as a restart modal",
+        )
+        assertFalse(
+            SavedProgressRestartModalClassifier.matches(
+                "断开连接 网络连接失败 请重新连接 确定",
+                centeredModalVisible = true,
+            ),
+            "generic connection errors do not carry the saved-progress restart instruction",
+        )
+    }
+
+    @Test
     fun `watchdog classifies visual matchmaking when OCR and Power log are empty`() {
         val image = BufferedImage(1920, 1080, BufferedImage.TYPE_INT_RGB).apply {
             createGraphics().also { graphics ->

@@ -11,6 +11,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.awt.Color
 import java.awt.image.BufferedImage
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import javax.imageio.ImageIO
@@ -25,6 +26,98 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class BetaCandidateScreenRecoveryIntegrationTest {
+
+    @Test
+    fun `saved progress restart modal is classified above result and uses guarded candidate restart`() {
+        val image = ImageIO.read(
+            javaClass.getResourceAsStream(
+                "/offline-ocr/screen-recovery/saved-progress-restart-modal-sanitized.png",
+            ) ?: error("missing sanitized incident screenshot"),
+        )
+        val model = javaClass.getResource("/resources/tessdata/chi_sim.traineddata")
+            ?: error("missing classpath Chinese Tesseract model")
+        val tessData = File(model.toURI()).parentFile
+        val text = ScreenStateRecovery.readSavedProgressRestartModalRoiForTest(image, tessData)
+        assertTrue(text.contains("进度已保存") || text.contains("进度已保生"), "modal body OCR was: $text")
+        assertTrue(text.contains("重新启动") || text.contains("重新局动"), "restart OCR was: $text")
+        assertTrue(text.contains("继续游戏") || text.contains("继续游允"), "continue OCR was: $text")
+        assertTrue(ScreenStateRecovery.hasCenteredModalPanel(image))
+        assertEquals(
+            "SAVED_PROGRESS_RESTART_REQUIRED",
+            ScreenStateRecovery.classifyCapturedImageForTest(image, tessData),
+            "full production screen classifier must recognize the supplied capture",
+        )
+        val classification = UpstreamScreenStateRecovery.classifyFreshScreenForWatchdog(text, image)
+        assertEquals("SAVED_PROGRESS_RESTART_REQUIRED", classification.screen)
+        assertEquals(
+            "SAVED_PROGRESS_RESTART_REQUIRED",
+            ScreenStateRecovery.recoveryTransitionForTest(
+                text,
+                targeted = mapOf(ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_MODAL_ROI to text),
+                centeredModalPanelVisual = true,
+            )?.screen,
+        )
+
+        val observation = ScreenStateRecovery.FreshScreenObservation(
+            screen = classification.screen!!,
+            mode = classification.mode,
+            confidence = classification.confidence,
+            evidence = classification.evidence,
+            pid = 41_020L,
+            hwnd = "hwnd-41020",
+            screenshot = "synthetic-saved-progress-modal.png",
+            perceptualFingerprint = 0x41020L,
+            currentSessionReady = false,
+            noActiveMatchmakingEvidence = true,
+            hubModeChooserVisible = false,
+            modalVisible = true,
+            foregroundConfirmed = true,
+        )
+        val candidate = BetaScreenRecoveryService.candidateSnapshotForTest(0L, observation)
+            .copy(working = true, paused = false)
+        val watchdog = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(candidate).action)
+        val due = watchdog.observe(candidate.copy(
+            nowMs = BetaCandidateScreenWatchdog.DEFAULT_STABLE_THRESHOLD_MS,
+        ))
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART, due.action)
+
+        val actions = mutableListOf<String>()
+        assertTrue(BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+            decision = due,
+            observation = observation,
+            currentPid = observation.pid,
+            currentHwnd = observation.hwnd,
+            currentWindowVerified = true,
+            restartAction = { actions += "restart" },
+        ))
+        assertFalse(BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+            decision = due,
+            observation = observation,
+            currentPid = observation.pid,
+            currentHwnd = observation.hwnd,
+            currentWindowVerified = true,
+            pausedOverride = true,
+            restartAction = { actions += "paused" },
+        ), "manual pause remains a hard veto")
+        assertFalse(BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+            decision = due,
+            observation = observation.copy(noActiveMatchmakingEvidence = false),
+            currentPid = observation.pid,
+            currentHwnd = observation.hwnd,
+            currentWindowVerified = true,
+            restartAction = { actions += "queued" },
+        ), "active queue evidence remains a hard veto")
+        assertEquals(listOf("restart"), actions)
+
+        val ordinaryResult = requireNotNull(
+            javaClass.getResourceAsStream("/offline-ocr/screen-recovery/beta-live-platinum9-rank-reward-20261121.png"),
+        ).use(ImageIO::read)
+        assertEquals("RANK_PROGRESS_CONTINUATION", UpstreamScreenStateRecovery.classifyFreshScreenForWatchdog(
+            "点击继续",
+            ordinaryResult,
+        ).screen)
+    }
 
     @BeforeEach
     fun resetSharedTerminalStateBeforeTest() {

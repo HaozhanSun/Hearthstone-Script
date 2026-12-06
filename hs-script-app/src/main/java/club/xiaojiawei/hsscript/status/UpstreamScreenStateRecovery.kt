@@ -91,6 +91,7 @@ object UpstreamScreenStateRecovery {
         SEASON_RANK_AWARD_REWARDS("SEASON_RANK_AWARD_REWARDS"),
         RECONNECT("RECONNECT"),
         RECONNECT_FAILURE("RECONNECT_FAILURE"),
+        SAVED_PROGRESS_RESTART_REQUIRED("SAVED_PROGRESS_RESTART_REQUIRED"),
         AMAZON_APPSTORE_NOTICE("AMAZON_APPSTORE_NOTICE"),
         EVENT_QUEST_OVERLAY("EVENT_QUEST_OVERLAY"),
         BETA_RESULT_CONFIRMATION("BETA_RESULT_CONFIRMATION"),
@@ -753,6 +754,7 @@ object UpstreamScreenStateRecovery {
             val hwnd = authorizedCapture.gameWindow.toString()
             val isReconnectState = detection?.kind == ScreenKind.RECONNECT ||
                 detection?.kind == ScreenKind.RECONNECT_FAILURE ||
+                detection?.kind == ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED ||
                 detection?.kind == ScreenKind.SERVER_UNAVAILABLE
             val wrongModeDeckTooltip = detection?.kind == ScreenKind.DECK_SELECTION &&
                 ScreenStateRecovery.isWrongModeDeckTooltip(capture.image)
@@ -2389,6 +2391,14 @@ object UpstreamScreenStateRecovery {
                 ModeEnum.TOURNAMENT,
                 100,
                 "start-game-error-dialog-exact-ocr-and-modal",
+            )
+        }
+        if (SavedProgressRestartModalClassifier.matches(ocrText, modalVisible)) {
+            return Detection(
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
+                ModeEnum.GAMEPLAY,
+                100,
+                "saved-progress-restart-modal-ocr-visual",
             )
         }
         // Modal text must outrank the menu visible behind it. A reconnect
@@ -4861,6 +4871,16 @@ object UpstreamScreenStateRecovery {
                 log.warn {
                     "SCREEN_RECOVERY_START_GAME_ERROR_DIALOG_BLOCKED " +
                         "reason=apply-fallback-requires-fresh-handler action=NO_CONFIRM_CLICK"
+                }
+                return false
+            }
+
+            ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED -> {
+                // The candidate watchdog owns the bounded restart. Never
+                // click the modal's 确定 button from state-machine recovery.
+                log.info {
+                    "SCREEN_RECOVERY_SAVED_PROGRESS_RESTART_DEFERRED " +
+                        "reason=candidate-watchdog-owns-restart action=NO_INPUT"
                 }
                 return false
             }

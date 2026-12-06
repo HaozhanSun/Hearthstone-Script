@@ -56,6 +56,7 @@ internal object BetaCandidateRestartFencePolicy {
         val opponentDisconnectDialog = screen in setOf(
             "START_GAME_ERROR_DIALOG",
             "RECONNECT_FAILURE",
+            "SAVED_PROGRESS_RESTART_REQUIRED",
         )
         if (opponentDisconnectDialog && snapshot.currentSessionReady && !snapshot.authoritativeTerminalProof) {
             return "opponent-disconnect-terminal-proof-missing"

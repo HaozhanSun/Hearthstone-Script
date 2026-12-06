@@ -15,6 +15,8 @@ internal object ScreenStateRoiSelector {
     const val AMAZON_NOTICE_TITLE_ROI = "screen-state-amazon-notice-title"
     const val AMAZON_NOTICE_CLOSE_ROI = "screen-state-amazon-notice-close"
     const val BETA_RESULT_CONFIRMATION_ROI = "screen-state-beta-result-confirmation"
+    const val SAVED_PROGRESS_RESTART_MODAL_ROI = "screen-state-saved-progress-restart-modal"
+    const val SAVED_PROGRESS_RESTART_CONFIRM_ROI = "screen-state-saved-progress-restart-confirm"
 
     data class Roi(val name: String, val bounds: Rectangle)
 
@@ -77,6 +79,10 @@ internal object ScreenStateRoiSelector {
         // The Beta startup previous-ranked-result notice has a stable single-line
         // win sentence. Keep the crop tight to avoid a slow full-panel OCR pass.
         NormalizedRoi(BETA_RESULT_CONFIRMATION_ROI, 0.405, 0.450, 0.635, 0.490),
+        // Disconnect modal shown over a completed game: title, saved-progress
+        // message, and 确定 button all fit inside this single bounded crop.
+        NormalizedRoi(SAVED_PROGRESS_RESTART_MODAL_ROI, 0.300, 0.370, 0.700, 0.670),
+        NormalizedRoi(SAVED_PROGRESS_RESTART_CONFIRM_ROI, 0.455, 0.585, 0.545, 0.635),
     )
 
     // Kept out of normal screen recovery's OCR pass: this single crop is

@@ -122,6 +122,7 @@ object ScreenStateRecovery {
         RANK_PROGRESS_CONTINUATION("RANK_PROGRESS_CONTINUATION"),
         RECONNECT("RECONNECT"),
         RECONNECT_FAILURE("RECONNECT_FAILURE"),
+        SAVED_PROGRESS_RESTART_REQUIRED("SAVED_PROGRESS_RESTART_REQUIRED"),
         RECONNECT_SPINNER("RECONNECT_SPINNER"),
         SERVER_UNAVAILABLE("SERVER_UNAVAILABLE"),
         LOGIN("LOGIN"),
@@ -1201,6 +1202,7 @@ object ScreenStateRecovery {
         if (detection?.kind in setOf(
                 ScreenKind.RECONNECT,
                 ScreenKind.RECONNECT_FAILURE,
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
                 ScreenKind.RECONNECT_SPINNER,
                 ScreenKind.SERVER_UNAVAILABLE,
                 ScreenKind.LOGIN,
@@ -1342,6 +1344,7 @@ object ScreenStateRecovery {
                 ScreenKind.RECONNECT_FAILURE,
                 ScreenKind.RECONNECT_SPINNER,
                 ScreenKind.SERVER_UNAVAILABLE,
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
             )
             if (!startupRecoveryScreen) {
                 log.warn {
@@ -1766,6 +1769,11 @@ object ScreenStateRecovery {
                         tessData,
                         targeted = true,
                         language = language,
+                        pageSegMode = when (roi.name) {
+                            ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_MODAL_ROI -> 6
+                            ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_CONFIRM_ROI -> 7
+                            else -> null
+                        },
                     )
                 }
             targetedMs = ResultScreenProbeTelemetry.elapsedMs(targetedStartedAt)
@@ -1832,12 +1840,13 @@ object ScreenStateRecovery {
         tessData: File,
         targeted: Boolean,
         language: String = CHI_SIM_DATA,
+        pageSegMode: Int? = null,
     ): String {
         val ocrImage = if (targeted) enlargeTargetedOcr(image) else resizeForOcr(image)
         return Tesseract().apply {
             setDatapath(tessData.absolutePath)
             setLanguage(language)
-            setPageSegMode(if (targeted && language == "eng") 6 else if (targeted) 7 else 11)
+            setPageSegMode(pageSegMode ?: if (targeted && language == "eng") 6 else if (targeted) 7 else 11)
             setVariable("user_defined_dpi", "180")
         }.doOCR(ocrImage).replace(Regex("\\s+"), "")
     }
@@ -2004,8 +2013,19 @@ object ScreenStateRecovery {
                 ScreenKind.SERVER_UNAVAILABLE,
                 ScreenKind.RECONNECT,
                 ScreenKind.RECONNECT_FAILURE,
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
             )
         ) return targetedDetection
+        if (visual.centeredModalPanelVisual &&
+            SavedProgressRestartModalClassifier.matches(evidence.text, centeredModalVisible = true)
+        ) {
+            return Detection(
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
+                ModeEnum.GAMEPLAY,
+                100,
+                "saved-progress-restart-modal-ocr-visual",
+            )
+        }
         // Rank-up Continue evidence must outrank the broad quest-modal
         // geometry. The live Platinum 10 frame satisfies both signatures;
         // only the narrow four-region rank contract may escape the quest path.
@@ -2172,6 +2192,19 @@ object ScreenStateRecovery {
     }
 
     private fun targetedScreenDetection(targeted: Map<String, String>, visual: VisualSignature): Detection? {
+        val savedProgressModal = targeted[ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_MODAL_ROI].orEmpty()
+        if (SavedProgressRestartModalClassifier.matches(
+                savedProgressModal,
+                visual.centeredModalPanelVisual,
+            )
+        ) {
+            return Detection(
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED,
+                ModeEnum.GAMEPLAY,
+                100,
+                "saved-progress-restart-modal-ocr-visual",
+            )
+        }
         val yoggMessage = targeted[ScreenStateRoiSelector.YOGG_SERVER_UNAVAILABLE_ROI].orEmpty()
         if (looksLikeServerUnavailableText(yoggMessage) && !visual.matchmakingSearchVisual) {
             return Detection(ScreenKind.SERVER_UNAVAILABLE, ModeEnum.STARTUP, 100, "yogg-message-roi-eng")
@@ -2414,6 +2447,21 @@ object ScreenStateRecovery {
     internal fun classifyCapturedImageForTest(image: BufferedImage, tessData: File): String? =
         detect(runOCR(image, tessData), visualSignature(image))?.kind?.code
 
+    /** Exercises the exact production ROI OCR settings used for this saved-progress modal. */
+    internal fun readSavedProgressRestartModalRoiForTest(image: BufferedImage, tessData: File): String =
+        ScreenStateRoiSelector.selectTargeted(image.width, image.height)
+            .firstOrNull { it.name == ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_MODAL_ROI }
+            ?.let { roi ->
+                ocrScreenRoi(crop(image, roi.bounds), tessData, targeted = true, pageSegMode = 6)
+            }
+            .orEmpty()
+
+    internal fun readSavedProgressRestartConfirmRoiForTest(image: BufferedImage, tessData: File): String =
+        ScreenStateRoiSelector.selectTargeted(image.width, image.height)
+            .firstOrNull { it.name == ScreenStateRoiSelector.SAVED_PROGRESS_RESTART_CONFIRM_ROI }
+            ?.let { roi -> ocrScreenRoi(crop(image, roi.bounds), tessData, targeted = true, pageSegMode = 7) }
+            .orEmpty()
+
     internal fun hasCenteredModalPanel(image: BufferedImage): Boolean =
         visualSignature(image).centeredModalPanelVisual
 
@@ -2637,6 +2685,7 @@ object ScreenStateRecovery {
                 ScreenKind.MATCHMAKING -> "WAIT_FOR_GAMEPLAY"
                 ScreenKind.RECONNECT -> "CLICK_RECONNECT"
                 ScreenKind.RECONNECT_FAILURE -> "RESTART_CLIENT"
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED -> "RESTART_CLIENT_AFTER_STABILITY_GUARDS"
                 ScreenKind.RECONNECT_SPINNER -> "WAIT_OR_CANCEL_RECONNECT"
                 ScreenKind.SERVER_UNAVAILABLE -> "CLASSIFY_NON_GAME_NO_INPUT_NO_RESTART"
                 ScreenKind.LOADING -> "WAIT_FOR_CLIENT"
@@ -2664,6 +2713,7 @@ object ScreenStateRecovery {
                 ScreenKind.HOME_TASK_OVERLAY -> "DISMISS_HOME_TASK_OVERLAY"
                 ScreenKind.DECK_SELECTION -> "START_MATCHING"
                 ScreenKind.RECONNECT_FAILURE -> "RESTART_CLIENT"
+                ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED -> "RESTART_CLIENT_AFTER_STABILITY_GUARDS"
                 ScreenKind.RANK_PROGRESS_CONTINUATION -> "CONTINUE_WITH_TERMINAL_CAPABILITY"
                 ScreenKind.MATCHMAKING -> "WAIT_FOR_GAMEPLAY"
                 else -> "OTHER"
@@ -4092,6 +4142,16 @@ object ScreenStateRecovery {
                         log.info { "SCREEN_RECOVERY_RECONNECT_FAILURE_SKIPPED reason=state-changed" }
                     }
                 }, 300, TimeUnit.MILLISECONDS)
+            }
+
+            ScreenKind.SAVED_PROGRESS_RESTART_REQUIRED -> {
+                // Only BetaCandidateScreenWatchdog may restart, after its
+                // fresh-capture, stable-identity, terminal, queue and pause fences.
+                log.info {
+                    "SCREEN_RECOVERY_SAVED_PROGRESS_RESTART_DEFERRED " +
+                        "reason=candidate-watchdog-owns-restart action=NO_INPUT"
+                }
+                return false
             }
 
             ScreenKind.RECONNECT_SPINNER -> {

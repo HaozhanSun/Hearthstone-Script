@@ -83,6 +83,44 @@ class BetaCandidateRestartFencePolicyTest {
     }
 
     @Test
+    fun `saved progress restart modal retains terminal and live-state fences`() {
+        val base = BetaCandidateRestartFencePolicy.Snapshot(
+            betaChannel = true,
+            observationPresent = true,
+            working = true,
+            paused = false,
+            inWar = false,
+            mulligan = false,
+            noActiveMatchmakingEvidence = true,
+            currentSessionReady = false,
+            screen = "SAVED_PROGRESS_RESTART_REQUIRED",
+            lifecycleTerminalLatch = false,
+            authorizedTerminalVisualProof = false,
+            foregroundConfirmed = true,
+            pidMatches = true,
+            hwndMatches = true,
+            currentWindowVerified = true,
+        )
+        assertNull(BetaCandidateRestartFencePolicy.rejectionReason(base))
+        assertEquals("manual-pause", BetaCandidateRestartFencePolicy.rejectionReason(base.copy(paused = true)))
+        assertEquals("active-game", BetaCandidateRestartFencePolicy.rejectionReason(base.copy(inWar = true)))
+        assertEquals(
+            "active-matchmaking-evidence",
+            BetaCandidateRestartFencePolicy.rejectionReason(base.copy(noActiveMatchmakingEvidence = false)),
+        )
+        assertEquals("pid-changed", BetaCandidateRestartFencePolicy.rejectionReason(base.copy(pidMatches = false)))
+        assertEquals("hwnd-changed", BetaCandidateRestartFencePolicy.rejectionReason(base.copy(hwndMatches = false)))
+        assertEquals(
+            "opponent-disconnect-terminal-proof-missing",
+            BetaCandidateRestartFencePolicy.rejectionReason(base.copy(currentSessionReady = true)),
+        )
+        assertNull(BetaCandidateRestartFencePolicy.rejectionReason(base.copy(
+            currentSessionReady = true,
+            authoritativeTerminalProof = true,
+        )))
+    }
+
+    @Test
     fun `empty-session launcher ignores stale terminal latch but retains every live fence`() {
         val base = BetaCandidateRestartFencePolicy.Snapshot(
             betaChannel = true,
