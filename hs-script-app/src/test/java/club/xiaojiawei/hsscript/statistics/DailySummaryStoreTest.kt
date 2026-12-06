@@ -14,6 +14,34 @@ class DailySummaryStoreTest {
     private val pacific = ZoneId.of("America/Los_Angeles")
 
     @Test
+    fun `listener receives the committed summary for immediate UI rendering`() {
+        val directory = Files.createTempDirectory("daily-summary-listener")
+        try {
+            val instant = LocalDate.of(2026, 10, 23).atTime(12, 0).atZone(pacific).toInstant()
+            val store = DailySummaryStore(
+                directory.resolve("daily-summary.properties"),
+                pacific,
+                Clock.fixed(instant, pacific),
+            )
+            var observed: DailySummary? = null
+            store.addListener { summary -> observed = summary }
+
+            val committed = store.record(event(id = 111, completedAt = instant, result = true, duration = 3, experience = 18))
+
+            assertEquals(committed, observed)
+            assertEquals(
+                MainStatisticsSnapshot.from(committed),
+                MainStatisticsSnapshot.from(observed!!),
+            )
+            assertEquals("1", MainStatisticsSnapshot.from(observed!!).totalGameCount)
+            assertEquals("100.0%", MainStatisticsSnapshot.from(observed!!).winningPercentage)
+            assertEquals("18", MainStatisticsSnapshot.from(observed!!).experience)
+        } finally {
+            directory.toFile().deleteRecursively()
+        }
+    }
+
+    @Test
     fun `two app sessions on one date aggregate persisted totals`() {
         val directory = Files.createTempDirectory("daily-summary-sessions")
         try {

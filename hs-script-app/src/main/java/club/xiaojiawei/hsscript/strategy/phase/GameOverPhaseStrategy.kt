@@ -72,6 +72,9 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
      */
     private const val RESULT_SCREENSHOT_DELAY_BASE_MS = 4_500L
 
+    /** Allow the JavaFX statistics listener to render the committed result before capture. */
+    private const val RESULT_SCREENSHOT_UI_REFRESH_SETTLE_MS = 150
+
     fun resetForNewGame() {
         resultScreenshotCaptured.set(false)
         resultHandlingStarted.set(false)
@@ -259,7 +262,6 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
             )
         }
 
-        var capturedResultImage: java.awt.image.BufferedImage? = null
         var screenshotOutcome = modelResultOutcome
         val screenshotDelayMs = RandomUtil.getActionInterval(RESULT_SCREENSHOT_DELAY_BASE_MS.toInt())
         club.xiaojiawei.hsscriptbase.config.log.info {
@@ -267,7 +269,9 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
                 "game=$completedGameNumber scope=all-matches"
         }
         SystemUtil.delay(screenshotDelayMs)
-        capturedResultImage = GameResultScreenshot.captureImage()
+        val visualProbeImage = if (authoritativeOutcome == null && !currentPlayerConceded) {
+            GameResultScreenshot.captureImage()
+        } else null
 
         // A fast disconnect/surrender can leave the current player's ID
         // unresolved even though the result banner is unambiguous. Use the
@@ -275,9 +279,9 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
         // Power.log and a local surrender always take precedence.
         val visualOutcome = if (authoritativeOutcome == null &&
             !currentPlayerConceded &&
-            capturedResultImage != null
+            visualProbeImage != null
         ) {
-            GameResultOutcomeDetector.classifyImage(capturedResultImage!!)
+            GameResultOutcomeDetector.classifyImage(visualProbeImage!!)
         } else null
         val visualResultOverride = when (visualOutcome) {
             "win" -> true
@@ -287,6 +291,12 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
         val finalResultOverride = authoritativeOutcome ?:
             if (currentPlayerConceded) false else visualResultOverride
         WarEx.endWar(finalResultOverride)
+        // The result listener commits the durable summary from the same
+        // endWar() transition. Capture the saved evidence after that commit,
+        // so the visible Beta counters cannot still show the pre-result zero
+        // snapshot even though the DB and daily summary already contain it.
+        SystemUtil.delay(RESULT_SCREENSHOT_UI_REFRESH_SETTLE_MS)
+        val capturedResultImage = GameResultScreenshot.captureImage()
         screenshotOutcome = when {
             currentPlayerConceded -> "conceded"
             finalResultOverride == true -> "win"
@@ -308,7 +318,8 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
 
         club.xiaojiawei.hsscriptbase.config.log.info {
             "TERMINAL_RESULT_CLASSIFIED outcome=${resultOutcome ?: "none"} " +
-                "authoritative=${authoritativeOutcome ?: "UNKNOWN"} modelWin=${WarEx.isWin} " +
+                terminalAuthorityEvidence(authoritativeTerminal, authoritativeOutcome) + " " +
+                "modelWin=${WarEx.isWin} " +
                 "won=${war.won.ifBlank { "<blank>" }} " +
                 "lost=${war.lost.ifBlank { "<blank>" }} " +
                 "conceded=${war.conceded.ifBlank { "<blank>" }} " +
@@ -342,8 +353,9 @@ object GameOverPhaseStrategy : AbstractPhaseStrategy() {
             }
         }
         // Hearthstone publishes PLAYSTATE before the result animation is
-        // fully painted. The image above was captured after that transition;
-        // save it under the evidence-backed outcome before cleanup clicks.
+        // fully painted. This capture is intentionally after endWar() so the
+        // persisted summary and the visible Beta counters share one result;
+        // save it before cleanup clicks.
         capturedResultImage?.let { image ->
             resultOutcome?.let { GameResultScreenshot.save(image, it, completedGameNumber) }
         }
@@ -507,6 +519,14 @@ internal fun terminalToWinOverride(
     -> false
     null -> null
 }
+
+/** Keeps the terminal proof presence distinct from its boolean win outcome. */
+internal fun terminalAuthorityEvidence(
+    terminal: E2ETrace.PowerLogTerminal?,
+    outcome: Boolean?,
+): String = "authoritative=${terminal != null} " +
+    "authoritativeTerminal=${terminal?.name ?: "UNKNOWN"} " +
+    "authoritativeOutcome=${outcome ?: "UNKNOWN"}"
 
 internal data class ScreenWatchdogTerminalResolution(
     val accepted: Boolean,

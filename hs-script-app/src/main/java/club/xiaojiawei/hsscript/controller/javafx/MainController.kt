@@ -34,6 +34,7 @@ import club.xiaojiawei.hsscript.status.RuntimeSelectionUiContract
 import club.xiaojiawei.hsscript.status.StrategyDefaultDeckSlotBindings
 import club.xiaojiawei.hsscript.status.WorkTimeStatus
 import club.xiaojiawei.hsscript.statistics.DailySummaryService
+import club.xiaojiawei.hsscript.statistics.DailySummary
 import club.xiaojiawei.hsscript.utils.ConfigExUtil
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.utils.ConfigUtil.getString
@@ -257,17 +258,8 @@ class MainController : MainView() {
         logExpPerMinute.textProperty().bind(displayedExperiencePerMinute)
     }
 
-    private fun refreshStatisticsViews() {
-        val daily = DailySummaryService.current()
-        val snapshot = MainStatisticsSnapshot.from(
-            totalGameCount = daily.totalGames,
-            playedGameCount = daily.realGames,
-            playedWinCount = daily.wins,
-            hangingTimeMinutes = daily.playDurationMinutes,
-            experience = daily.experience,
-            playDurationSeconds = daily.playDurationSeconds,
-            timedExperience = daily.timedExperience,
-        )
+    private fun refreshStatisticsViews(daily: DailySummary = DailySummaryService.current()) {
+        val snapshot = MainStatisticsSnapshot.from(daily)
         displayedTotalGameCount.set(snapshot.totalGameCount)
         displayedPlayedGameCount.set(snapshot.playedGameCount)
         displayedWinningPercentage.set(snapshot.winningPercentage)
@@ -644,7 +636,7 @@ class MainController : MainView() {
         WarEx.playedWinCountProperty.addListener(refreshStatistics)
         WarEx.hangingTimeProperty.addListener(refreshStatistics)
         WarEx.hangingEXPProperty.addListener(refreshStatistics)
-        DailySummaryService.addListener { runUI { refreshStatisticsViews() } }
+        DailySummaryService.addListener { daily -> runUI { refreshStatisticsViews(daily) } }
         DeckStrategyManager.deckStrategies.addListener(
             SetChangeListener { _: SetChangeListener.Change<out DeckStrategy?>? ->
                 runUI { reloadRunMode() }

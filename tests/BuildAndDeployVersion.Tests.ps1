@@ -155,6 +155,8 @@ $requiredFocusedRegressionTests = @(
     'RuntimeSelectionSnapshotTest',
     'InstanceIdentityIsolationTest',
     'DailySummaryStoreTest',
+    'GameOverPhaseStrategyTest',
+    'E2ETraceTest',
     'DurableTelemetryArchiveTest',
     'RecordDaoGameNumberTest',
     'GameExecutionTelemetryTest',

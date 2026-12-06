@@ -56,13 +56,13 @@ class DailySummaryStore(
     private val clock: Clock = Clock.system(zoneId),
 ) {
     private val summaries = linkedMapOf<LocalDate, DailySummary>()
-    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val listeners = CopyOnWriteArrayList<(DailySummary) -> Unit>()
 
     init {
         load()
     }
 
-    fun addListener(listener: () -> Unit) {
+    fun addListener(listener: (DailySummary) -> Unit) {
         listeners += listener
     }
 
@@ -85,7 +85,7 @@ class DailySummaryStore(
         val reset = DailySummary(date = date, resetAt = clock.instant())
         summaries[date] = reset
         persist()
-        notifyListeners()
+        notifyListeners(reset)
         return reset
     }
 
@@ -123,7 +123,7 @@ class DailySummaryStore(
         val updated = current.add(event)
         summaries[date] = updated
         persist()
-        notifyListeners()
+        notifyListeners(updated)
         return updated
     }
 
@@ -229,8 +229,11 @@ class DailySummaryStore(
         }
     }
 
-    private fun notifyListeners() {
-        listeners.forEach { listener -> runCatching(listener).onFailure { error -> log.warn(error) { "DAILY_SUMMARY_LISTENER_FAILED" } } }
+    private fun notifyListeners(summary: DailySummary) {
+        listeners.forEach { listener ->
+            runCatching { listener(summary) }
+                .onFailure { error -> log.warn(error) { "DAILY_SUMMARY_LISTENER_FAILED" } }
+        }
     }
 
     companion object {
@@ -242,7 +245,7 @@ class DailySummaryStore(
 object DailySummaryService {
     private val store = DailySummaryStore()
 
-    fun addListener(listener: () -> Unit) = store.addListener(listener)
+    fun addListener(listener: (DailySummary) -> Unit) = store.addListener(listener)
 
     fun current(): DailySummary = store.current()
 
