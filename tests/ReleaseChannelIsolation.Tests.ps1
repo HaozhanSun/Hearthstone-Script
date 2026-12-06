@@ -74,7 +74,7 @@ try {
 
 $deployScript = Get-Content -LiteralPath (Join-Path $projectRoot 'build-and-deploy.ps1') -Raw
 $controlDeployGuard = $deployScript.IndexOf("if (`$Channel -eq 'beta')", [System.StringComparison]::Ordinal)
-$controlSourceReference = $deployScript.IndexOf('betaControlCommandSource', [System.StringComparison]::Ordinal)
+$controlSourceReference = $deployScript.IndexOf('Copy-Item -LiteralPath $betaControlCommandSource', [System.StringComparison]::Ordinal)
 if ($controlDeployGuard -lt 0 -or $controlSourceReference -lt $controlDeployGuard) {
     throw 'Beta control bridge must be packaged only inside the Beta deployment branch'
 }
