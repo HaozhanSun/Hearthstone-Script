@@ -1191,7 +1191,22 @@ object ScreenStateRecovery {
                 "visual=${capture.visual}"
         }
 
-        val ocrEvidence = runOCR(capture)
+        // The exact startup quest overlay is a structural proof, not an OCR
+        // problem.  In particular, the live empty-Power.log path can spend its
+        // whole bounded probe in TARGETED_PLUS_SECONDARY while the gold title
+        // and three-card layout are already visible.  Skip native OCR for this
+        // one exact visual, then let the normal detector and all existing
+        // foreground/PID/HWND/session/input fences decide whether any recovery
+        // action is permitted.
+        val ocrEvidence = if (capture.visual.startupQuestOverlayVisual) {
+            log.info {
+                "SCREEN_RECOVERY_OCR_SKIPPED reason=exact-startup-quest-overlay-visual " +
+                    "action=CLASSIFY_CURRENT_CAPTURE_NO_INPUT_NO_RESTART"
+            }
+            OcrEvidence("", emptyMap(), ResultProbeOcrTimings(path = "SKIPPED_EXACT_STARTUP_QUEST_VISUAL"))
+        } else {
+            runOCR(capture)
+        }
         if (!ScreenRecoveryRuntime.isCurrent(recoveryToken)) return InspectionResult.DISABLED
         val ocrText = ocrEvidence.text
         if (!stateStillCurrent()) {

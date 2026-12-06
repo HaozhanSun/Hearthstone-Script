@@ -3,6 +3,8 @@ package club.xiaojiawei.hsscript.status
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import java.awt.Point
 import java.awt.Rectangle
+import java.nio.file.Files
+import java.nio.file.Path
 import javax.imageio.ImageIO
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,6 +13,40 @@ import kotlin.test.assertNotNull
 import kotlin.test.assertTrue
 
 class StartupQuestOverlayDismissPolicyTest {
+    @Test
+    fun `live three-card your quests overlay is an exact startup fixture`() {
+        val image = ImageIO.read(
+            requireNotNull(javaClass.getResourceAsStream(
+                "/offline-ocr/screen-recovery/startup-your-quests-three-card-20261206.png",
+            )),
+        )
+        assertTrue(ScreenStateRecovery.hasExactStartupQuestOverlayVisual(image))
+        assertEquals("EVENT_QUEST_OVERLAY", UpstreamScreenStateRecovery.classifyImageForTest("你的任务", image))
+        val legacyConsumer = ScreenStateRecovery.recoveryTransitionForImageForTest(
+            image,
+            "你的任务",
+            emptyMap(),
+        )
+        assertEquals("HOME_TASK_OVERLAY", legacyConsumer?.screen)
+        assertEquals("DISMISS_HOME_TASK_OVERLAY", legacyConsumer?.action)
+        assertEquals(
+            "EVENT_QUEST_OVERLAY",
+            UpstreamScreenStateRecovery.classifyStartupProbeImageForTest("", image),
+        )
+        val recoverySource = Files.readString(sourceRootFrom(Path.of("")).resolve(
+            "src/main/java/club/xiaojiawei/hsscript/status/ScreenStateRecovery.kt",
+        ))
+        val visualBranch = recoverySource.indexOf(
+            "val ocrEvidence = if (capture.visual.startupQuestOverlayVisual)",
+        )
+        val fallbackOcr = recoverySource.indexOf("runOCR(capture)", visualBranch)
+        assertTrue(
+            visualBranch >= 0 && fallbackOcr > visualBranch &&
+                recoverySource.contains("SKIPPED_EXACT_STARTUP_QUEST_VISUAL"),
+            "the production Beta consumer must classify this exact visual before native OCR",
+        )
+    }
+
     @Test
     fun `matching live screenshot fixture is classified as exact quest overlay`() {
         val image = ImageIO.read(
@@ -464,4 +500,13 @@ class StartupQuestOverlayDismissPolicyTest {
         working = true,
         paused = false,
     )
+
+    private fun sourceRootFrom(start: Path): Path {
+        val marker = Path.of("src/main/java/club/xiaojiawei/hsscript/status/ScreenStateRecovery.kt")
+        return generateSequence(start.toAbsolutePath().normalize()) { it.parent }
+            .flatMap { candidate -> sequenceOf(candidate, candidate.resolve("hs-script-app")) }
+            .distinct()
+            .firstOrNull { Files.isRegularFile(it.resolve(marker)) }
+            ?: error("Unable to locate ScreenStateRecovery.kt from ${start.toAbsolutePath()}")
+    }
 }
