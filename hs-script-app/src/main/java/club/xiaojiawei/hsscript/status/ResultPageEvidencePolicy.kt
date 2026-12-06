@@ -167,10 +167,20 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.432..0.445 &&
             centerDarkRatio in 0.232..0.25 &&
             bannerWarmRatio in 0.46..0.477
+        // v4.16.938's 2026-12-06 Victory +2 frame kept the gold plaque and
+        // lower-center Continue band, but the central artwork darkened to
+        // .256 while the banner low-saturation signal rose to .410. Keep this
+        // independently measured four-region cluster narrow; it authorizes
+        // only the existing terminal result observer, never generic input.
+        val liveCasualGoldVictoryV938Variant = continueGrayLightRatio in 0.038..0.042 &&
+            bannerLowSaturationRatio in 0.40..0.42 &&
+            centerDarkRatio in 0.24..0.27 &&
+            bannerWarmRatio in 0.45..0.48
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
             liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant ||
             liveCasualGoldVictoryAlternateBoardVariant || liveCasualGoldVictoryAlternateAnimationVariant ||
-            liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant
+            liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant ||
+            liveCasualGoldVictoryV938Variant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay

@@ -158,6 +158,7 @@ $requiredFocusedRegressionTests = @(
     'GameOverPhaseStrategyTest',
     'E2ETraceTest',
     'PowerLogListenerTest',
+    'Beta938PostWinContinueFixtureTest',
     'DurableTelemetryArchiveTest',
     'RecordDaoGameNumberTest',
     'GameExecutionTelemetryTest',
