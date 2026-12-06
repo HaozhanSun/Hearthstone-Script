@@ -1,12 +1,34 @@
 package club.xiaojiawei.hsscript.listener.log
 
+import club.xiaojiawei.hsscript.status.BetaScreenRecoveryService
+import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
-import java.nio.file.Files
 
 class PowerLogListenerTest {
+
+    @Test
+    fun currentCreateGameBindingCancelsPreSessionMissingGameDeadline() {
+        val now = System.currentTimeMillis()
+        BetaScreenRecoveryService.markStartupRequested("power-log-bind-test", now)
+        try {
+            assertTrue(BetaScreenRecoveryService.acceptMissingGameRecoveryHandoffForTest(now))
+            assertTrue(BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest())
+
+            PowerLogListener.observeCurrentGameTerminalEvidenceLine(
+                "D 08:00:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME",
+            )
+
+            assertFalse(
+                BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
+                "a bound current-session game must disarm the pre-session missing-client timer",
+            )
+        } finally {
+            BetaScreenRecoveryService.markStartupRequested("power-log-bind-test-cleanup", now + 1L)
+        }
+    }
 
     @Test
     fun `active create game without terminal playstate is replayable`() {

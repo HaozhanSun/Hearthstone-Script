@@ -5,6 +5,7 @@ import club.xiaojiawei.hsscript.bean.DiskLogFile
 import club.xiaojiawei.hsscript.consts.GAME_WAR_LOG_NAME
 import club.xiaojiawei.hsscript.core.Core
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
+import club.xiaojiawei.hsscript.status.BetaScreenRecoveryService
 import club.xiaojiawei.hsscript.status.E2ETrace
 import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.PauseStatus
@@ -300,6 +301,7 @@ object PowerLogListener :
                 terminalResultRecoveryAttempted.set(false)
                 terminalQueueEvidenceCleared.set(false)
                 LifecycleTrace.clearActiveMatchmakingScreenObserved("new-create-game")
+                BetaScreenRecoveryService.onCurrentGameSessionBound("power-log-create-game")
             }
         }
         currentGamePowerLogTerminalTracker.observeLine(

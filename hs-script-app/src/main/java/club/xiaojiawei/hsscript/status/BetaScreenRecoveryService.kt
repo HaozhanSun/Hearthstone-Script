@@ -1136,6 +1136,24 @@ internal object BetaScreenRecoveryService {
         betaMissingGameRecoveryDeadline.cancel()
     }
 
+    /**
+     * A current-session CREATE_GAME is stronger than the pre-session
+     * transport absence that armed the independent deadline. Disarm that
+     * generation immediately; the ordinary active-game/session fences remain
+     * responsible for any later client failure.
+     */
+    internal fun onCurrentGameSessionBound(reason: String = "current-session-bound") {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return
+        val wasScheduled = betaMissingGameRecoveryDeadline.scheduledForTest()
+        betaMissingGameRecoveryDeadline.cancel()
+        if (wasScheduled) {
+            log.info {
+                "BETA_MISSING_GAME_RECOVERY_DEADLINE_CANCELLED " +
+                    "reason=$reason acceptance=current-session-bound"
+            }
+        }
+    }
+
     /** Test seam for the same executor selector used by the production monitor. */
     internal fun scheduleStartupFailureMonitorProbeForTest(
         channel: String,
