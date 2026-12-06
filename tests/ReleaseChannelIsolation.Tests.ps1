@@ -30,10 +30,11 @@ if (-not $selectorHelper.Contains('[string]$manifest.releaseChannel -cne ''beta'
 }
 $controlScript = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/resources/bat/beta-control.ps1') -Raw
 $controlProtocol = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaControlCommand.kt') -Raw
+$controlWatcher = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaControlCommandWatcher.kt') -Raw
 if (-not $controlScript.Contains("ValidateSet('GetState','Start','Pause'") -or
     -not $controlScript.Contains('[string]$manifest.releaseChannel -cne ''beta''') -or
     -not $controlProtocol.Contains('const val GET_STATE = "GET_STATE"') -or
-    -not $controlProtocol.Contains('request-replayed')) {
+    -not $controlWatcher.Contains('request-replayed')) {
     throw 'Beta control bridge must remain explicitly allowlisted and Beta-identity bound'
 }
 
