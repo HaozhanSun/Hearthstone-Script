@@ -114,6 +114,17 @@ class MctsRootDecisionTelemetryTest {
             }
             war.addCard(minion("TEST_GLOBAL_A", "Global A", "global-a", 1), war.me.handArea)
             war.addCard(minion("TEST_GLOBAL_B", "Global B", "global-b", 1), war.me.handArea)
+            val idOnly = Card(GeneratedPlayAction()).apply {
+                cardId = "VAC_938"
+                entityName = "UNKNOWN ENTITY [cardType=MINION]"
+                entityId = "entity-vac-938-global"
+                cost = 1
+                cardType = CardTypeEnum.MINION
+                atc = 1
+                health = 2
+                action.belongCard = this
+            }
+            war.addCard(idOnly, war.me.handArea)
             var explanation: MctsDecisionExplanation? = null
             val result = MonteCarloTreeSearch().searchBestNode(
                 war,
@@ -135,6 +146,9 @@ class MctsRootDecisionTelemetryTest {
             assertTrue(result.isNotEmpty())
             assertEquals("GLOBAL_TURN_PLAN", explanation?.selectionMode)
             assertEquals("LOWER_GLOBAL_PLAN_COMPARATOR_RANK", explanation?.runnerUpReasonCode)
+            assertTrue(explanation?.operatorWarnings.orEmpty().any {
+                it.entityId == "entity-vac-938-global" && it.identityIncomplete
+            })
             val replay = rootDir.walkTopDown().first { it.name == "decisions.jsonl" }.readLines()
             val summary = replay.first { it.contains("\"event\":\"root_decision_summary\"") }
             val selectedActionId = Regex("\\\"selectedActionId\\\":\\\"([^\\\"]+)\\\"")
