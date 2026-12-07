@@ -3544,19 +3544,14 @@ object ScreenStateRecovery {
                                     "taps=$tapsAttempted pause=${PauseStatus.isPause} ordinaryDispatch=blocked"
                             }
                         } else {
-                            val permit = StartupQuestOverlayDismissAuthorization.permits.issue(
-                                sourcePid,
-                                hwnd.toString(),
-                                point,
-                                System.currentTimeMillis(),
-                            )
-                            val accepted = if (permit == null) false else runCatching {
+                            val accepted = runCatching {
                                 MouseUtil.leftButtonClickForStartupQuestOverlayRecovery(
                                     point,
                                     capture.bounds,
                                     sourcePid,
                                     hwnd,
-                                    permit,
+                                    capture.capturedAtNanos,
+                                    captureStillTrusted && isExactOverlay,
                                 )
                             }.onFailure { error ->
                                 log.warn(error) {
@@ -3564,7 +3559,7 @@ object ScreenStateRecovery {
                                         "reason=${error.javaClass.simpleName} input=unknown failClosed=true"
                                 }
                             }.getOrDefault(false)
-                            if (permit != null) StartupQuestOverlayRecoveryFence.recordTapAttempt()
+                            StartupQuestOverlayRecoveryFence.recordTapAttempt()
                             log.warn {
                                 "SCREEN_RECOVERY_HOME_TASK_OVERLAY_TOP_LEFT_TAP tap=" +
                                     "${StartupQuestOverlayRecoveryFence.tapsAttempted()}/${StartupQuestOverlayDismissPolicy.MAX_TAPS} " +

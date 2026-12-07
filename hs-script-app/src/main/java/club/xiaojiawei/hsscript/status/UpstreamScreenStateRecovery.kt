@@ -4370,18 +4370,13 @@ object UpstreamScreenStateRecovery {
                         } else {
                             StartupQuestOverlayDismissPolicy.DISPATCH_ACTION
                         }
-                        val permit = point?.let {
-                            StartupQuestOverlayDismissAuthorization.permits.issue(
-                                expectedPid, expectedWindow.toString(), it, System.currentTimeMillis(),
-                            )
-                        }
                         val foregroundVerified = authorized.foregroundVerified
                         val dispatchContextSafe = eventQuestSafeContext(
                             matchmakingSearchVisual = capture.visual.matchmakingSearchVisual,
                             reconnectDialogVisual = reconnectDialogVisual,
                             freshEmptySessionLoginProof = freshEmptySessionLoginProof,
                         )
-                        val accepted = if (point == null || permit == null) false else runCatching {
+                        val accepted = if (point == null) false else runCatching {
                             EventQuestOverlayClickDispatch.dispatch(
                                 action = decision.action,
                                 freshCaptureTrusted = captureTrusted && exactOverlay,
@@ -4389,7 +4384,8 @@ object UpstreamScreenStateRecovery {
                                 safeContext = dispatchContextSafe,
                             ) {
                                 MouseUtil.leftButtonClickForStartupQuestOverlayRecovery(
-                                    point, capture.bounds, expectedPid, expectedWindow, permit,
+                                    point, capture.bounds, expectedPid, expectedWindow,
+                                    capture.capturedAtNanos, captureTrusted && exactOverlay,
                                     freshEmptySessionLoginProof = freshEmptySessionLoginProof,
                                     matchmakingSearchVisual = capture.visual.matchmakingSearchVisual,
                                     reconnectDialogVisual = reconnectDialogVisual,

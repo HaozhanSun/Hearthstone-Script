@@ -926,7 +926,8 @@ object MouseUtil {
         clientBounds: java.awt.Rectangle,
         expectedPid: Long,
         expectedHwnd: HWND,
-        permit: StartupQuestOverlayDismissPermitStore.Permit,
+        captureCapturedAtNanos: Long,
+        freshCaptureTrusted: Boolean,
         freshEmptySessionLoginProof: Boolean = false,
         matchmakingSearchVisual: Boolean = false,
         reconnectDialogVisual: Boolean = false,
@@ -969,18 +970,9 @@ object MouseUtil {
                         !club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
                 )
 
-        val permitValid = ActionDispatchGate.startupQuestOverlayPermitValid(
-            permit,
-            expectedPid,
-            expectedHwnd.toString(),
-            pos,
-            System.currentTimeMillis(),
-            consume = false,
-            action = dispatchAction,
-        )
-        if (!permitValid || !contextStillMatches() || !hwndIsValid(expectedHwnd)) {
+        if (!contextStillMatches() || !hwndIsValid(expectedHwnd)) {
             log.warn {
-                "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=stale-permit-or-context " +
+                "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=context-mismatch " +
                     "pid=$expectedPid hwnd=$expectedHwnd point=$pos pause=${PauseStatus.isPause} " +
                     "working=${WorkTimeListener.working} input=not-sent"
             }
@@ -1004,6 +996,23 @@ object MouseUtil {
                     log.warn {
                         "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=foreground-or-context-changed " +
                             "pid=$expectedPid hwnd=$expectedHwnd input=not-sent"
+                    }
+                    return false
+                }
+                val captureAgeMs = ((System.nanoTime() - captureCapturedAtNanos) / 1_000_000L)
+                    .coerceAtLeast(0L)
+                val permit = StartupQuestOverlayDismissAuthorization.permits.issueForFreshCapture(
+                    expectedPid.toLong(),
+                    expectedHwnd.toString(),
+                    pos,
+                    System.currentTimeMillis(),
+                    captureAgeMs,
+                    freshCaptureTrusted,
+                )
+                if (permit == null) {
+                    log.warn {
+                        "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=capture-stale-or-untrusted " +
+                            "captureAgeMs=$captureAgeMs input=not-sent"
                     }
                     return false
                 }

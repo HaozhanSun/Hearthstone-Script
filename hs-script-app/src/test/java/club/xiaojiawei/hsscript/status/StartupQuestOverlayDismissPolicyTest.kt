@@ -460,6 +460,47 @@ class StartupQuestOverlayDismissPolicyTest {
         }
     }
 
+    @Test
+    fun `one-use permit is issued after input-lock wait only for a still-fresh capture`() {
+        val store = StartupQuestOverlayDismissPermitStore()
+        val point = Point(0, 0)
+        val beforeLock = assertNotNull(store.issue(44L, "window-55", point, 1_000L))
+
+        // The production input lock may wait three seconds, longer than the 1.2s permit lifetime.
+        assertFalse(store.isValid(beforeLock, 44L, "window-55", point, 4_001L))
+        val issuedAfterLock = assertNotNull(
+            store.issueForFreshCapture(
+                pid = 44L,
+                window = "window-55",
+                point = point,
+                nowMs = 4_001L,
+                captureAgeMs = 1_000L,
+                captureTrusted = true,
+            ),
+        )
+        assertTrue(store.consume(issuedAfterLock, 44L, "window-55", point, 4_002L))
+        assertFalse(store.consume(issuedAfterLock, 44L, "window-55", point, 4_003L))
+        assertEquals(
+            null,
+            store.issueForFreshCapture(44L, "window-55", point, 4_004L, 1_501L, captureTrusted = true),
+            "the bounded recheck rejects a capture that aged while waiting for the lock",
+        )
+        assertEquals(
+            null,
+            store.issueForFreshCapture(44L, "window-55", point, 4_004L, 100L, captureTrusted = false),
+        )
+
+        val mouseSource = Files.readString(sourceRootFrom(Path.of("")).resolve(
+            "src/main/java/club/xiaojiawei/hsscript/utils/MouseUtil.kt",
+        ))
+        val consumerStart = mouseSource.indexOf("internal fun leftButtonClickForStartupQuestOverlayRecovery(")
+        val lockWait = mouseSource.indexOf("DRIVER_LOCK.tryLock(3_000L", consumerStart)
+        val issue = mouseSource.indexOf("permits.issueForFreshCapture(", consumerStart)
+        val dispatch = mouseSource.indexOf("dispatchStartupQuestOverlayRecoveryClick(", issue)
+        assertTrue(consumerStart >= 0 && lockWait > consumerStart && issue > lockWait && dispatch > issue,
+            "production must mint the short-lived permit under the input lock, immediately before its consumer")
+    }
+
     private fun observation(
         nowMs: Long = 10_000L,
         captureAtMs: Long = 9_900L,

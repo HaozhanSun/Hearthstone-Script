@@ -94,6 +94,19 @@ internal class StartupQuestOverlayDismissPermitStore(
         return Permit(pid, window, point.x, point.y, nowMs, nonce.incrementAndGet()).also(current::set)
     }
 
+    /** Mint the one-use capability only after input serialization, from a still-fresh trusted capture. */
+    fun issueForFreshCapture(
+        pid: Long,
+        window: String,
+        point: Point,
+        nowMs: Long,
+        captureAgeMs: Long,
+        captureTrusted: Boolean,
+    ): Permit? {
+        if (!captureTrusted || captureAgeMs !in 0..StartupQuestOverlayDismissPolicy.MAX_CAPTURE_AGE_MS) return null
+        return issue(pid, window, point, nowMs)
+    }
+
     fun isValid(permit: Permit?, pid: Long?, window: String?, point: Point, nowMs: Long): Boolean {
         if (permit == null || current.get() !== permit) return false
         return permit.pid == pid && permit.window == window && permit.x == point.x && permit.y == point.y &&
