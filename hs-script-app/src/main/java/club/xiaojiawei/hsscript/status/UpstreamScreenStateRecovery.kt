@@ -5125,11 +5125,44 @@ object UpstreamScreenStateRecovery {
                 // reconnect click and do not enter any credential/login flow.
                 Mode.recover(ModeEnum.LOGIN, "visible-reconnect-failure", enterStrategy = false)
                 EXTRA_THREAD_POOL.schedule({
-                    if (WorkTimeListener.working && !PauseStatus.isPause && !WarEx.inWar) {
-                        LoginModeStrategy.RECONNECT_RECOVERY_EXIT_RECT.lClick(false)
-                        log.warn { "SCREEN_RECOVERY_APPLIED screen=RECONNECT_FAILURE action=DISMISS_RECOVERY_DIALOG" }
+                    val terminalGuard = MandatoryRankSurrenderGuard
+                    val terminalCleanupPending = terminalGuard.isTerminalCleanupPending()
+                    val terminalCleanupCapability = terminalGuard.existingTerminalCleanupCapability()
+                    val reprobeRequested = ReconnectFailureDismissalConsumer.dismissAndRequestFreshProbe(
+                        working = WorkTimeListener.working,
+                        paused = PauseStatus.isPause,
+                        inWar = WarEx.inWar,
+                        exactFreshFailureCapture = detection.kind == ScreenKind.RECONNECT_FAILURE &&
+                            detection.confidence >= 90 && detection.evidence == "reconnect-failure-text",
+                        terminalCleanupPending = terminalCleanupPending,
+                        terminalCleanupCapabilityValid = terminalGuard
+                            .isTerminalCleanupCapabilityValid(terminalCleanupCapability),
+                        dismissDialog = { cleanupAuthorized ->
+                            if (cleanupAuthorized) {
+                                MouseUtil.leftButtonClickForRecovery(
+                                    LoginModeStrategy.RECONNECT_RECOVERY_EXIT_RECT.getClickPos(),
+                                    terminalCleanupCapability = terminalCleanupCapability,
+                                )
+                            } else {
+                                LoginModeStrategy.RECONNECT_RECOVERY_EXIT_RECT.lClick(false)
+                            }
+                        },
+                        // The result worker may have stopped on the reconnect
+                        // modal. Re-capture this same client after dismissal so
+                        // a fresh deck-selection proof can release terminal
+                        // cleanup; the reprobe itself grants no queue input.
+                        requestFreshProbe = { ScreenStateRecovery.scheduleFreshStartupScreenReprobe() },
+                    )
+                    if (reprobeRequested) {
+                        log.warn {
+                            "SCREEN_RECOVERY_APPLIED screen=RECONNECT_FAILURE action=DISMISS_RECOVERY_DIALOG " +
+                                "inputAccepted=true postDismiss=FRESH_AUTHORIZED_CAPTURE_ONLY"
+                        }
                     } else {
-                        log.info { "SCREEN_RECOVERY_RECONNECT_FAILURE_SKIPPED reason=state-changed" }
+                        log.info {
+                            "SCREEN_RECOVERY_RECONNECT_FAILURE_SKIPPED reason=dispatch-or-authority-rejected " +
+                                "terminalCleanupPending=$terminalCleanupPending inputAccepted=false probeRequested=false"
+                        }
                     }
                 }, 300, TimeUnit.MILLISECONDS)
             }
