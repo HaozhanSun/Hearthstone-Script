@@ -106,8 +106,11 @@ class MainController : MainView() {
     }
 
     internal fun betaControlHideLog(): Boolean {
-        accordion.expandedPane = null
-        return true
+        // Keep the main control pane visible when the log is hidden.  Leaving
+        // every Accordion pane collapsed makes the window body blank and hides
+        // the footer/version text that is owned by the control pane.
+        accordion.expandedPane = titledPaneControl
+        return accordion.expandedPane === titledPaneControl
     }
 
     internal fun betaControlOpenSettings(): Boolean = runCatching {

@@ -8,6 +8,29 @@ import java.nio.file.Path
 class MainLayoutTest {
 
     @Test
+    fun `hiding log keeps control pane and footer visible`() {
+        val fxmlUrl = requireNotNull(MainLayoutTest::class.java.getResource("/fxml/main.fxml"))
+        val fxmlPath = Path.of(fxmlUrl.toURI())
+        val fxml = Files.readString(fxmlPath)
+        val controlStart = fxml.indexOf("<TitledPane text=\"控制\"")
+        val logStart = fxml.indexOf("<TitledPane text=\"日志\"")
+        val footerStart = fxml.indexOf("fx:id=\"versionText\"")
+        assertTrue(controlStart >= 0)
+        assertTrue(logStart > controlStart)
+        assertTrue(footerStart in (controlStart + 1) until logStart,
+            "version footer must remain inside the control pane")
+
+        val appModuleRoot = fxmlPath.parent.parent.parent.parent
+        val controller = Files.readString(
+            appModuleRoot.resolve("src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt"),
+        )
+        assertTrue(controller.contains("accordion.expandedPane = titledPaneControl"),
+            "HideLog must leave the control pane expanded")
+        assertTrue(controller.contains("return accordion.expandedPane === titledPaneControl"),
+            "HideLog must read back the visible pane")
+    }
+
+    @Test
     fun `log pane places shared telemetry above a resizable log stream`() {
         val fxmlUrl = requireNotNull(MainLayoutTest::class.java.getResource("/fxml/main.fxml"))
         val fxmlPath = Path.of(fxmlUrl.toURI())
