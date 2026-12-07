@@ -13,6 +13,7 @@ import club.xiaojiawei.hsscriptcardsdk.mcts.MonteCarloTreeNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Offline regressions for Pirate Warrior issues #16, #17 and #18. */
@@ -230,6 +231,37 @@ class PirateWarriorIssues16To18Test {
         assertFalse(PirateWarriorMctsModel.isDeferredAction(action, war))
         assertFalse(PirateWarriorMctsModel.shouldDefer(mate, war))
         assertTrue(PirateWarriorMctsModel.actionPrior(action, war) > 0.0)
+    }
+
+    @Test
+    fun `frontline axe deferral diagnostic identifies weapon replacement only when equipped`() {
+        val equippedWar = testWar(mana = 4)
+        val equippedAxe = card("BAR_844", "frontline-axe-equipped", CardTypeEnum.WEAPON, attack = 3).apply {
+            cost = 4
+        }
+        val equippedWeapon = card("OG_058", "rusty-hook-equipped", CardTypeEnum.WEAPON, attack = 2)
+        equippedWar.addCard(equippedAxe, equippedWar.me.handArea)
+        equippedWar.addCard(equippedWeapon, equippedWar.me.playArea)
+
+        assertTrue(PirateWarriorMctsModel.shouldDefer(equippedAxe, equippedWar))
+        assertEquals(
+            "weapon-replacement-deferred-equipped",
+            PirateWarriorMctsModel.cardDeferralReason(equippedAxe, equippedWar),
+        )
+        val root = MonteCarloTreeNode(equippedWar, InitAction, testArg())
+        val scan = root.rootActionScan.single {
+            it["cardId"] == "BAR_844" && it["outcome"] == "FILTERED"
+        }
+        assertEquals("weapon-replacement-deferred-equipped", scan["reason"])
+
+        val clearWar = testWar(mana = 4)
+        val clearAxe = card("BAR_844", "frontline-axe-clear", CardTypeEnum.WEAPON, attack = 3).apply {
+            cost = 4
+        }
+        clearWar.addCard(clearAxe, clearWar.me.handArea)
+
+        assertFalse(PirateWarriorMctsModel.shouldDefer(clearAxe, clearWar))
+        assertNull(PirateWarriorMctsModel.cardDeferralReason(clearAxe, clearWar))
     }
 
     @Test

@@ -57,6 +57,13 @@ interface MctsDecisionModel {
     /** A soft timing rule. Returning true removes a card from this node. */
     fun shouldDefer(card: Card, war: War): Boolean = false
 
+    /**
+     * Optional stable diagnostic for a card that [shouldDefer] removes.
+     * Implementations must return null unless they also return true from
+     * [shouldDefer]; the value is telemetry only and never changes legality.
+     */
+    fun cardDeferralReason(card: Card, war: War): String? = null
+
     /** Whether a card with no parsed action may use the generic opaque action. */
     fun canCreateOpaqueAction(card: Card, war: War): Boolean = false
 

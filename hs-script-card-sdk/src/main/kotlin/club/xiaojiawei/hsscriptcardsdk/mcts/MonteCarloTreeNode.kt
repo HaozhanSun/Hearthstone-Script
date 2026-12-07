@@ -201,6 +201,12 @@ class MonteCarloTreeNode(
                 val shouldDefer = arg.decisionModel?.shouldDefer(card, war)
                     ?: CardTimingPolicy.shouldDefer(card, war)
                 if (shouldDefer) {
+                    val deferralReason = arg.decisionModel?.cardDeferralReason(card, war)
+                        ?: if (CardTimingPolicy.isEndOfTurnCostReductionCard(card)) {
+                            "dynamic-cost-reduction-deferred"
+                        } else {
+                            "decision-model-should-defer"
+                        }
                     // Deferral is a timing preference, not a legality bypass.
                     // In particular, a dynamic-cost card must not be put back
                     // into the root action set while it is still unaffordable;
@@ -233,12 +239,12 @@ class MonteCarloTreeNode(
                             },
                         )
                     }
-                    scanCard(card, "FILTERED", "decision-model-should-defer")
+                    scanCard(card, "FILTERED", deferralReason)
                     if (parent == null && arg.debugName.isNotBlank()) {
                         log.info {
                             "MCTS_DEBUG_ACTION_FILTER strategy=${arg.debugName} " +
                                 "action=打出(${card.cardId.ifBlank { card.entityName }}) " +
-                                "reason=动态减费牌延后，先完成其他手牌动作和攻击"
+                                "reason=$deferralReason"
                         }
                     }
                     continue

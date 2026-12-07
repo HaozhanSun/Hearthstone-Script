@@ -626,6 +626,13 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         return false
     }
 
+    override fun cardDeferralReason(card: Card, war: War): String? =
+        if (isWeaponEquipCard(card) && hasEquippedWeapon(war)) {
+            "weapon-replacement-deferred-equipped"
+        } else {
+            null
+        }
+
     /**
      * The Juggernaut (`SW_028t6`) equips a random Warrior weapon at turn
      * start. Hearthstone keeps an existing weapon; it must not be modeled as

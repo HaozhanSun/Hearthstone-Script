@@ -219,7 +219,13 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             val shouldDefer = model?.shouldDefer(card, war)
                 ?: CardTimingPolicy.shouldDefer(card, war)
             if (shouldDefer) {
-                decision(mapOf("kind" to "HAND_CARD", "cardId" to card.cardId, "entityId" to card.entityId, "outcome" to "FILTERED", "reason" to "decision-model-should-defer"))
+                val deferralReason = model?.cardDeferralReason(card, war)
+                    ?: if (CardTimingPolicy.isEndOfTurnCostReductionCard(card)) {
+                        "dynamic-cost-reduction-deferred"
+                    } else {
+                        "decision-model-should-defer"
+                    }
+                decision(mapOf("kind" to "HAND_CARD", "cardId" to card.cardId, "entityId" to card.entityId, "outcome" to "FILTERED", "reason" to deferralReason))
                 return@forEach
             }
             val parsedResult = runCatching { card.action.generatePlayActions(war, me) }
