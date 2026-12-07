@@ -35,6 +35,10 @@ object MctsOperatorDiagnostics {
         "cannot-attack", "cannot-power", "deferred-card-insufficient-mana",
         "deferred-card-board-full", "deferred-card-currently-unplayable",
     )
+    private val identityRecognitionCauses = setOf("ID_ONLY", "UNKNOWN_CARD_ID", "UNCERTAIN")
+    private val identitySnapshotCauses = setOf(
+        "UNKNOWN_ENTITY_NAME", "UNKNOWN_CARD_TYPE", "INVALID_CARD_TYPE", "MISSING_CARD_ID",
+    )
 
     fun fromRootScan(rows: List<Map<String, Any?>>): List<MctsOperatorWarning> {
         data class Entry(
@@ -63,7 +67,11 @@ object MctsOperatorDiagnostics {
                     val item = entry(row["cardId"].toStringOrEmpty(), row["entityId"].toStringOrEmpty(),
                         row["identityName"]?.toString()?.takeIf(String::isNotBlank)
                             ?: row["name"].toStringOrEmpty())
-                    if (incomplete) item.identityIncomplete = true
+                    if (incomplete) {
+                        item.identityIncomplete = true
+                        if (recognition in identityRecognitionCauses) item.reasons.add(recognition)
+                        if (status in identitySnapshotCauses) item.reasons.add(status)
+                    }
                 }
                 "ACTION_FILTER" -> {
                     val actionClass = row["actionClass"]?.toString().orEmpty()

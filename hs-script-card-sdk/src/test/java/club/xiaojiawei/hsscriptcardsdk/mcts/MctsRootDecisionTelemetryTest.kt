@@ -45,6 +45,11 @@ class MctsRootDecisionTelemetryTest {
         val warnings = MctsOperatorDiagnostics.fromRootScan(node.rootActionScan)
         assertEquals(1, warnings.size)
         assertTrue(warnings.single().identityIncomplete)
+        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warnings.single().reasonCodes)
+        assertEquals(
+            listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
+            warnings.single().toRecord()["reasonCodes"],
+        )
         assertFalse(warnings.single().toUiLine().contains("VAC_938"))
         assertFalse(warnings.single().toUiLine().contains("entity-vac-938"))
 
@@ -55,6 +60,62 @@ class MctsRootDecisionTelemetryTest {
         assertTrue(deduper.shouldEmit(war.startTime.toString(), otherEntity))
         assertTrue(deduper.shouldEmit("next-game", warnings.single()))
         assertFalse(deduper.shouldEmit("next-game", warnings.single()))
+    }
+
+    @Test
+    fun `database display name does not erase incomplete authoritative hand identity`() {
+        val warning = MctsOperatorDiagnostics.fromRootScan(
+            listOf(
+                mapOf(
+                    "kind" to "HAND_CARD",
+                    "cardId" to "GDB_320",
+                    "entityId" to "entity-34",
+                    "name" to "艾瑞达蛮兵",
+                    "identityName" to "艾瑞达蛮兵",
+                    "recognition" to "ID_ONLY",
+                    "snapshotStatus" to "UNKNOWN_ENTITY_NAME",
+                ),
+            ),
+        ).single()
+
+        assertEquals("艾瑞达蛮兵", warning.cardName)
+        assertTrue(warning.identityIncomplete)
+        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warning.reasonCodes)
+        assertEquals(true, warning.toRecord()["identityIncomplete"])
+    }
+
+    @Test
+    fun `identity causes are allowlisted from root scan recognition and snapshot status`() {
+        val warnings = MctsOperatorDiagnostics.fromRootScan(
+            listOf(
+                mapOf(
+                    "kind" to "HAND_CARD", "cardId" to "GDB_320", "entityId" to "e1",
+                    "name" to "艾瑞达蛮兵", "recognition" to "ID_ONLY",
+                    "snapshotStatus" to "UNKNOWN_ENTITY_NAME",
+                ),
+                mapOf(
+                    "kind" to "HAND_CARD", "cardId" to "INVALID", "entityId" to "e2",
+                    "name" to "测试牌", "recognition" to "IDENTIFIED",
+                    "snapshotStatus" to "INVALID_CARD_TYPE",
+                ),
+                mapOf(
+                    "kind" to "HAND_CARD", "cardId" to "", "entityId" to "e3",
+                    "name" to "未知卡牌", "recognition" to "UNKNOWN_CARD_ID",
+                    "snapshotStatus" to "MISSING_CARD_ID",
+                ),
+                mapOf(
+                    "kind" to "HAND_CARD", "cardId" to "UNTRUSTED", "entityId" to "e4",
+                    "name" to "测试牌", "recognition" to "UNRECOGNIZED_VENDOR_TOKEN",
+                    "snapshotStatus" to "UNRECOGNIZED_VENDOR_STATUS",
+                ),
+            ),
+        )
+
+        assertEquals(3, warnings.size)
+        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warnings[0].reasonCodes)
+        assertEquals(listOf("INVALID_CARD_TYPE"), warnings[1].reasonCodes)
+        assertEquals(listOf("UNKNOWN_CARD_ID", "MISSING_CARD_ID"), warnings[2].reasonCodes)
+        assertFalse(warnings.any { it.cardId == "UNTRUSTED" })
     }
 
     @Test
@@ -146,9 +207,15 @@ class MctsRootDecisionTelemetryTest {
             assertTrue(result.isNotEmpty())
             assertEquals("GLOBAL_TURN_PLAN", explanation?.selectionMode)
             assertEquals("LOWER_GLOBAL_PLAN_COMPARATOR_RANK", explanation?.runnerUpReasonCode)
-            assertTrue(explanation?.operatorWarnings.orEmpty().any {
-                it.entityId == "entity-vac-938-global" && it.identityIncomplete
-            })
+            val identityWarning = explanation?.operatorWarnings.orEmpty().single {
+                it.entityId == "entity-vac-938-global"
+            }
+            assertTrue(identityWarning.identityIncomplete)
+            assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), identityWarning.reasonCodes)
+            assertEquals(
+                listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
+                identityWarning.toRecord()["reasonCodes"],
+            )
             val replay = rootDir.walkTopDown().first { it.name == "decisions.jsonl" }.readLines()
             val summary = replay.first { it.contains("\"event\":\"root_decision_summary\"") }
             val selectedActionId = Regex("\\\"selectedActionId\\\":\\\"([^\\\"]+)\\\"")

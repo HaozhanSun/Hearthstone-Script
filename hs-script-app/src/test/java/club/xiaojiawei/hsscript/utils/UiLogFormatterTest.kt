@@ -87,7 +87,8 @@ class UiLogFormatterTest {
     @Test
     fun `Beta MCTS operator warnings render Chinese without machine identifiers`() {
         val identity = UiLogFormatter.format(
-            "MCTS_OPERATOR_WARNING name=未识别卡牌 kind=IDENTITY reason=unknown " +
+            "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=IDENTITY_FILTERED " +
+                "reason=ID_ONLY,UNKNOWN_ENTITY_NAME,INVALID_CARD_TYPE,MISSING_CARD_ID " +
                 "cardId=VAC_938 entityId=entity-123 decisionId=decision-456",
         )
         assertEquals("识别信息不完整：无法确认一张手牌，策略采用保守处理。", identity)
@@ -95,6 +96,10 @@ class UiLogFormatterTest {
         assertFalse(identity.contains("VAC_938"))
         assertFalse(identity.contains("entity-123"))
         assertFalse(identity.contains("decision-456"))
+        assertFalse(identity.contains("ID_ONLY"))
+        assertFalse(identity.contains("UNKNOWN_ENTITY_NAME"))
+        assertFalse(identity.contains("INVALID_CARD_TYPE"))
+        assertFalse(identity.contains("MISSING_CARD_ID"))
 
         val filtered = UiLogFormatter.format(
             "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=FILTERED_PLAY " +
