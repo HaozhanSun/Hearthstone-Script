@@ -2326,6 +2326,7 @@ object GameUtil {
                     val observation = ScreenStateRecovery.observeResultScreenForRecovery(
                         firstTerminalProbe = probe == 1,
                         afterAcceptedClick = afterAcceptedClick,
+                        resultProbeNumber = probe,
                     )
                     if (afterAcceptedClick && observation.ocrSkippedForFreshTransition) {
                         afterAcceptedClickProbePending.compareAndSet(true, false)

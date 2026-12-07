@@ -82,6 +82,24 @@ internal object ResultPageEvidencePolicy {
         modalVisible: Boolean,
     ): Boolean = terminalProofValid && captureAuthorized && !continueControlVisible &&
         (!modalVisible || afterAcceptedClick)
+
+    /**
+     * During the first bounded post-terminal probes, an uncertain Continue
+     * band is still a transition frame. Deferring its exact-label OCR saves
+     * seconds without authorizing input: the returned observation remains
+     * UNKNOWN with Continue hidden, and the later probe must still prove the
+     * result visually or by the exact ROI label.
+     */
+    fun shouldDeferUnconfirmedFastVisualOcr(
+        probeNumber: Int,
+        afterAcceptedClick: Boolean,
+        terminalProofValid: Boolean,
+        captureAuthorized: Boolean,
+        resultVisible: Boolean?,
+        rankProgressVisible: Boolean,
+        continueControlVisible: Boolean,
+    ): Boolean = probeNumber in 1..4 && !afterAcceptedClick && terminalProofValid &&
+        captureAuthorized && resultVisible == null && !rankProgressVisible && continueControlVisible
     private val outcomeTerms = listOf(
         "胜利", "胜出", "失败", "败北", "战败", "本局结果", "对战结束", "游戏结束",
         "victory", "defeat", "game over", "match over", "you win", "you lose",
@@ -176,11 +194,21 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.40..0.42 &&
             centerDarkRatio in 0.24..0.27 &&
             bannerWarmRatio in 0.45..0.48
+        // v4.16.940's first fresh Victory frame (15:48:09) rendered a nearly
+        // monochrome Continue band while the result plaque remained visible.
+        // The production BufferedImage replay measures continue=.04046,
+        // bannerLowSaturation=.37570, centerDark=.18622, bannerWarm=.47880.
+        // Keep this transition crop independently measured;
+        // it only enters the terminal observer and never grants generic input.
+        val liveCasualGoldVictoryV940TransitionVariant = continueGrayLightRatio in 0.039..0.042 &&
+            bannerLowSaturationRatio in 0.36..0.39 &&
+            centerDarkRatio in 0.17..0.20 &&
+            bannerWarmRatio in 0.47..0.50
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
             liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant ||
             liveCasualGoldVictoryAlternateBoardVariant || liveCasualGoldVictoryAlternateAnimationVariant ||
             liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant ||
-            liveCasualGoldVictoryV938Variant
+            liveCasualGoldVictoryV938Variant || liveCasualGoldVictoryV940TransitionVariant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay

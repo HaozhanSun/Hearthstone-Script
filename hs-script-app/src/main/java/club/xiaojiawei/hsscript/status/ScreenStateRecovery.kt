@@ -2838,9 +2838,14 @@ object ScreenStateRecovery {
     internal fun observeResultScreenForRecovery(
         firstTerminalProbe: Boolean = false,
         afterAcceptedClick: Boolean = false,
+        resultProbeNumber: Int = 0,
     ): ResultScreenObservation {
         val token = ScreenRecoveryRuntime.tokenOrNull()
-            ?: return UpstreamScreenStateRecovery.observeResultScreenForRecovery(firstTerminalProbe, afterAcceptedClick)
+            ?: return UpstreamScreenStateRecovery.observeResultScreenForRecovery(
+                firstTerminalProbe,
+                afterAcceptedClick,
+                resultProbeNumber,
+            )
         val probeId = ResultScreenProbeTelemetry.nextProbeId()
         val probeStartedAt = System.nanoTime()
         var windowResolveMs = 0L
@@ -2973,6 +2978,28 @@ object ScreenStateRecovery {
             if (fastVisual != null) {
                 decisionMs = ResultScreenProbeTelemetry.elapsedMs(visualDecisionStartedAt)
                 decisionPath = "FAST_VISUAL"
+                if (ResultPageEvidencePolicy.shouldDeferUnconfirmedFastVisualOcr(
+                        probeNumber = resultProbeNumber,
+                        afterAcceptedClick = afterAcceptedClick,
+                        terminalProofValid = true,
+                        captureAuthorized = true,
+                        resultVisible = fastVisual.resultVisible,
+                        rankProgressVisible = fastVisual.rankProgressVisible,
+                        continueControlVisible = fastVisual.continueControlVisible,
+                    )
+                ) {
+                    decisionPath = "FAST_VISUAL_CONTINUE_OCR_DEFERRED"
+                    log.info {
+                        "SCREEN_RECOVERY_RESULT_OCR_SKIPPED reason=bounded-pre-result-transition " +
+                            "probe=$resultProbeNumber continueBand=true action=WAIT_FOR_FRESH_CAPTURE input=NONE"
+                    }
+                    return@runCatching report(ResultScreenObservation(
+                        resultVisible = null,
+                        captureAuthorized = true,
+                        continueControlVisible = false,
+                        capturedAtNanos = capture.capturedAtNanos,
+                    ))
+                }
                 val exactContinueLabel = if (fastVisual.resultVisible == true || fastVisual.rankProgressVisible) {
                     false
                 } else {
