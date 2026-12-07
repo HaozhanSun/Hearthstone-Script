@@ -49,8 +49,8 @@ class StandardCannonWarriorStrategyTest {
         assertTrue(HsMCTSDeckStrategy().name().endsWith("V1.1"))
         assertTrue(HsOnlyFaceDeckStrategy().name().endsWith("V1.1"))
         assertTrue(HsElementalMageMctsDeckStrategy().name().startsWith("元素法 V1.5 · build "))
-        assertTrue(HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V3.0 · build "))
-        assertTrue(HsPirateWarriorMctsDeckStrategy().name().startsWith("海盗战 V3.0 · build "))
+        assertTrue(HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V3.1 · build "))
+        assertTrue(HsPirateWarriorMctsDeckStrategy().name().startsWith("海盗战 V3.1 · build "))
         assertTrue(HsStandardCannonWarriorMctsDeckStrategy().description().contains("发现选择规则 V1.1"))
 
         val registeredMctsStrategies = setOf(

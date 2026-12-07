@@ -36,14 +36,14 @@ class WildOnlyMctsStrategyModeTest {
             true,
             HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().contains(revision),
         )
-        assertEquals("3.0", PirateMctsStrategyVersion.REVISION)
+        assertEquals("3.1", PirateMctsStrategyVersion.REVISION)
         assertEquals(
             true,
-            HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V3.0 · build "),
+            HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V3.1 · build "),
         )
         assertEquals(
             true,
-            HsPirateWarriorMctsDeckStrategy().name().startsWith("海盗战 V3.0 · build "),
+            HsPirateWarriorMctsDeckStrategy().name().startsWith("海盗战 V3.1 · build "),
         )
     }
 

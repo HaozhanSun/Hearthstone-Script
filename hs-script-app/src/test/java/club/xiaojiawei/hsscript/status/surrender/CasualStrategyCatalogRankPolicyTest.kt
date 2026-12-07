@@ -28,6 +28,13 @@ class CasualStrategyCatalogRankPolicyTest {
         assertEquals(expectedIds, catalog[RunModeEnum.WILD].orEmpty().map { it.id() }.toSet())
         assertTrue(catalog[RunModeEnum.STANDARD].orEmpty().isEmpty())
         assertTrue(catalog[RunModeEnum.PRACTICE].orEmpty().isEmpty())
+
+        val runtimePirateWarrior = catalog[RunModeEnum.CASUAL].orEmpty()
+            .single { it.id() == HsPirateWarriorMctsDeckStrategy().id() }
+        assertTrue(
+            runtimePirateWarrior.name().startsWith("海盗战 V3.1 · build "),
+            "the runtime Casual strategy dropdown must expose the bumped Pirate Warrior revision",
+        )
     }
 
     @Test
