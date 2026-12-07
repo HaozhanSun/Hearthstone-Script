@@ -147,6 +147,15 @@ class MonteCarloTreeNode(
                     "type" to card.cardType.name,
                     "snapshotStatus" to snapshotStatus.name,
                     "cost" to card.cost,
+                    "attack" to card.atc,
+                    "health" to card.health,
+                    "durability" to card.durability,
+                    "damage" to card.damage,
+                    "remainingDurability" to if (card.cardType === CardTypeEnum.WEAPON) {
+                        (card.durability - card.damage).coerceAtLeast(0)
+                    } else {
+                        null
+                    },
                     "mana" to war.me.usableResource,
                     "uncertain" to card.isUncertain,
                     "recognition" to when {

@@ -257,6 +257,10 @@ class PirateWarriorIssues16To18Test {
             it["cardId"] == "BAR_844"
         }
         assertTrue(scan["outcome"] != "FILTERED")
+        assertEquals(3, scan["attack"])
+        assertEquals(3, scan["durability"])
+        assertEquals(0, scan["damage"])
+        assertEquals(3, scan["remainingDurability"])
 
         val strongerWar = testWar(mana = 4)
         val strongerAxe = card("BAR_844", "frontline-axe-stronger-existing", CardTypeEnum.WEAPON, attack = 3).apply {

@@ -241,7 +241,13 @@ object MctsReplayTrace {
         "cost" to card.cost,
         "attack" to card.atc,
         "health" to card.health,
+        "durability" to card.durability,
         "damage" to card.damage,
+        "remainingDurability" to if (card.cardType === CardTypeEnum.WEAPON) {
+            (card.durability - card.damage).coerceAtLeast(0)
+        } else {
+            null
+        },
         "type" to card.cardType.name,
         "exhausted" to card.isExhausted,
         "uncertain" to card.isUncertain,
