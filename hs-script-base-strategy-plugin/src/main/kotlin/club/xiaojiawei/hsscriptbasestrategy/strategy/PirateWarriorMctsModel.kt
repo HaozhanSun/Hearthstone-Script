@@ -264,7 +264,11 @@ object PirateWarriorMctsModel : MctsDecisionModel {
             return PirateConditionalDamageSpellPolicy.softPrior(action, war)
         }
         if (action is PlayAction && isWeaponEquipCard(card)) {
-            return if (hasEquippedWeapon(war)) -1_000.0 else 22.0
+            return when {
+                !hasEquippedWeapon(war) -> 22.0
+                isProfitableWeaponReplacement(card, war) -> 22.0
+                else -> -1_000.0
+            }
         }
 
         val otherPirates = otherPirates(war, card)
@@ -465,7 +469,7 @@ object PirateWarriorMctsModel : MctsDecisionModel {
 
         val creator = action.creator
         if (creator != null && action is PlayAction && isWeaponEquipCard(creator)) {
-            return !hasEquippedWeapon(war)
+            return !hasEquippedWeapon(war) || isProfitableWeaponReplacement(creator, war)
         }
         if (creator != null && action is PlayAction && isCard(creator, BATTLEFIELD) &&
             friendlyMinionCount(war) < 2
@@ -510,7 +514,7 @@ object PirateWarriorMctsModel : MctsDecisionModel {
 
         val creator = action.creator
         if (action is PlayAction && creator != null && isWeaponEquipCard(creator)) {
-            return hasEquippedWeapon(war)
+            return hasEquippedWeapon(war) && !isProfitableWeaponReplacement(creator, war)
         }
         if (PirateAttackOrderPolicy.shouldDeferNuLingNagaAttack(action, war)) return true
         if (PirateAttackOrderPolicy.shouldDeferAdrenalineFiendAttack(action, war)) return true
@@ -569,8 +573,9 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         if (PirateHeroAttackTargetPolicy.isHeroAttackBlockedByUnkillableTaunt(action, war)) {
             return "TAUNT_BLOCKED reason=hero-cannot-kill-and-face-illegal"
         }
-        if (action is PlayAction && action.creator?.let(::isWeaponEquipCard) == true &&
-            hasEquippedWeapon(war)
+        val creator = action.creator
+        if (action is PlayAction && creator != null && isWeaponEquipCard(creator) &&
+            hasEquippedWeapon(war) && !isProfitableWeaponReplacement(creator, war)
         ) {
             return "weapon-equip-card-blocked-while-weapon-equipped"
         }
@@ -598,7 +603,6 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         ) {
             return "frontline-axe-attack-deferred-behind-other-action"
         }
-        val creator = action.creator
         if (action is PlayAction && creator?.let { isCard(it, RAGEWING) } == true &&
             (CardTimingPolicy.shouldDefer(creator, war) || hasOtherPlayableAction(war, creator))
         ) {
@@ -608,12 +612,13 @@ object PirateWarriorMctsModel : MctsDecisionModel {
     }
 
     /**
-     * Do not expose a weapon-equipping hand card while another weapon is
-     * still equipped. This catches Enzo's First Mate even though it is a
-     * MINION rather than a WEAPON card.
+     * Keep weapon-equipping hand cards out while another weapon is equipped,
+     * except for the typed, fully-observed Frontline Axe replacement case.
+     * This still catches Enzo's First Mate even though it is a MINION rather
+     * than a WEAPON card.
      */
     override fun shouldDefer(card: Card, war: War): Boolean {
-        if (isWeaponEquipCard(card) && hasEquippedWeapon(war)) return true
+        if (isWeaponEquipCard(card) && hasEquippedWeapon(war) && !isProfitableWeaponReplacement(card, war)) return true
 
         // This card must be a last-resort play.  Applying the rule here, at
         // the hand-scan boundary, is important: the later attack/power phase
@@ -627,7 +632,7 @@ object PirateWarriorMctsModel : MctsDecisionModel {
     }
 
     override fun cardDeferralReason(card: Card, war: War): String? =
-        if (isWeaponEquipCard(card) && hasEquippedWeapon(war)) {
+        if (isWeaponEquipCard(card) && hasEquippedWeapon(war) && !isProfitableWeaponReplacement(card, war)) {
             "weapon-replacement-deferred-equipped"
         } else {
             null
@@ -1148,6 +1153,25 @@ object PirateWarriorMctsModel : MctsDecisionModel {
     private fun hasWeapon(war: War): Boolean = war.me.playArea.weapon?.isAlive() == true
 
     private fun hasEquippedWeapon(war: War): Boolean = war.me.playArea.weapon != null
+
+    /**
+     * A weapon replacement is safe only for the verified Frontline Axe line.
+     * The old broad veto remains for First Mate and every other weapon because
+     * their replacement value is not represented by a comparable typed state.
+     * Require complete positive stats and strict attack improvement; remaining
+     * durability must not decrease. Unknown/equal/weaker states fail closed.
+     */
+    private fun isProfitableWeaponReplacement(card: Card, war: War): Boolean {
+        if (!isCard(card, FRONTLINE_AXE)) return false
+        val equipped = war.me.playArea.weapon ?: return false
+        val replacementAttack = card.atc
+        val equippedAttack = equipped.atc
+        val replacementDurability = card.durability - card.damage
+        val equippedDurability = equipped.durability - equipped.damage
+        return replacementAttack > 0 && equippedAttack > 0 &&
+            replacementDurability > 0 && equippedDurability > 0 &&
+            replacementAttack > equippedAttack && replacementDurability >= equippedDurability
+    }
 
     private fun isWeaponEquipCard(card: Card): Boolean =
         card.cardType === CardTypeEnum.WEAPON || isCard(card, NZOTHS_FIRST_MATE)

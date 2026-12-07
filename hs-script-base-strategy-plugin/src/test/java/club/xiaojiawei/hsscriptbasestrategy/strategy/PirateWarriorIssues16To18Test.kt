@@ -5,6 +5,7 @@ import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.InitAction
 import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
+import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardRaceEnum
@@ -234,29 +235,63 @@ class PirateWarriorIssues16To18Test {
     }
 
     @Test
-    fun `frontline axe deferral diagnostic identifies weapon replacement only when equipped`() {
+    fun `frontline axe replaces only a provably weaker equipped weapon`() {
         val equippedWar = testWar(mana = 4)
         val equippedAxe = card("BAR_844", "frontline-axe-equipped", CardTypeEnum.WEAPON, attack = 3).apply {
             cost = 4
+            durability = 3
         }
-        val equippedWeapon = card("OG_058", "rusty-hook-equipped", CardTypeEnum.WEAPON, attack = 2)
+        val equippedWeapon = card("OG_058", "rusty-hook-equipped", CardTypeEnum.WEAPON, attack = 1).apply {
+            durability = 3
+            damage = 1
+        }
         equippedWar.addCard(equippedAxe, equippedWar.me.handArea)
         equippedWar.addCard(equippedWeapon, equippedWar.me.playArea)
 
-        assertTrue(PirateWarriorMctsModel.shouldDefer(equippedAxe, equippedWar))
-        assertEquals(
-            "weapon-replacement-deferred-equipped",
-            PirateWarriorMctsModel.cardDeferralReason(equippedAxe, equippedWar),
-        )
+        assertFalse(PirateWarriorMctsModel.shouldDefer(equippedAxe, equippedWar))
+        assertNull(PirateWarriorMctsModel.cardDeferralReason(equippedAxe, equippedWar))
+        assertTrue(PirateWarriorMctsModel.isActionLegal(PlayAction({}, {}, equippedAxe), equippedWar))
+        assertTrue(PirateWarriorMctsModel.actionPrior(PlayAction({}, {}, equippedAxe), equippedWar) > 0.0)
         val root = MonteCarloTreeNode(equippedWar, InitAction, testArg())
         val scan = root.rootActionScan.single {
-            it["cardId"] == "BAR_844" && it["outcome"] == "FILTERED"
+            it["cardId"] == "BAR_844"
         }
-        assertEquals("weapon-replacement-deferred-equipped", scan["reason"])
+        assertTrue(scan["outcome"] != "FILTERED")
+
+        val strongerWar = testWar(mana = 4)
+        val strongerAxe = card("BAR_844", "frontline-axe-stronger-existing", CardTypeEnum.WEAPON, attack = 3).apply {
+            cost = 4
+            durability = 3
+        }
+        val strongerWeapon = card("STRONG_WEAPON", "stronger-equipped", CardTypeEnum.WEAPON, attack = 4).apply {
+            durability = 3
+        }
+        strongerWar.addCard(strongerAxe, strongerWar.me.handArea)
+        strongerWar.addCard(strongerWeapon, strongerWar.me.playArea)
+        assertTrue(PirateWarriorMctsModel.shouldDefer(strongerAxe, strongerWar))
+        assertEquals(
+            "weapon-replacement-deferred-equipped",
+            PirateWarriorMctsModel.cardDeferralReason(strongerAxe, strongerWar),
+        )
+
+        val unknownWar = testWar(mana = 4)
+        val unknownAxe = card("BAR_844", "frontline-axe-unknown-existing", CardTypeEnum.WEAPON, attack = 3).apply {
+            cost = 4
+            durability = 3
+        }
+        val unknownWeapon = card("UNKNOWN_WEAPON", "unknown-equipped", CardTypeEnum.WEAPON, attack = 1)
+        unknownWar.addCard(unknownAxe, unknownWar.me.handArea)
+        unknownWar.addCard(unknownWeapon, unknownWar.me.playArea)
+        assertTrue(PirateWarriorMctsModel.shouldDefer(unknownAxe, unknownWar))
+        assertEquals(
+            "weapon-replacement-deferred-equipped",
+            PirateWarriorMctsModel.cardDeferralReason(unknownAxe, unknownWar),
+        )
 
         val clearWar = testWar(mana = 4)
         val clearAxe = card("BAR_844", "frontline-axe-clear", CardTypeEnum.WEAPON, attack = 3).apply {
             cost = 4
+            durability = 3
         }
         clearWar.addCard(clearAxe, clearWar.me.handArea)
 
