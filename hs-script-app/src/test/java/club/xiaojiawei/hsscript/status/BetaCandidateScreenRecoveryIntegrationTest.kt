@@ -119,6 +119,98 @@ class BetaCandidateScreenRecoveryIntegrationTest {
         ).screen)
     }
 
+    @Test
+    fun `saved progress COMPLETE proof is not discarded by current session readiness and age survives capture loss`() {
+        val original = ScreenStateRecovery.FreshScreenObservation(
+            screen = "SAVED_PROGRESS_RESTART_REQUIRED",
+            mode = "CASUAL",
+            confidence = 100,
+            evidence = "saved-progress-modal-ocr",
+            pid = 41_020L,
+            hwnd = "hwnd-41020",
+            screenshot = "fresh-saved-progress-modal.png",
+            perceptualFingerprint = 0x41020L,
+            currentSessionReady = true,
+            noActiveMatchmakingEvidence = true,
+            hubModeChooserVisible = false,
+            modalVisible = true,
+            foregroundConfirmed = true,
+        )
+        val first = BetaScreenRecoveryService.candidateSnapshotForTest(
+            now = 0L,
+            observation = original,
+            rememberAuthorizedObservation = true,
+            authoritativeTerminalProof = true,
+            workingOverride = true,
+            pausedOverride = false,
+            inWarOverride = false,
+        ).copy(working = true, paused = false)
+        assertTrue(first.savedProgressRecoveryAuthorized)
+        val staleSessionOnly = BetaScreenRecoveryService.candidateSnapshotForTest(
+            now = 0L,
+            observation = original,
+            authoritativeTerminalProof = false,
+            workingOverride = true,
+            pausedOverride = false,
+            inWarOverride = false,
+        ).copy(working = true, paused = false)
+        assertEquals(
+            BetaCandidateScreenWatchdog.Action.DEFER_TERMINAL,
+            BetaCandidateScreenWatchdog().observe(staleSessionOnly).action,
+            "currentSessionReady alone is not terminal COMPLETE proof",
+        )
+
+        val watchdog = BetaCandidateScreenWatchdog()
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESET_IDENTITY, watchdog.observe(first).action)
+        val missing = BetaScreenRecoveryService.candidateSnapshotForTest(
+            now = 150_000L,
+            observation = null,
+            authoritativeTerminalProof = true,
+        ).copy(working = true, paused = false)
+        val uncertain = watchdog.observe(missing)
+        assertEquals(BetaCandidateScreenWatchdog.Action.WAIT_UNCERTAIN, uncertain.action)
+        assertEquals(150_000L, uncertain.stableForMs, "capture loss preserves elapsed age but cannot dispatch")
+
+        val replacementProcessCapture = original.copy(
+            pid = 41_021L,
+            hwnd = "hwnd-41021",
+            screenshot = "fresh-saved-progress-modal-after-process-loss.png",
+            perceptualFingerprint = 0x41021L,
+        )
+        val fresh = BetaScreenRecoveryService.candidateSnapshotForTest(
+            now = 160_000L,
+            observation = replacementProcessCapture,
+            authoritativeTerminalProof = true,
+            workingOverride = true,
+            pausedOverride = false,
+            inWarOverride = false,
+        ).copy(working = true, paused = false)
+        val due = watchdog.observe(fresh)
+        assertEquals(BetaCandidateScreenWatchdog.Action.RESTART, due.action)
+        assertEquals(160_000L, due.stableForMs)
+
+        val actions = mutableListOf<String>()
+        assertTrue(BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+            decision = due,
+            observation = replacementProcessCapture,
+            currentPid = replacementProcessCapture.pid,
+            currentHwnd = replacementProcessCapture.hwnd,
+            currentWindowVerified = true,
+            authoritativeTerminalProofOverride = true,
+            restartAction = { actions += "restart" },
+        ))
+        assertFalse(BetaScreenRecoveryService.dispatchCandidateRestartForTest(
+            decision = due,
+            observation = replacementProcessCapture.copy(screenshot = null),
+            currentPid = replacementProcessCapture.pid,
+            currentHwnd = replacementProcessCapture.hwnd,
+            currentWindowVerified = true,
+            authoritativeTerminalProofOverride = true,
+            restartAction = { actions += "stale-capture" },
+        ), "the elapsed timer does not authorize dispatch from a stale capture")
+        assertEquals(listOf("restart"), actions)
+    }
+
     @BeforeEach
     fun resetSharedTerminalStateBeforeTest() {
         resetSharedTerminalState()

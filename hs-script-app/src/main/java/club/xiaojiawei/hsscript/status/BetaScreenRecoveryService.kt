@@ -389,14 +389,20 @@ internal object BetaScreenRecoveryService {
         } else null
         val observation = rawObservation?.let { reconcileFreshCandidateObservation(it, now) }
         if (observation != null) {
-            val queueOrGame = observation.currentSessionReady ||
+            val savedProgressRecovery = observation.isSavedProgressRecoveryCandidate(
+                PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+            )
+            val queueOrGame = (observation.currentSessionReady && !savedProgressRecovery) ||
                 observation.screen.equals("MATCHMAKING", ignoreCase = true) ||
                 observation.screen.equals("GAMEPLAY", ignoreCase = true) ||
                 !observation.noActiveMatchmakingEvidence
             if (queueOrGame) {
                 lastCandidateAuthorizedObservation = null
                 lastCandidateAuthorizedObservationAtMs = 0L
-            } else if (observation.captureIdentityIsUsableForCandidate()) {
+            } else if (observation.captureIdentityIsUsableForCandidate(
+                    PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+                )
+            ) {
                 lastCandidateAuthorizedObservation = observation
                 lastCandidateAuthorizedObservationAtMs = now
             }
@@ -797,6 +803,10 @@ internal object BetaScreenRecoveryService {
     private fun candidateSnapshot(
         now: Long,
         observation: ScreenStateRecovery.FreshScreenObservation?,
+        authoritativeTerminalProofOverride: Boolean? = null,
+        workingOverride: Boolean? = null,
+        pausedOverride: Boolean? = null,
+        inWarOverride: Boolean? = null,
     ): BetaCandidateScreenWatchdog.Snapshot {
         val authorizedObservation = lastCandidateAuthorizedObservation
         // Both exact Event Quest visual paths are safe to retain across the
@@ -828,6 +838,16 @@ internal object BetaScreenRecoveryService {
         } else {
             null
         }
+        val authoritativeTerminalProof = authoritativeTerminalProofOverride
+            ?: PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence()
+        val savedProgressRecoveryAuthorized = effectiveObservation?.let {
+            it.isSavedProgressRecoveryCandidate(
+                authoritativeTerminalProof,
+                workingOverride,
+                pausedOverride,
+                inWarOverride,
+            ) && observation != null
+        } == true
         val preSessionHealthyRecoveryCandidate = observation != null &&
             !observation.currentSessionReady &&
             observation.noActiveMatchmakingEvidence &&
@@ -865,7 +885,8 @@ internal object BetaScreenRecoveryService {
                 (GameUtil.isTerminalGameState() || WarEx.war.currentPhase == WarPhaseEnum.GAME_OVER ||
                     PowerLogListener.hasVerifiedCurrentGameTerminalOutcome())) ||
                 hasAuthorizedTerminalVisualProof(effectiveObservation),
-            authoritativeTerminalProof = PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+            authoritativeTerminalProof = authoritativeTerminalProof,
+            savedProgressRecoveryAuthorized = savedProgressRecoveryAuthorized,
             currentSessionReady = effectiveObservation?.currentSessionReady == true,
             noActiveMatchmakingEvidence = effectiveObservation?.noActiveMatchmakingEvidence == true &&
                 !activeQueueEvidence,
@@ -879,13 +900,54 @@ internal object BetaScreenRecoveryService {
         )
     }
 
-    private fun ScreenStateRecovery.FreshScreenObservation.captureIdentityIsUsableForCandidate(): Boolean =
+    private fun ScreenStateRecovery.FreshScreenObservation.captureIdentityIsUsableForCandidate(
+        authoritativeTerminalProof: Boolean = PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+        workingOverride: Boolean? = null,
+        pausedOverride: Boolean? = null,
+        inWarOverride: Boolean? = null,
+    ): Boolean =
         pid > 0L && hwnd.isNotBlank() && confidence >= 85 &&
             (
                 screen.uppercase() in setOf("HOME", "TOURNAMENT", "DECK_SELECTION", "STARTUP_LAUNCHER") ||
-                    isExactEventQuestCandidate()
+                    isExactEventQuestCandidate() ||
+                    isSavedProgressRecoveryCandidate(
+                        authoritativeTerminalProof,
+                        workingOverride,
+                        pausedOverride,
+                        inWarOverride,
+                    )
             ) &&
-            !currentSessionReady && noActiveMatchmakingEvidence
+            (isSavedProgressRecoveryCandidate(
+                authoritativeTerminalProof,
+                workingOverride,
+                pausedOverride,
+                inWarOverride,
+            ) ||
+                !currentSessionReady && noActiveMatchmakingEvidence)
+
+    private fun ScreenStateRecovery.FreshScreenObservation.isSavedProgressRecoveryCandidate(
+        authoritativeTerminalProof: Boolean,
+        workingOverride: Boolean? = null,
+        pausedOverride: Boolean? = null,
+        inWarOverride: Boolean? = null,
+    ): Boolean = SavedProgressRestartPolicy.isEligible(
+        SavedProgressRestartPolicy.Snapshot(
+            screen = screen,
+            currentSessionReady = currentSessionReady,
+            authoritativeCompleteProof = authoritativeTerminalProof,
+            noActiveMatchmakingEvidence = noActiveMatchmakingEvidence && !hasCurrentCandidateQueueEvidence(),
+            inWar = inWarOverride ?: WarEx.inWar,
+            mulligan = WarEx.war.currentPhase == WarPhaseEnum.REPLACE_CARD,
+            working = workingOverride ?: WorkTimeListener.working,
+            paused = pausedOverride ?: PauseStatus.isPause,
+            captureConfirmed = true,
+            foregroundConfirmed = foregroundConfirmed,
+            pidAndHwndPresent = pid > 0L && hwnd.isNotBlank(),
+            // The observation is returned only by the production authorized-capture path;
+            // dispatch re-verifies the native window independently below.
+            currentWindowVerified = true,
+        ),
+    )
 
     /**
      * The upstream classifier has two intentionally distinct Event Quest
@@ -905,13 +967,33 @@ internal object BetaScreenRecoveryService {
         now: Long,
         observation: ScreenStateRecovery.FreshScreenObservation?,
         rememberAuthorizedObservation: Boolean = false,
+        authoritativeTerminalProof: Boolean? = null,
+        workingOverride: Boolean? = null,
+        pausedOverride: Boolean? = null,
+        inWarOverride: Boolean? = null,
     ): BetaCandidateScreenWatchdog.Snapshot {
         val reconciledObservation = observation?.let { reconcileFreshCandidateObservation(it, now) }
-        if (rememberAuthorizedObservation && reconciledObservation?.captureIdentityIsUsableForCandidate() == true) {
+        val terminalProof = authoritativeTerminalProof
+            ?: PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence()
+        if (rememberAuthorizedObservation &&
+            reconciledObservation?.captureIdentityIsUsableForCandidate(
+                terminalProof,
+                workingOverride,
+                pausedOverride,
+                inWarOverride,
+            ) == true
+        ) {
             lastCandidateAuthorizedObservation = reconciledObservation
             lastCandidateAuthorizedObservationAtMs = now
         }
-        return candidateSnapshot(now, reconciledObservation)
+        return candidateSnapshot(
+            now,
+            reconciledObservation,
+            terminalProof,
+            workingOverride,
+            pausedOverride,
+            inWarOverride,
+        )
     }
 
     internal fun reconcileCandidateObservationForTest(
@@ -1026,6 +1108,30 @@ internal object BetaScreenRecoveryService {
                 currentSessionPowerLogPath = latestPowerLog?.absolutePath,
                 powerLogLength = PowerLogListener.logFile?.length() ?: 0L,
             )
+        if (observation != null &&
+            observation.screen.equals(SavedProgressRestartPolicy.SCREEN, ignoreCase = true)
+        ) {
+            val savedProgressReason = SavedProgressRestartPolicy.rejectionReason(
+                SavedProgressRestartPolicy.Snapshot(
+                    screen = observation.screen,
+                    currentSessionReady = currentSessionReady,
+                    authoritativeCompleteProof = authoritativeTerminalProofOverride
+                        ?: PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence(),
+                    noActiveMatchmakingEvidence = observation.noActiveMatchmakingEvidence &&
+                        !hasCurrentCandidateQueueEvidence(),
+                    inWar = inWarOverride ?: WarEx.inWar,
+                    mulligan = WarEx.war.currentPhase == WarPhaseEnum.REPLACE_CARD,
+                    working = workingOverride ?: WorkTimeListener.working,
+                    paused = pausedOverride ?: PauseStatus.isPause,
+                    captureConfirmed = observation.screenshot != null,
+                    foregroundConfirmed = observation.foregroundConfirmed,
+                    pidAndHwndPresent = observation.pid > 0L && observation.hwnd.isNotBlank(),
+                    currentWindowVerified = currentWindowVerifiedOverride ?:
+                        GameUtil.isVerifiedCurrentGameWindow(currentHwnd, observation.pid),
+                ),
+            )
+            if (savedProgressReason != null) return savedProgressReason
+        }
         val activeQueueEvidence = hasCurrentCandidateQueueEvidence()
         return BetaCandidateRestartFencePolicy.rejectionReason(
             BetaCandidateRestartFencePolicy.Snapshot(

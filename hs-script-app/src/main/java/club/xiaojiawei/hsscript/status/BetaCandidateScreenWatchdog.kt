@@ -51,6 +51,8 @@ internal class BetaCandidateScreenWatchdog(
         val terminal: Boolean,
         /** Completed current-game Power.log terminal outcome, not just a stale lifecycle latch. */
         val authoritativeTerminalProof: Boolean = false,
+        /** The exact saved-progress modal passed the dedicated fresh-capture policy. */
+        val savedProgressRecoveryAuthorized: Boolean = false,
         /** Current Power.log/session proof is required before restarting a result page. */
         val currentSessionReady: Boolean = false,
         /** False when the fresh frame or lifecycle evidence says a queue is active. */
@@ -204,7 +206,9 @@ internal class BetaCandidateScreenWatchdog(
         if (missingSince != null) {
             val gapMs = snapshot.nowMs - missingSince
             missingObservationSinceMs = null
-            if (gapMs > MAX_MISSING_OBSERVATION_GAP_MS || previousIdentity != currentIdentity) {
+            if ((gapMs > MAX_MISSING_OBSERVATION_GAP_MS || previousIdentity != currentIdentity) &&
+                !isSavedProgressContinuation(snapshot, previousIdentity, currentIdentity)
+            ) {
                 identity = currentIdentity
                 stableSinceMs = snapshot.nowMs
                 lastObservationAtMs = snapshot.nowMs
@@ -244,12 +248,18 @@ internal class BetaCandidateScreenWatchdog(
         }
 
         if (previousIdentity != currentIdentity || requireFreshBaseline) {
-            identity = currentIdentity
-            stableSinceMs = if (requireFreshBaseline) snapshot.nowMs else episodeBaseline(snapshot)
-            lastObservationAtMs = snapshot.nowMs
-            positiveObservations = 1
-            requireFreshBaseline = false
-            return decision(Action.RESET_IDENTITY, "candidate-runtime-baseline-preserving-budget", 0L)
+            if (isSavedProgressContinuation(snapshot, previousIdentity, currentIdentity)) {
+                identity = currentIdentity
+                lastObservationAtMs = snapshot.nowMs
+                requireFreshBaseline = false
+            } else {
+                identity = currentIdentity
+                stableSinceMs = if (requireFreshBaseline) snapshot.nowMs else episodeBaseline(snapshot)
+                lastObservationAtMs = snapshot.nowMs
+                positiveObservations = 1
+                requireFreshBaseline = false
+                return decision(Action.RESET_IDENTITY, "candidate-runtime-baseline-preserving-budget", 0L)
+            }
         }
 
         positiveObservations++
@@ -297,7 +307,7 @@ internal class BetaCandidateScreenWatchdog(
 
     /** Preserve the semantic restart budget, but require a fresh positive baseline before aging again. */
     private fun deferWithoutEvidence(snapshot: Snapshot, action: Action, reason: String): Decision {
-        if (identity != null) {
+        if (identity != null && !isSavedProgressIdentity(identity)) {
             stableSinceMs = snapshot.nowMs
             lastObservationAtMs = snapshot.nowMs
             positiveObservations = 0
@@ -336,7 +346,11 @@ internal class BetaCandidateScreenWatchdog(
             lastRestartAtMs = null
             return decision(Action.REARM, "repeat-backoff-expired", 0L)
         }
-        if (snapshot.staleObservationAvailable &&
+        // Missing/uncertain probes preserve elapsed age for this exact episode,
+        // but the stale branch below is deliberately disabled: a restart still
+        // needs a fresh authorized capture in observe().
+        val savedProgressCandidate = isSavedProgressIdentity(identity)
+        if (!savedProgressCandidate && snapshot.staleObservationAvailable &&
             stableForMs >= stableThresholdMs &&
             positiveObservations >= MIN_POSITIVE_OBSERVATIONS &&
             snapshot.noActiveMatchmakingEvidence &&
@@ -358,7 +372,7 @@ internal class BetaCandidateScreenWatchdog(
                 restartCount = restartCount,
             )
         }
-        if (gapMs > maxMissingObservationGapMs(snapshot)) {
+        if (gapMs > maxMissingObservationGapMs(snapshot) && !savedProgressCandidate) {
             stableSinceMs = snapshot.nowMs
             positiveObservations = 0
             requireFreshBaseline = true
@@ -388,6 +402,19 @@ internal class BetaCandidateScreenWatchdog(
     private fun isHealthyScreen(screen: String): Boolean = screen.uppercase() in HEALTHY_SCREENS
 
     private fun isTerminalScreen(screen: String?): Boolean = screen?.uppercase() in TERMINAL_SCREENS
+
+    private fun isSavedProgressIdentity(identity: Identity?): Boolean =
+        identity?.screen?.contains(SavedProgressRestartPolicy.SCREEN, ignoreCase = true) == true
+
+    /** Keep the 120-second age across an observation/process identity transition only for the
+     * exact saved-progress modal after a fresh capture re-proves all recovery fences. */
+    private fun isSavedProgressContinuation(
+        snapshot: Snapshot,
+        previous: Identity?,
+        current: Identity,
+    ): Boolean = snapshot.savedProgressRecoveryAuthorized &&
+        previous != null && previous.screen == current.screen &&
+        isSavedProgressIdentity(previous) && !snapshot.observationMissing
 
     private fun isOpponentDisconnectScreen(screen: String?): Boolean = screen?.uppercase() in setOf(
         "START_GAME_ERROR_DIALOG",
