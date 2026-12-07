@@ -19,6 +19,7 @@ data class MctsDecisionExplanation(
     val selectedPlanPath: List<String> = emptyList(),
     val currentPlanAction: String? = null,
     val currentPlanActionIndex: Int? = null,
+    val operatorWarnings: List<MctsOperatorWarning> = emptyList(),
 ) {
     fun toRecord(): Map<String, Any?> = linkedMapOf(
         "decisionId" to decisionId,
@@ -34,6 +35,7 @@ data class MctsDecisionExplanation(
         "selectedPlanPath" to selectedPlanPath,
         "currentPlanAction" to currentPlanAction,
         "currentPlanActionIndex" to currentPlanActionIndex,
+        "operatorWarnings" to operatorWarnings.map(MctsOperatorWarning::toRecord),
         "reasonSource" to "MCTS_SELECTION_COMPARATOR",
         "llmUsed" to false,
     )

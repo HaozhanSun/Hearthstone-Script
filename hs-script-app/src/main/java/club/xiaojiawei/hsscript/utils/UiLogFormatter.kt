@@ -163,6 +163,7 @@ object UiLogFormatter {
             raw.startsWith("SURRENDER_ACTION_REQUESTED") -> formatSurrenderAction(raw, requested = true)
             raw.startsWith("SURRENDER_ACTION_BLOCKED") -> formatSurrenderAction(raw, requested = false)
             raw.startsWith("MCTS_NEW_DECK_CARD") -> formatDeckCardSummary(raw)
+            raw.startsWith("MCTS_OPERATOR_WARNING ") -> formatMctsOperatorWarning(raw)
             raw.startsWith("SCREEN_RECOVERY") -> formatRecovery(raw)
             raw.startsWith("UNKNOWN_STATE_SCREENSHOT") -> "未知画面截图已保存"
             raw.startsWith("DEBUG_SCREENSHOT") -> "调试截图已保存"
@@ -241,6 +242,25 @@ object UiLogFormatter {
             else -> null
         }
         return listOfNotNull("MCTS · 新牌组已识别${count?.let { " · ${it}张牌" }}", tuningText).joinToString(" · ")
+    }
+
+    private fun formatMctsOperatorWarning(raw: String): String {
+        val name = value(raw, "name")?.takeUnless { it.startsWith("UNKNOWN", ignoreCase = true) }
+        val reasons = value(raw, "reason").orEmpty().split(',').filter(String::isNotBlank)
+        val kind = value(raw, "kind")
+        val identityIncomplete = kind == "IDENTITY" || kind == "IDENTITY_FILTERED"
+        val prefix = name?.let { "$it：" }.orEmpty()
+        val condition = when {
+            reasons.any { it == "aredar-brute-not-last-card-in-hand" } -> "当前策略暂缓这张牌"
+            reasons.any { it.startsWith("aredar-brute-") } -> "卡牌专属条件未满足"
+            reasons.isNotEmpty() -> "当前策略暂缓这张牌"
+            else -> null
+        }
+        return when {
+            identityIncomplete -> "识别信息不完整：无法确认一张手牌，策略采用保守处理。"
+            condition != null -> "${prefix}暂未出牌：$condition。"
+            else -> "卡牌动作暂缓，请查看脚本日志。"
+        }
     }
 
     private fun formatRecovery(raw: String): String {

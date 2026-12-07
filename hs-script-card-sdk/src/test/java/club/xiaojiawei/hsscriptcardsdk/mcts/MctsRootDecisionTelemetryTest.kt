@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
+import club.xiaojiawei.hsscriptcardsdk.CardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
 import club.xiaojiawei.hsscriptcardsdk.bean.MctsRootSelectionPolicy
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
@@ -18,6 +19,88 @@ import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MctsRootDecisionTelemetryTest {
+    @Test
+    fun `root scan warns for partial identity and dedupes repeated card warning per game turn`() {
+        val war = testWar().apply { me.resources = 10; me.turn = 12; startTime = 1796623898642L }
+        val idOnly = Card(GeneratedPlayAction()).apply {
+            cardId = "VAC_938"
+            entityName = "UNKNOWN ENTITY [cardType=MINION]"
+            entityId = "entity-vac-938"
+            cost = 1
+            cardType = CardTypeEnum.MINION
+            atc = 3
+            health = 3
+            action.belongCard = this
+        }
+        war.addCard(idOnly, war.me.handArea)
+        val node = MonteCarloTreeNode(
+            war,
+            club.xiaojiawei.hsscriptcardsdk.bean.InitAction,
+            MCTSArg(Long.MAX_VALUE, 1, 0.5, 1, Function { 0.0 }, false),
+        )
+        val handRow = node.rootActionScan.single { it["kind"] == "HAND_CARD" && it["cardId"] == "VAC_938" }
+        assertEquals("ID_ONLY", handRow["recognition"])
+        assertEquals("UNKNOWN_ENTITY_NAME", handRow["snapshotStatus"])
+        assertEquals("ADDED", handRow["outcome"])
+        val warnings = MctsOperatorDiagnostics.fromRootScan(node.rootActionScan)
+        assertEquals(1, warnings.size)
+        assertTrue(warnings.single().identityIncomplete)
+        assertFalse(warnings.single().toUiLine().contains("VAC_938"))
+        assertFalse(warnings.single().toUiLine().contains("entity-vac-938"))
+
+        val deduper = MctsOperatorWarningDeduper()
+        assertTrue(deduper.shouldEmit(war.startTime.toString(), warnings.single()))
+        assertFalse(deduper.shouldEmit(war.startTime.toString(), warnings.single()))
+        val otherEntity = warnings.single().copy(cardKey = "entity-vac-copy")
+        assertTrue(deduper.shouldEmit(war.startTime.toString(), otherEntity))
+        assertTrue(deduper.shouldEmit("next-game", warnings.single()))
+        assertFalse(deduper.shouldEmit("next-game", warnings.single()))
+    }
+
+    @Test
+    fun `root scan warning captures generated play rejected by model and ignores insufficient mana`() {
+        val war = testWar().apply { me.resources = 2; me.turn = 5 }
+        val rejected = Card(GeneratedPlayAction()).apply {
+            cardId = "MODEL_REJECTED"
+            entityId = "entity-model-rejected"
+            entityName = "模型过滤测试牌"
+            cardType = CardTypeEnum.MINION
+            cost = 1
+            action.belongCard = this
+        }
+        val unaffordable = Card(GeneratedPlayAction()).apply {
+            cardId = "TOO_EXPENSIVE"
+            entityId = "entity-too-expensive"
+            entityName = "高费测试牌"
+            cardType = CardTypeEnum.MINION
+            cost = 9
+            action.belongCard = this
+        }
+        war.addCard(rejected, war.me.handArea)
+        war.addCard(unaffordable, war.me.handArea)
+        val model = object : MctsDecisionModel {
+            override fun isActionLegal(action: club.xiaojiawei.hsscriptcardsdk.bean.Action, war: War): Boolean =
+                action.creator?.entityId != rejected.entityId
+
+            override fun actionFilterReason(
+                action: club.xiaojiawei.hsscriptcardsdk.bean.Action,
+                war: War,
+            ): String? = if (action.creator?.entityId == rejected.entityId) "test-model-veto" else null
+        }
+        val node = MonteCarloTreeNode(
+            war,
+            club.xiaojiawei.hsscriptcardsdk.bean.InitAction,
+            MCTSArg(Long.MAX_VALUE, 1, 0.5, 1, Function { 0.0 }, false, decisionModel = model),
+        )
+        val warnings = MctsOperatorDiagnostics.fromRootScan(node.rootActionScan)
+        assertEquals(1, warnings.size)
+        assertEquals("entity-model-rejected", warnings.single().entityId)
+        assertEquals(listOf("test-model-veto"), warnings.single().reasonCodes)
+        assertEquals("模型过滤测试牌动作暂缓，请查看脚本日志。", warnings.single().toUiLine())
+        assertFalse(warnings.single().toUiLine().contains("MODEL_REJECTED"))
+        assertTrue(node.rootActionScan.any { it["reason"] == "insufficient-mana" })
+    }
+
     @Test
     fun `global plan explanation uses distinct root actions and preserves separate plan continuations`() {
         val rootDir = Files.createTempDirectory("mcts-global-explanation-").toFile()
@@ -257,4 +340,23 @@ class MctsRootDecisionTelemetryTest {
             cardType = CardTypeEnum.MINION
             health = 2
         }
+
+    private class GeneratedPlayAction : CardAction(createDefaultAction = false, common = false) {
+        override fun getCardId(): Array<String> = emptyArray()
+        override fun generatePlayActions(war: War, player: Player): List<PlayAction> =
+            belongCard?.let { listOf(PlayAction({}, {}, it)) }.orEmpty()
+        override fun createNewInstance(): CardAction = this
+        override fun execPower(): Boolean = true
+        override fun execPower(card: Card): Boolean = true
+        override fun execPower(index: Int): Boolean = true
+        override fun execAttack(card: Card): Boolean = true
+        override fun execAttackHero(): Boolean = true
+        override fun execPointTo(card: Card, click: Boolean): Boolean = true
+        override fun execPointTo(index: Int, click: Boolean): Boolean = true
+        override fun execLClick(): Boolean = true
+        override fun execLaunch(): Boolean = true
+        override fun execTrade(): Boolean = true
+        override fun execChooseOne(index: Int): Boolean = true
+        override fun execForge(): Boolean = true
+    }
 }

@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
+import club.xiaojiawei.hsscriptcardsdk.CardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.InitAction
 import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
@@ -111,87 +112,43 @@ class CardTimingPolicyTest {
     }
 
     @Test
-    fun `aredar brute is legal at the exact last-card cost and health boundaries`() {
-        val war = warWithHero(health = 30, damage = 15)
-        val brute = aredarBrute(cost = 4)
-        war.addCard(brute, war.me.handArea)
-
-        assertTrue(
-            CardTimingPolicy.isActionLegal(PlayAction({}, {}, brute), war),
-        )
-    }
-
-    @Test
-    fun `aredar brute is rejected when another card remains in hand`() {
-        val war = warWithHero(health = 30, damage = 15)
-        val brute = aredarBrute(cost = 4)
-        war.addCard(brute, war.me.handArea)
-        war.addCard(card("OTHER_CARD", "其他牌"), war.me.handArea)
-
-        val action = PlayAction({}, {}, brute)
-        assertFalse(CardTimingPolicy.isActionLegal(action, war))
-        assertEquals("aredar-brute-not-last-card-in-hand", CardTimingPolicy.actionFilterReason(action, war))
-    }
-
-    @Test
-    fun `zero-cost aredar brute is legal even when another card remains in hand`() {
-        val war = warWithHero(health = 30, damage = 15)
-        val brute = aredarBrute(cost = 0)
+    fun `eredar brute remains playable with another card in hand and above fifteen health`() {
+        val war = warWithHero(health = 30, damage = 0)
+        war.me.resources = 10
+        val brute = aredarBrute(cost = 1)
         war.addCard(brute, war.me.handArea)
         war.addCard(card("OTHER_CARD", "其他牌"), war.me.handArea)
 
         val action = PlayAction({}, {}, brute)
         assertTrue(CardTimingPolicy.isActionLegal(action, war))
         assertEquals(null, CardTimingPolicy.actionFilterReason(action, war))
+        val node = MonteCarloTreeNode(war, InitAction, MCTSArg(
+            endMillisTime = Long.MAX_VALUE,
+            turnCount = 1,
+            turnFactor = 0.5,
+            countPerTurn = 1,
+            scoreCalculator = { 0.0 },
+            enableMultiThread = false,
+        ))
+
+        assertTrue(node.actions.any { it is PlayAction && it.creator?.cardId == "GDB_320" })
+        val scan = node.rootActionScan.single { it["kind"] == "HAND_CARD" && it["cardId"] == "GDB_320" }
+        assertEquals("ADDED", scan["outcome"])
+        assertEquals(1, scan["rawPlayActions"])
+        assertEquals(1, scan["addedActions"])
+        assertFalse(node.rootActionScan.any { it["kind"] == "ACTION_FILTER" && it["creatorCardId"] == "GDB_320" })
     }
 
     @Test
-    fun `aredar brute is rejected above effective cost four`() {
-        val war = warWithHero(health = 30, damage = 15)
-        val brute = aredarBrute(cost = 5)
+    fun `hard tree filter does not resurrect timing action after unrelated model rejection`() {
+        val war = warWithHero(health = 30, damage = 0)
+        war.me.resources = 10
+        val brute = aredarBrute(cost = 1)
         war.addCard(brute, war.me.handArea)
-
-        val action = PlayAction({}, {}, brute)
-        assertFalse(CardTimingPolicy.isActionLegal(action, war))
-        assertEquals("aredar-brute-effective-cost-over-4", CardTimingPolicy.actionFilterReason(action, war))
-    }
-
-    @Test
-    fun `aredar brute is rejected above current health fifteen`() {
-        val war = warWithHero(health = 30, damage = 14)
-        val brute = aredarBrute(cost = 4)
-        war.addCard(brute, war.me.handArea)
-
-        val action = PlayAction({}, {}, brute)
-        assertFalse(CardTimingPolicy.isActionLegal(action, war))
-        assertEquals("aredar-brute-hero-health-over-15", CardTimingPolicy.actionFilterReason(action, war))
-    }
-
-    @Test
-    fun `aredar brute fails closed when hero or hand identity is unavailable`() {
-        val noHeroWar = War(false)
-        val noHeroMe = Player(playerId = "me", war = noHeroWar)
-        noHeroWar.me = noHeroMe
-        val noHeroBrute = aredarBrute(cost = 4)
-        noHeroWar.addCard(noHeroBrute, noHeroMe.handArea)
-        assertFalse(CardTimingPolicy.isActionLegal(PlayAction({}, {}, noHeroBrute), noHeroWar))
-
-        val war = warWithHero(health = 30, damage = 15)
-        val handBrute = aredarBrute(cost = 4)
-        war.addCard(handBrute, war.me.handArea)
-        val actionCard = aredarBrute(cost = 4).apply { entityId = "" }
-        assertFalse(CardTimingPolicy.isActionLegal(PlayAction({}, {}, actionCard), war))
-        assertEquals("aredar-brute-card-identity-unavailable", CardTimingPolicy.actionFilterReason(PlayAction({}, {}, actionCard), war))
-    }
-
-    @Test
-    fun `common tree filter cannot be bypassed by a permissive deck model`() {
-        val war = warWithHero(health = 30, damage = 15)
-        war.me.resources = 4
-        val brute = aredarBrute(cost = 4)
-        war.addCard(brute, war.me.handArea)
+        war.addCard(card("OTHER_CARD", "其他牌"), war.me.handArea)
         val permissiveModel = object : MctsDecisionModel {
-            override fun isActionLegal(action: club.xiaojiawei.hsscriptcardsdk.bean.Action, war: War): Boolean = true
+            override fun isActionLegal(action: club.xiaojiawei.hsscriptcardsdk.bean.Action, war: War): Boolean =
+                action.creator?.cardId != "GDB_320"
         }
         val node = MonteCarloTreeNode(
             war,
@@ -207,7 +164,7 @@ class CardTimingPolicyTest {
             ),
         )
 
-        assertTrue(node.actions.none { it is PlayAction && it.creator?.cardId == CardTimingPolicy.AREDAR_BRUTE_ID })
+        assertTrue(node.actions.none { it is PlayAction && it.creator?.cardId == "GDB_320" })
     }
 
     private fun card(cardId: String, name: String): Card = Card(TestCardAction()).apply {
@@ -216,9 +173,32 @@ class CardTimingPolicyTest {
         entityName = name
     }
 
-    private fun aredarBrute(cost: Int): Card = card(CardTimingPolicy.AREDAR_BRUTE_ID, "艾瑞达蛮兵").apply {
+    private fun aredarBrute(cost: Int): Card = Card(GeneratedPlayAction()).apply {
+        cardId = "GDB_320"
+        entityId = "aredar-brute"
+        entityName = "艾瑞达蛮兵"
         cardType = CardTypeEnum.MINION
         this.cost = cost
+        action.belongCard = this
+    }
+
+    private class GeneratedPlayAction : CardAction(createDefaultAction = false, common = false) {
+        override fun getCardId(): Array<String> = emptyArray()
+        override fun generatePlayActions(war: War, player: Player): List<PlayAction> =
+            belongCard?.let { listOf(PlayAction({}, {}, it)) }.orEmpty()
+        override fun createNewInstance(): CardAction = this
+        override fun execPower(): Boolean = true
+        override fun execPower(card: Card): Boolean = true
+        override fun execPower(index: Int): Boolean = true
+        override fun execAttack(card: Card): Boolean = true
+        override fun execAttackHero(): Boolean = true
+        override fun execPointTo(card: Card, click: Boolean): Boolean = true
+        override fun execPointTo(index: Int, click: Boolean): Boolean = true
+        override fun execLClick(): Boolean = true
+        override fun execLaunch(): Boolean = true
+        override fun execTrade(): Boolean = true
+        override fun execChooseOne(index: Int): Boolean = true
+        override fun execForge(): Boolean = true
     }
 
     private fun warWithHero(health: Int, damage: Int): War {

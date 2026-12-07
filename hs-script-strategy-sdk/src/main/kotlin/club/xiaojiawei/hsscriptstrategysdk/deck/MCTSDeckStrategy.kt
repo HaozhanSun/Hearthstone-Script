@@ -31,6 +31,7 @@ import club.xiaojiawei.hsscriptcardsdk.mcts.MctsActionOrderPhase
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsTurnPhaseFence
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsActionAvailability
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsCardDiagnostics
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsOperatorWarningDeduper
 import club.xiaojiawei.hsscriptcardsdk.status.WAR
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 
@@ -85,6 +86,7 @@ internal class ImmediateLocationFenceState {
  */
 abstract class MCTSDeckStrategy : DeckStrategy() {
     private val actionSkipLogRateLimiter = DiagnosticLogRateLimiter(intervalMs = 60_000L)
+    private val operatorWarningDeduper = MctsOperatorWarningDeduper()
     private val maxEmptySearchRescans = 3
     // Power.log can lag the hero-attack confirmation by roughly 700ms in a
     // real Cliffside turn. Keep this retry budget separate from ordinary MCTS
@@ -109,6 +111,26 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
         val message = "MCTS_EXPERIMENT_ACTION_SKIPPED strategy=${name()} " +
             "action=${describeAction(action)} step=$step reason=$reason suppressedRepeats=$suppressed"
         if (warning) log.warn { message } else log.info { message }
+    }
+
+    private fun observeDecisionExplanation(war: War, explanation: MctsDecisionExplanation) {
+        if (!isBetaDecisionUi()) return
+        val gameKey = war.startTime.takeIf { it > 0L }?.toString()
+            ?: "war-${System.identityHashCode(war)}"
+        explanation.operatorWarnings.forEach { warning ->
+            if (!operatorWarningDeduper.shouldEmit(gameKey, warning)) return@forEach
+            val kind = when {
+                warning.identityIncomplete && warning.reasonCodes.isNotEmpty() -> "IDENTITY_FILTERED"
+                warning.identityIncomplete -> "IDENTITY"
+                else -> "FILTERED_PLAY"
+            }
+            log.warn {
+                "MCTS_OPERATOR_WARNING name=${warning.cardName} kind=$kind " +
+                    "reason=${warning.reasonCodes.joinToString(",")} " +
+                    "cardId=${warning.cardId} entityId=${warning.entityId} " +
+                    "decisionId=${explanation.decisionId}"
+            }
+        }
     }
 
     private val experimentalTurnState = MctsTurnSessionState()
@@ -477,7 +499,10 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         mctsArg.experimentalTurnBudgetMillis,
                         mctsArg.experimentalActionBudgetMillis,
                         mctsArg.rootSelectionPolicy,
-                        { currentDecisionExplanation = it },
+                        {
+                            currentDecisionExplanation = it
+                            observeDecisionExplanation(war, it)
+                        },
                     )
                 if (arg.debugName.isNotBlank()) {
                     log.info {
@@ -676,7 +701,10 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 template.experimentalTurnBudgetMillis,
                 template.experimentalActionBudgetMillis,
                 template.rootSelectionPolicy,
-                { currentDecisionExplanation = it },
+                {
+                    currentDecisionExplanation = it
+                    observeDecisionExplanation(war, it)
+                },
             )
             currentDecisionExplanation = null
             val planningStartedAt = System.nanoTime()

@@ -85,6 +85,36 @@ class UiLogFormatterTest {
     }
 
     @Test
+    fun `Beta MCTS operator warnings render Chinese without machine identifiers`() {
+        val identity = UiLogFormatter.format(
+            "MCTS_OPERATOR_WARNING name=未识别卡牌 kind=IDENTITY reason=unknown " +
+                "cardId=VAC_938 entityId=entity-123 decisionId=decision-456",
+        )
+        assertEquals("识别信息不完整：无法确认一张手牌，策略采用保守处理。", identity)
+        assertFalse(identity.contains("MCTS_OPERATOR_WARNING"))
+        assertFalse(identity.contains("VAC_938"))
+        assertFalse(identity.contains("entity-123"))
+        assertFalse(identity.contains("decision-456"))
+
+        val filtered = UiLogFormatter.format(
+            "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=FILTERED_PLAY " +
+                "reason=aredar-brute-not-last-card-in-hand cardId=GDB_320 entityId=entity-7",
+        )
+        assertEquals("艾瑞达蛮兵：暂未出牌：当前策略暂缓这张牌。", filtered)
+        assertFalse(filtered.contains("aredar-brute"))
+        assertTrue(ExtraLogAppender().shouldShowInUi(
+            "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=FILTERED_PLAY reason=aredar-brute-not-last-card-in-hand",
+            Level.INFO_INT,
+            betaNoiseReduction = true,
+        ))
+        assertFalse(ExtraLogAppender().shouldShowInUi(
+            "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=FILTERED_PLAY reason=aredar-brute-not-last-card-in-hand",
+            Level.INFO_INT,
+            betaNoiseReduction = false,
+        ))
+    }
+
+    @Test
     fun `ordinary Chinese messages remain readable`() {
         val message = UiLogFormatter.format("当前处于：特殊效果触发阶段")
 

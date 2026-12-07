@@ -382,7 +382,7 @@ class PirateWarriorMctsModelTest {
 
     @Test
     fun `released pirate warrior strategy exposes a versioned display name`() {
-        assertEquals("3.1", PirateMctsStrategyVersion.REVISION)
+        assertEquals("3.2", PirateMctsStrategyVersion.REVISION)
         assertTrue(
             HsPirateWarriorMctsDeckStrategy().name()
                 .startsWith("海盗战 V${PirateMctsStrategyVersion.REVISION} · build "),

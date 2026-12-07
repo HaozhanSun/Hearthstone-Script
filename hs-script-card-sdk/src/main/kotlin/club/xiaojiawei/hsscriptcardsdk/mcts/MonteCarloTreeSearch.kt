@@ -835,6 +835,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             selectedPlanNextAction = selectedPlanNextAction,
             runnerUpPlanNextAction = runnerUpPlanNextAction,
             filteredAlternativeCount = rootScan.count { it["outcome"] == "FILTERED" },
+            operatorWarnings = MctsOperatorDiagnostics.fromRootScan(rootScan),
             selectedPolicyEvidence = rankedPolicyEvidence.getOrNull(0).orEmpty(),
             runnerUpPolicyEvidence = rankedPolicyEvidence.getOrNull(1).orEmpty(),
             selectedPlanPath = finalResult.map { describeAction(it.applyAction) },

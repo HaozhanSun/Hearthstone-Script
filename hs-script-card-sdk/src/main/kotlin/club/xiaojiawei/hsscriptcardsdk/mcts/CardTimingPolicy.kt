@@ -2,7 +2,6 @@ package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptcardsdk.bean.Action
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
-import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 
@@ -56,57 +55,13 @@ object CardTimingPolicy {
     fun isAredarBrute(card: Card): Boolean = card.cardId == AREDAR_BRUTE_ID
 
     /**
-     * Shared hard legality for 艾瑞达蛮兵.  A default Card.cost of zero is
-     * not treated as missing: it is a valid effective cost after reductions.
-     * The hand entity and hero health, however, must be observable or the
-     * action is rejected rather than guessed.
+     * No card-specific hard legality is currently defined here. GDB_320's
+     * printed rule is a live cost reduction per enemy minion, not a hand-size
+     * or hero-health requirement; the old gate incorrectly blocked valid plays.
      */
-    fun isActionLegal(action: Action, war: War): Boolean {
-        val card = action.creator ?: return !isAredarPlayAction(action)
-        if (!isAredarPlayAction(action) || !isAredarBrute(card)) return true
+    fun isActionLegal(action: Action, war: War): Boolean = true
 
-        val me = runCatching { war.me }.getOrNull() ?: return false
-        val hand = runCatching { me.handArea.cards.toList() }.getOrNull() ?: return false
-        if (card.entityId.isBlank() || card.cardId.isBlank() || card.isUncertain) return false
-        val handCard = hand.singleOrNull { it.entityId == card.entityId && it.cardId == card.cardId }
-            ?: hand.firstOrNull { it.entityId == card.entityId && it.cardId == card.cardId }
-            ?: return false
-        if (handCard.isUncertain || handCard.cost !in 0..4) return false
-        // A zero-cost Aredar Brute is the payoff for a full enemy board. It
-        // must be played before another action can remove an opposing body
-        // and increase its cost again. Preserve the old last-card rule for
-        // costs 1-4, but explicitly allow the zero-cost exception.
-        if (handCard.cost > 0 && hand.size != 1) return false
-
-        val hero = runCatching { me.playArea.hero }.getOrNull() ?: return false
-        if (hero.health <= 0 || hero.damage < 0) return false
-        val currentHealth = hero.health - hero.damage
-        return currentHealth in 0..15
-    }
-
-    fun actionFilterReason(action: Action, war: War): String? {
-        val card = action.creator ?: return null
-        if (!isAredarPlayAction(action) || !isAredarBrute(card)) return null
-        val me = runCatching { war.me }.getOrNull() ?: return "aredar-brute-hero-or-hand-state-unavailable"
-        val hand = runCatching { me.handArea.cards.toList() }.getOrNull()
-            ?: return "aredar-brute-hero-or-hand-state-unavailable"
-        if (card.entityId.isBlank() || card.cardId.isBlank() || card.isUncertain) {
-            return "aredar-brute-card-identity-unavailable"
-        }
-        val handCard = hand.firstOrNull { it.entityId == card.entityId && it.cardId == card.cardId }
-        if (handCard == null) {
-            return "aredar-brute-not-last-card-in-hand"
-        }
-        if (handCard.isUncertain) return "aredar-brute-card-identity-unavailable"
-        if (handCard.cost !in 0..4) return "aredar-brute-effective-cost-over-4"
-        if (handCard.cost > 0 && hand.size != 1) return "aredar-brute-not-last-card-in-hand"
-        val hero = runCatching { me.playArea.hero }.getOrNull()
-            ?: return "aredar-brute-hero-state-unavailable"
-        if (hero.health <= 0 || hero.damage < 0) return "aredar-brute-hero-state-unavailable"
-        return if (hero.health - hero.damage > 15) "aredar-brute-hero-health-over-15" else null
-    }
-
-    private fun isAredarPlayAction(action: Action): Boolean = action is PlayAction
+    fun actionFilterReason(action: Action, war: War): String? = null
 
     /**
      * Keep a timing card out of the action set while another useful action is

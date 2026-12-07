@@ -22,7 +22,7 @@ class HsPirateWarriorMctsDeckStrategy : MCTSDeckStrategy() {
     override fun name(): String = PirateMctsStrategyVersion.displayName("海盗战")
 
     override fun description(): String =
-        "海盗战 MCTS ${PirateMctsStrategyVersion.REVISION}：Coin→船载火炮开局例外、船载火炮 P0、掌声雷动起手换掉；未知卡牌可识别、艾瑞达蛮兵硬限制、前锋战斧只打必杀"
+        "海盗战 MCTS ${PirateMctsStrategyVersion.REVISION}：Coin→船载火炮开局例外、船载火炮 P0、掌声雷动起手换掉；未知卡牌可识别、艾瑞达蛮兵费用随敌方随从降低、前锋战斧只打必杀"
 
     override fun getRunMode(): Array<RunModeEnum> =
         arrayOf(RunModeEnum.WILD, RunModeEnum.CASUAL)
