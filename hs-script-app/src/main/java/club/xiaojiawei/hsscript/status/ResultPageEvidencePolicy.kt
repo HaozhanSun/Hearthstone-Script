@@ -204,11 +204,22 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.36..0.39 &&
             centerDarkRatio in 0.17..0.20 &&
             bannerWarmRatio in 0.47..0.50
+        // v4.16.955's authoritative win capture (2026-12-07 22:28:00) kept
+        // the gold Victory plaque and lower-center Continue label, while the
+        // banner/board crop measured continue=.03955, low-saturation=.43374,
+        // center-dark=.20997, warm=.47214. Keep this measured cluster narrow;
+        // it only marks the same-frame result observation. Terminal proof,
+        // capture authority, and the result controller still gate input.
+        val liveCasualGoldVictoryV955Variant = continueGrayLightRatio in 0.039..0.041 &&
+            bannerLowSaturationRatio in 0.430..0.438 &&
+            centerDarkRatio in 0.207..0.213 &&
+            bannerWarmRatio in 0.469..0.476
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
             liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant ||
             liveCasualGoldVictoryAlternateBoardVariant || liveCasualGoldVictoryAlternateAnimationVariant ||
             liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant ||
-            liveCasualGoldVictoryV938Variant || liveCasualGoldVictoryV940TransitionVariant
+            liveCasualGoldVictoryV938Variant || liveCasualGoldVictoryV940TransitionVariant ||
+            liveCasualGoldVictoryV955Variant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay
