@@ -37,6 +37,8 @@ object MctsReplayTrace {
     private var visualSnapshotter: ((War, String, Int, String?, String, String) -> String?)? = null
     @Volatile
     private var visualBridgeLookupAttempted = false
+    @Volatile
+    private var actionConfirmationProbe: ((String, String, Long) -> Boolean)? = null
 
     /** Stable fields shared by dispatch and outcome records for one chosen root action. */
     fun actionOutcomeDetails(node: MonteCarloTreeNode, outcome: String): Map<String, Any?> =
@@ -75,6 +77,19 @@ object MctsReplayTrace {
     ) {
         visualSnapshotter = snapshotter
     }
+
+    /** App-layer bridge for fresh authoritative Power.log action evidence. */
+    fun installActionConfirmationProbe(probe: (String, String, Long) -> Boolean) {
+        actionConfirmationProbe = probe
+    }
+
+    fun hasAuthoritativeActionConfirmation(entityId: String, actionType: String, since: Long): Boolean =
+        runCatching {
+            ensureAppVisualBridge()
+            actionConfirmationProbe?.invoke(entityId, actionType, since) == true
+        }.onFailure { error ->
+            log.debug { "MCTS Power.log action probe unavailable: ${error.javaClass.simpleName}" }
+        }.getOrDefault(false)
 
     fun captureActionSnapshot(
         war: War,

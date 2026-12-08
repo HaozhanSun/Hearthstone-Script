@@ -1,6 +1,7 @@
 package club.xiaojiawei.hsscript.utils
 
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscript.listener.log.PowerActionEvidence
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsReplayTrace
 import java.awt.GraphicsEnvironment
@@ -39,6 +40,7 @@ object MctsRoundScreenshot {
         MctsReplayTrace.installVisualSnapshotter { war, stage, step, phase, action, confirmation ->
             captureAction(war, stage, step, phase, action, confirmation)?.absolutePath
         }
+        MctsReplayTrace.installActionConfirmationProbe(PowerActionEvidence::actionConfirmedRecently)
     }
 
     fun capture(war: War, completedTurn: Int): File? {

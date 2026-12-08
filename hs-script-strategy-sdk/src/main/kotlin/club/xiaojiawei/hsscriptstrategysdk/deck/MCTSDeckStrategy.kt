@@ -93,6 +93,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
     // replans so a parser transition cannot be mistaken for EndTurn.
     private val maxPerceptionRescans = 8
     private val perceptionRescanDelayMillis = 120L
+    private val lateConfirmationWindowMillis = 900L
     @Volatile
     private var lastExperimentalTurnHadUnconfirmedDispatch = false
 
@@ -1020,6 +1021,8 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             )
 
             val before = stateFingerprint(war)
+            val actionStateBefore = lateActionState(war, action)
+            val dispatchStartedAt = System.currentTimeMillis()
             val actionPhase = template.decisionModel?.actionOrderPhase(action, war)
             val beforeScreenshot = MctsReplayTrace.captureActionSnapshot(
                 war,
@@ -1044,6 +1047,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "path" to path.map { describeAction(it.applyAction) },
                     "decisionExplanation" to currentDecisionExplanation?.toRecord(),
                     "stateBefore" to before,
+                    "dispatchStartedAt" to dispatchStartedAt,
                 ),
             )
             log.info {
@@ -1140,15 +1144,21 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             lastExperimentalTurnProducedAction = true
 
             val stateConfirmStartedAt = System.nanoTime()
-            val stateConfirmed = awaitStateChange(war, before, turnDeadline)
+            val stateChangedInBudget = awaitStateChange(war, before, turnDeadline)
+            val lateConfirmationSource = if (stateChangedInBudget) {
+                null
+            } else {
+                awaitLateActionConfirmation(war, actionStateBefore, action, dispatchStartedAt)
+            }
             val stateConfirmMs = (System.nanoTime() - stateConfirmStartedAt) / 1_000_000L
             log.info {
                 "MCTS_EXPERIMENT_TIMING strategy=${name()} cycle=$cycle step=$actionCount " +
                     "planningMs=$planningMs preDispatchMs=$preDispatchMs actionCallbackMs=$actionCallbackMs " +
                     "afterDispatchSnapshotMs=$afterDispatchSnapshotMs stateConfirmMs=$stateConfirmMs " +
-                    "stateConfirmed=$stateConfirmed"
+                    "stateConfirmed=${stateChangedInBudget || lateConfirmationSource != null} " +
+                    "lateConfirmationSource=${lateConfirmationSource ?: "none"}"
             }
-            if (!stateConfirmed) {
+            if (!stateChangedInBudget && lateConfirmationSource == null) {
                 lastExperimentalTurnHadUnconfirmedDispatch = true
                 val unconfirmedScreenshot = MctsReplayTrace.captureActionSnapshot(
                     war,
@@ -1172,6 +1182,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "stateBefore" to before,
                         "stateAfter" to stateFingerprint(war),
                         "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
+                        "lateConfirmationWindowMillis" to lateConfirmationWindowMillis,
                     ),
                 )
                 if (action is PlayAction) {
@@ -1241,6 +1252,24 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 )
                 break
             }
+            if (lateConfirmationSource != null) {
+                MctsReplayTrace.record(
+                    war,
+                    "action_late_confirmed",
+                    "bounded late Power.log/state reconciliation confirmed the dispatched action",
+                    MctsReplayTrace.actionOutcomeDetails(path, action, "LATE_CONFIRMED") + mapOf(
+                        "strategy" to name(),
+                        "cycle" to cycle,
+                        "step" to actionCount,
+                        "action" to describeAction(action),
+                        "confirmationSource" to lateConfirmationSource,
+                        "dispatchStartedAt" to dispatchStartedAt,
+                        "lateConfirmationWindowMillis" to lateConfirmationWindowMillis,
+                        "stateBefore" to before,
+                        "stateAfter" to stateFingerprint(war),
+                    ),
+                )
+            }
             val armedLocationId = immediateLocationFence.observeConfirmedPlay(action, template.decisionModel, war)
             val confirmedLocationId = immediateLocationFence.observeConfirmedPower(action)
             if (armedLocationId != null) {
@@ -1280,7 +1309,11 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             MctsReplayTrace.record(
                 war,
                 "action_confirmed",
-                "Power.log/state fingerprint confirmed the dispatched action",
+                if (lateConfirmationSource == null) {
+                    "Power.log/state fingerprint confirmed the dispatched action"
+                } else {
+                    "bounded late reconciliation confirmed the dispatched action"
+                },
                 MctsReplayTrace.actionOutcomeDetails(path, action, "CONFIRMED") + mapOf(
                     "strategy" to name(),
                     "cycle" to cycle,
@@ -1290,9 +1323,10 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "phaseFence" to phaseFence.snapshot(),
                     "screenshotAfterConfirmed" to confirmedScreenshot,
                     "stateChanged" to (stateFingerprint(war) != before),
+                    "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
+                    "confirmationSource" to (lateConfirmationSource ?: "state_within_turn_budget"),
                     "stateBefore" to before,
                     "stateAfter" to stateFingerprint(war),
-                    "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
                 ),
             )
             if (shouldShowUserFacingExplanation(action)) {
@@ -1387,6 +1421,66 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             Thread.sleep(80L)
         }
         return stateFingerprint(war) != before || !war.isMyTurn
+    }
+
+    /**
+     * The normal wait is bounded by the turn budget. When that budget expires,
+     * allow one short parser-drain window so a just-arrived Power.log attack
+     * block or state transition is not mislabeled as rejected/unknown.
+     */
+    private fun awaitLateActionConfirmation(
+        war: War,
+        actionStateBefore: String?,
+        action: Action,
+        dispatchStartedAt: Long,
+    ): String? {
+        val creatorId = action.creator?.entityId?.takeIf(String::isNotBlank)
+        val actionType = if (action is AttackAction) "ATTACK" else null
+        val deadline = System.currentTimeMillis() + lateConfirmationWindowMillis
+        while (war.isMyTurn && System.currentTimeMillis() < deadline) {
+            if (creatorId != null && actionType != null &&
+                MctsReplayTrace.hasAuthoritativeActionConfirmation(creatorId, actionType, dispatchStartedAt)
+            ) {
+                return "power_log_$actionType"
+            }
+            if (lateActionResolved(action, actionStateBefore, lateActionState(war, action))) return "action_state"
+            Thread.sleep(80L)
+        }
+        if (lateActionResolved(action, actionStateBefore, lateActionState(war, action))) return "action_state"
+        if (!war.isMyTurn) return "turn_ended"
+        return null
+    }
+
+    /** Snapshot only fields that prove this dispatched entity's own action resolved. */
+    private fun lateActionState(war: War, action: Action): String? {
+        val creatorId = action.creator?.entityId?.takeIf(String::isNotBlank) ?: return null
+        return when (action) {
+            is AttackAction -> {
+                val attacker = war.me.playArea.cards.firstOrNull { it.entityId == creatorId }
+                    ?: war.me.playArea.hero?.takeIf { it.entityId == creatorId }
+                if (attacker == null) {
+                    "missing"
+                } else {
+                    "entity=$creatorId;exhausted=${attacker.isExhausted};attack=${attacker.atc};damage=${attacker.damage};health=${attacker.health}"
+                }
+            }
+            is PlayAction -> {
+                val inHand = war.me.handArea.cards.any { it.entityId == creatorId }
+                val onBoard = war.me.playArea.cards.any { it.entityId == creatorId } ||
+                    war.me.playArea.weapon?.entityId == creatorId
+                "entity=$creatorId;inHand=$inHand;onBoard=$onBoard"
+            }
+            else -> null
+        }
+    }
+
+    private fun lateActionResolved(action: Action, before: String?, after: String?): Boolean {
+        if (before == null || after == null || before == after) return false
+        return when (action) {
+            is AttackAction -> after == "missing" || after.contains(";exhausted=true;")
+            is PlayAction -> before.contains(";inHand=true;") && after.contains(";inHand=false;")
+            else -> false
+        }
     }
 
     private fun stateFingerprint(war: War): String {

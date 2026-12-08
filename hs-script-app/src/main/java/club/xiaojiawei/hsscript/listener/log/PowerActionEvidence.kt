@@ -28,6 +28,7 @@ object PowerActionEvidence {
 
     private val heroAttackEvidence = ConcurrentHashMap<String, Evidence>()
     private val heroPowerEvidence = ConcurrentHashMap<String, HeroPowerEvidence>()
+    private val acceptedActionEvidence = ConcurrentHashMap<String, Long>()
 
     /** Called for every raw Power.log line before normal relevance filtering. */
     fun observeLine(line: String) {
@@ -44,6 +45,7 @@ object PowerActionEvidence {
 
         if (line.contains("BlockType=ATTACK") && line.contains("Entity=[")) {
             entityIdFrom(line, "Entity=")?.let { entityId ->
+                acceptedActionEvidence[entityId] = now
                 if (line.contains("cardId=HERO_")) {
                     heroAttackEvidence[entityId] = Evidence(HeroAttackStatus.CONFIRMED, now)
                 }
@@ -72,6 +74,10 @@ object PowerActionEvidence {
 
     fun heroPowerConfirmedRecently(entityId: String, since: Long): Boolean =
         heroPowerEvidence[entityId]?.observedAt?.let { it >= since } == true
+
+    /** Fresh accepted action block for the same entity; old/replayed lines cannot confirm a new dispatch. */
+    fun actionConfirmedRecently(entityId: String, actionType: String, since: Long): Boolean =
+        actionType == "ATTACK" && acceptedActionEvidence[entityId]?.let { it >= since } == true
 
     private fun entityIdFrom(line: String, marker: String): String? {
         val start = line.indexOf(marker).takeIf { it >= 0 } ?: return null
