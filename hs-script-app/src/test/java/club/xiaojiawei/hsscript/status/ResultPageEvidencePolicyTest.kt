@@ -239,6 +239,13 @@ class ResultPageEvidencePolicyTest {
     fun `visual-only terminal result contract excludes rank progression menus and pre-overlay frame`() {
         assertTrue(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.486, 0.356, 0.427))
         assertTrue(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.511, 0.173, 0.411))
+        assertTrue(ResultPageEvidencePolicy.looksLikeResultVisual(0.0395497414, 0.4337421837, 0.2099745711, 0.4721420555))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.038, 0.4337421837, 0.2099745711, 0.4721420555))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.0395497414, 0.425, 0.2099745711, 0.4721420555))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.0395497414, 0.4337421837, 0.204, 0.4721420555))
+        assertFalse(ResultPageEvidencePolicy.looksLikeRankProgressContinuationVisual(
+            0.0395497414, 0.4337421837, 0.2099745711, 0.4721420555,
+        ))
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.511, 0.149, 0.411))
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.511, 0.191, 0.411))
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.049, 0.087, 0.210, 0.497))
