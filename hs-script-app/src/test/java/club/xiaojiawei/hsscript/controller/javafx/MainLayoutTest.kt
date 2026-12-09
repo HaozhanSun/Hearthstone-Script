@@ -17,6 +17,8 @@ class MainLayoutTest {
         val footerStart = fxml.indexOf("fx:id=\"versionText\"")
         assertTrue(controlStart >= 0)
         assertTrue(logStart > controlStart)
+        val controlPane = fxml.substring(controlStart, logStart)
+        assertDailyStatisticsLabels(controlPane)
         assertTrue(footerStart in (controlStart + 1) until logStart,
             "version footer must remain inside the control pane")
 
@@ -46,9 +48,7 @@ class MainLayoutTest {
         assertTrue(logPane.contains("VBox.vgrow=\"ALWAYS\""))
         assertTrue(logPane.contains("fitToWidth=\"true\""))
         assertTrue(logPane.contains("hbarPolicy=\"NEVER\""))
-        assertTrue(logPane.contains("总对局数："))
-        assertTrue(logPane.contains("实战局数（未投降）："))
-        assertTrue(logPane.contains("实战胜率："))
+        assertDailyStatisticsLabels(logPane)
         assertTrue(logPane.contains("fx:id=\"logTotalGameCount\""))
         assertTrue(logPane.contains("fx:id=\"logPlayedGameCount\""))
         assertTrue(logPane.contains("fx:id=\"logWinningPercentage\""))
@@ -62,5 +62,14 @@ class MainLayoutTest {
             appModuleRoot.resolve("src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt"),
         )
         assertTrue(controller.contains("label.isWrapText = true"), "Narrow log entries must wrap instead of clipping or scrolling horizontally")
+    }
+
+    private fun assertDailyStatisticsLabels(pane: String) {
+        assertTrue(pane.contains("今日总对局数："))
+        assertTrue(pane.contains("今日实战局数（未投降）："))
+        assertTrue(pane.contains("今日实战胜率："))
+        assertTrue(pane.contains("今日游戏时长："))
+        assertTrue(pane.contains("今日经验："))
+        assertTrue(pane.contains("今日经验/分钟："))
     }
 }

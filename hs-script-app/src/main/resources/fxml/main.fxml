@@ -113,10 +113,10 @@
                         </rowConstraints>
 
                         <Label GridPane.rowIndex="0" GridPane.columnIndex="0"
-                               text="总对局数："
+                               text="今日总对局数："
                                contentDisplay="RIGHT">
                             <tooltip>
-                                <Tooltip text="全部已提交结算的对局；结算日志、截图和记录使用同一个总第 N 局序号。"/>
+                                <Tooltip text="今天已提交结算的对局数；结算日志、截图和记录仍使用跨日期递增的总第 N 局序号。"/>
                             </tooltip>
                             <graphic>
                                 <Text text="0" fx:id="totalGameCount"/>
@@ -124,10 +124,10 @@
                         </Label>
 
                         <Label GridPane.rowIndex="0" GridPane.columnIndex="1"
-                               text="实战局数（未投降）："
+                               text="今日实战局数（未投降）："
                                contentDisplay="RIGHT">
                             <tooltip>
-                                <Tooltip text="已完成且未记录为我方主动投降的对局；仅用于实战胜率分母。"/>
+                                <Tooltip text="今天已完成且未记录为我方主动投降的对局；仅用于今日实战胜率分母。"/>
                             </tooltip>
                             <graphic>
                                 <Text text="0" fx:id="playedGameCount"/>
@@ -135,7 +135,7 @@
                         </Label>
 
                         <Label GridPane.rowIndex="1" GridPane.columnIndex="0"
-                               text="实战胜率："
+                               text="今日实战胜率："
                                contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="?" fx:id="winningPercentage"/>
@@ -143,7 +143,7 @@
                         </Label>
 
                         <Label GridPane.rowIndex="1" GridPane.columnIndex="1"
-                               text="游戏时长："
+                               text="今日游戏时长："
                                contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="0" fx:id="gameTime"/>
@@ -151,7 +151,7 @@
                         </Label>
 
                         <Label GridPane.rowIndex="2" GridPane.columnIndex="0"
-                               text="经验："
+                               text="今日经验："
                                contentDisplay="RIGHT">
                             <tooltip>
                                 <Tooltip text="预估值"/>
@@ -162,7 +162,7 @@
                         </Label>
 
                         <Label GridPane.rowIndex="2" GridPane.columnIndex="1"
-                               text="经验/分钟："
+                               text="今日经验/分钟："
                                contentDisplay="RIGHT">
                             <tooltip>
                                 <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
@@ -256,43 +256,43 @@
                             <RowConstraints prefHeight="24" vgrow="NEVER"/>
                         </rowConstraints>
                         <Label GridPane.rowIndex="0" GridPane.columnIndex="0"
-                               text="总对局数：" contentDisplay="RIGHT">
+                               text="今日总对局数：" contentDisplay="RIGHT">
                             <tooltip>
-                                <Tooltip text="全部已提交结算的对局；结算日志、截图和记录使用同一个总第 N 局序号。"/>
+                                <Tooltip text="今天已提交结算的对局数；结算日志、截图和记录仍使用跨日期递增的总第 N 局序号。"/>
                             </tooltip>
                             <graphic>
                                 <Text text="0" fx:id="logTotalGameCount"/>
                             </graphic>
                         </Label>
                         <Label GridPane.rowIndex="0" GridPane.columnIndex="1"
-                               text="实战局数（未投降）：" contentDisplay="RIGHT">
+                               text="今日实战局数（未投降）：" contentDisplay="RIGHT">
                             <tooltip>
-                                <Tooltip text="已完成且未记录为我方主动投降的对局；仅用于实战胜率分母。"/>
+                                <Tooltip text="今天已完成且未记录为我方主动投降的对局；仅用于今日实战胜率分母。"/>
                             </tooltip>
                             <graphic>
                                 <Text text="0" fx:id="logPlayedGameCount"/>
                             </graphic>
                         </Label>
                         <Label GridPane.rowIndex="1" GridPane.columnIndex="0"
-                               text="实战胜率：" contentDisplay="RIGHT">
+                               text="今日实战胜率：" contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="?" fx:id="logWinningPercentage"/>
                             </graphic>
                         </Label>
                         <Label GridPane.rowIndex="1" GridPane.columnIndex="1"
-                               text="游戏时长：" contentDisplay="RIGHT">
+                               text="今日游戏时长：" contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="0" fx:id="logGameTime"/>
                             </graphic>
                         </Label>
                         <Label GridPane.rowIndex="2" GridPane.columnIndex="0"
-                               text="经验：" contentDisplay="RIGHT">
+                               text="今日经验：" contentDisplay="RIGHT">
                             <graphic>
                                 <Text text="0" fx:id="logExp"/>
                             </graphic>
                         </Label>
                         <Label GridPane.rowIndex="2" GridPane.columnIndex="1"
-                               text="经验/分钟：" contentDisplay="RIGHT">
+                               text="今日经验/分钟：" contentDisplay="RIGHT">
                             <tooltip>
                                 <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
                             </tooltip>
