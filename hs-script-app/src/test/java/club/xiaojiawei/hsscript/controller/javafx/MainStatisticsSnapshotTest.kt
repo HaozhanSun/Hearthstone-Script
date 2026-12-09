@@ -33,6 +33,24 @@ class MainStatisticsSnapshotTest {
     }
 
     @Test
+    fun `narrow pane measurements retain display minutes and exact timed XP rate`() {
+        val snapshot = MainStatisticsSnapshot.from(
+            totalGameCount = 108,
+            playedGameCount = 108,
+            playedWinCount = 77,
+            hangingTimeMinutes = 878,
+            experience = 4214,
+            playDurationSeconds = 52_680,
+            timedExperience = 4209,
+        )
+
+        assertEquals("71.3%", snapshot.winningPercentage)
+        assertEquals("14h38m", snapshot.gameTime)
+        assertEquals("4214", snapshot.experience)
+        assertEquals("4.79", snapshot.experiencePerMinute)
+    }
+
+    @Test
     fun `xp per minute uses exact completed-game seconds instead of rounded display minutes`() {
         val snapshot = MainStatisticsSnapshot.from(
             totalGameCount = 2,

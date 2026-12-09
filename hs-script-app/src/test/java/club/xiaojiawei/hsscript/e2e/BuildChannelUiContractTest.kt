@@ -85,6 +85,12 @@ class BuildChannelUiContractTest {
 
         val deploy = Files.readString(root.resolve("build-and-deploy.ps1"))
         assertTrue(deploy.contains("-Dbuild-channel=\$Channel"))
+        val releaseTestSelector = Regex("-Dtest=([^']+)").find(deploy)?.groupValues?.get(1)
+            ?: error("release path must define its focused test selector")
+        assertTrue(releaseTestSelector.split(',').contains("MainLayoutTest"),
+            "Beta release verification must run the stats layout regression")
+        assertTrue(releaseTestSelector.split(',').contains("BuildChannelUiContractTest"),
+            "Beta release verification must run the channel UI contract")
 
         val controller = Files.readString(root.resolve(
             "hs-script-app/src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt",
