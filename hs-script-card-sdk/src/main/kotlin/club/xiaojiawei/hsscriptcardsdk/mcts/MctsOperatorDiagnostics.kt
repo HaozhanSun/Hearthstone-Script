@@ -20,10 +20,32 @@ data class MctsOperatorWarning(
     )
 
     fun toUiLine(): String = when {
-        identityIncomplete -> "识别信息不完整：无法确认一张手牌，策略采用保守处理。"
+        identityIncomplete -> identityUiLine(cardName, cardId, entityId)
         reasonCodes.any { it == "aredar-brute-not-last-card-in-hand" } ->
             "艾瑞达蛮兵暂未出牌：当前策略暂缓。"
         else -> "${cardName}动作暂缓，请查看脚本日志。"
+    }
+
+    companion object {
+        /** Preserve the available identity without asserting that a card was skipped. */
+        fun identityUiLine(name: String?, cardId: String?, entityId: String?): String {
+            val knownName = name?.trim()?.takeIf {
+                it.isNotBlank() && !it.startsWith("UNKNOWN", ignoreCase = true) &&
+                    it !in setOf("未识别卡牌", "<BLANK>", "<EMPTY>")
+            }
+            val id = cardId?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_]+")) &&
+                !it.equals("UNKNOWN", ignoreCase = true) }
+            val entity = entityId?.trim()?.takeIf { it.matches(Regex("[A-Za-z0-9_-]+")) &&
+                !it.equals("UNKNOWN", ignoreCase = true) }
+            val identity = when {
+                knownName != null && id != null -> "$knownName ($id)"
+                knownName != null -> knownName
+                id != null -> "名称未确认 ($id)"
+                entity != null -> "名称及卡牌ID未确认 (实体 $entity)"
+                else -> "名称及卡牌ID未确认（无可用实体ID）"
+            }
+            return "识别信息不完整：$identity。"
+        }
     }
 }
 

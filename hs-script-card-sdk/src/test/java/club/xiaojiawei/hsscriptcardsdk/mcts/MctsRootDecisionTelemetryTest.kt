@@ -50,7 +50,7 @@ class MctsRootDecisionTelemetryTest {
             listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
             warnings.single().toRecord()["reasonCodes"],
         )
-        assertFalse(warnings.single().toUiLine().contains("VAC_938"))
+        assertTrue(warnings.single().toUiLine().contains("VAC_938"))
         assertFalse(warnings.single().toUiLine().contains("entity-vac-938"))
 
         val deduper = MctsOperatorWarningDeduper()

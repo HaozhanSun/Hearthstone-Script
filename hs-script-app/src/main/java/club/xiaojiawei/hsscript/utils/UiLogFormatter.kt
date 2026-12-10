@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.utils
 
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsOperatorWarning
 import java.io.File
 import java.net.URI
 import java.nio.file.Paths
@@ -245,7 +246,8 @@ object UiLogFormatter {
     }
 
     private fun formatMctsOperatorWarning(raw: String): String {
-        val name = value(raw, "name")?.takeUnless { it.startsWith("UNKNOWN", ignoreCase = true) }
+        val name = raw.substringAfter(" name=", "").substringBefore(" kind=").trim()
+            .takeIf { it.isNotBlank() && !it.startsWith("UNKNOWN", ignoreCase = true) }
         val reasons = value(raw, "reason").orEmpty().split(',').filter(String::isNotBlank)
         val kind = value(raw, "kind")
         val identityIncomplete = kind == "IDENTITY" || kind == "IDENTITY_FILTERED"
@@ -257,7 +259,9 @@ object UiLogFormatter {
             else -> null
         }
         return when {
-            identityIncomplete -> "识别信息不完整：无法确认一张手牌，策略采用保守处理。"
+            identityIncomplete -> MctsOperatorWarning.identityUiLine(
+                name, value(raw, "cardId"), value(raw, "entityId"),
+            )
             condition != null -> "${prefix}暂未出牌：$condition。"
             else -> "卡牌动作暂缓，请查看脚本日志。"
         }

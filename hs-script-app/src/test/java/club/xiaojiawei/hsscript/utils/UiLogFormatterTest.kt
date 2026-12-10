@@ -85,15 +85,15 @@ class UiLogFormatterTest {
     }
 
     @Test
-    fun `Beta MCTS operator warnings render Chinese without machine identifiers`() {
+    fun `Beta MCTS identity warnings retain card identity without decision identifiers`() {
         val identity = UiLogFormatter.format(
             "MCTS_OPERATOR_WARNING name=艾瑞达蛮兵 kind=IDENTITY_FILTERED " +
                 "reason=ID_ONLY,UNKNOWN_ENTITY_NAME,INVALID_CARD_TYPE,MISSING_CARD_ID " +
                 "cardId=VAC_938 entityId=entity-123 decisionId=decision-456",
         )
-        assertEquals("识别信息不完整：无法确认一张手牌，策略采用保守处理。", identity)
+        assertEquals("识别信息不完整：艾瑞达蛮兵 (VAC_938)。", identity)
         assertFalse(identity.contains("MCTS_OPERATOR_WARNING"))
-        assertFalse(identity.contains("VAC_938"))
+        assertTrue(identity.contains("VAC_938"))
         assertFalse(identity.contains("entity-123"))
         assertFalse(identity.contains("decision-456"))
         assertFalse(identity.contains("ID_ONLY"))
@@ -117,6 +117,34 @@ class UiLogFormatterTest {
             Level.INFO_INT,
             betaNoiseReduction = false,
         ))
+    }
+
+    @Test
+    fun `identity warnings show actual observed cards and distinguish missing names`() {
+        val examples = listOf(
+            "前锋战斧" to "BAR_844",
+            "南海船长" to "CORE_NEW1_027",
+            "尤格-萨隆的谜之匣" to "ULD_216",
+            "Mass Polymorph" to "AV_218",
+        )
+        for ((name, id) in examples) {
+            assertEquals(
+                "识别信息不完整：$name ($id)。",
+                UiLogFormatter.format("MCTS_OPERATOR_WARNING name=$name kind=IDENTITY_FILTERED reason=ID_ONLY cardId=$id entityId=123"),
+            )
+        }
+        assertEquals(
+            "识别信息不完整：名称未确认 (BE_042)。",
+            UiLogFormatter.format("MCTS_OPERATOR_WARNING name=未识别卡牌 kind=IDENTITY_FILTERED reason=ID_ONLY cardId=BE_042 entityId=195"),
+        )
+        assertEquals(
+            "识别信息不完整：名称及卡牌ID未确认 (实体 195)。",
+            UiLogFormatter.format("MCTS_OPERATOR_WARNING name=UNKNOWN ENTITY kind=IDENTITY_FILTERED reason=MISSING_CARD_ID cardId= entityId=195"),
+        )
+        assertEquals(
+            "识别信息不完整：名称及卡牌ID未确认（无可用实体ID）。",
+            UiLogFormatter.format("MCTS_OPERATOR_WARNING name=未识别卡牌 kind=IDENTITY reason=MISSING_CARD_ID cardId= entityId="),
+        )
     }
 
     @Test
