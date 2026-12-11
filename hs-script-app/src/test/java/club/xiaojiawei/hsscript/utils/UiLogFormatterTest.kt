@@ -126,6 +126,11 @@ class UiLogFormatterTest {
             "南海船长" to "CORE_NEW1_027",
             "尤格-萨隆的谜之匣" to "ULD_216",
             "Mass Polymorph" to "AV_218",
+            "群体变形" to "AV_218",
+            "列王遗宝" to "TLC_334",
+            "深呼吸" to "ONY_006",
+            "开进码头" to "SW_028",
+            "狂暴邪翼蝠" to "YOD_032",
         )
         for ((name, id) in examples) {
             assertEquals(
@@ -136,6 +141,10 @@ class UiLogFormatterTest {
         assertEquals(
             "识别信息不完整：名称未确认 (BE_042)。",
             UiLogFormatter.format("MCTS_OPERATOR_WARNING name=未识别卡牌 kind=IDENTITY_FILTERED reason=ID_ONLY cardId=BE_042 entityId=195"),
+        )
+        assertEquals(
+            "识别信息不完整：名称未确认 (AV_218)。",
+            UiLogFormatter.format("MCTS_OPERATOR_WARNING name=UNKNOWN ENTITY kind=IDENTITY reason=UNKNOWN_ENTITY_NAME cardId=AV_218 entityId=188"),
         )
         assertEquals(
             "识别信息不完整：名称及卡牌ID未确认 (实体 195)。",
