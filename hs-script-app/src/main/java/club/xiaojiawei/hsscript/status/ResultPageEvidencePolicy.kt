@@ -214,12 +214,18 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.430..0.438 &&
             centerDarkRatio in 0.207..0.213 &&
             bannerWarmRatio in 0.469..0.476
+        // v959's preserved Victory/Continue frame measured .03955/.43992/.16059/.47274.
+        // Keep the four-region profile separate from the existing animation crops.
+        val liveCasualGoldVictoryV959Variant = continueGrayLightRatio in 0.039..0.041 &&
+            bannerLowSaturationRatio in 0.439..0.441 &&
+            centerDarkRatio in 0.155..0.167 &&
+            bannerWarmRatio in 0.471..0.478
         if (liveCasualGoldVictoryVariant || liveCasualGoldVictoryWideMedallionVariant ||
             liveCasualGoldVictoryRewardBadgeVariant || liveCasualGoldVictoryWidePanelVariant ||
             liveCasualGoldVictoryAlternateBoardVariant || liveCasualGoldVictoryAlternateAnimationVariant ||
             liveCasualGoldVictoryAlternateAnimationCrop || liveCasualGoldVictoryPlusEightVariant ||
             liveCasualGoldVictoryV938Variant || liveCasualGoldVictoryV940TransitionVariant ||
-            liveCasualGoldVictoryV955Variant
+            liveCasualGoldVictoryV955Variant || liveCasualGoldVictoryV959Variant
         ) return true
         // The result plaque has a stable amount of warm artwork in both the
         // rank reward and live defeat captures. Menus and the pre-overlay

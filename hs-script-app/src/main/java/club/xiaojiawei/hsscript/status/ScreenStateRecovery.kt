@@ -444,6 +444,10 @@ object ScreenStateRecovery {
         }
         val recentActiveScreen = LifecycleTrace.hasRecentActiveMatchmakingScreen()
         val shortEntryGuard = LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()
+        val currentTerminalProof = useUpstreamClassifier && currentSessionReady && !WarEx.inWar &&
+            !queueVisible && !recentActiveScreen && !shortEntryGuard &&
+            PowerLogListener.hasCurrentGameCompleteTerminalPowerLogEvidence()
+        val provenResultCandidate = isProvenBetaResultCandidate(capture.image, currentTerminalProof)
         // A completed result page can leave the lifecycle/session latch stale
         // until the Continue transition is observed.  Let the exact visual
         // rank-result proof reach the candidate classifier before the generic
@@ -457,6 +461,7 @@ object ScreenStateRecovery {
             shortEntryGuard = shortEntryGuard,
             image = capture.image,
             useUpstreamClassifier = useUpstreamClassifier,
+            authoritativeTerminalProof = currentTerminalProof,
         )
         if (useUpstreamClassifier && skipCandidateOcr) {
             // A current Power.log/session, active in-war state, fresh SEARCHING
@@ -506,7 +511,14 @@ object ScreenStateRecovery {
         // limited to the Beta candidate watchdog. Generic recovery callers
         // retain their existing OCR/detect semantics (including Stable/RC).
         val visualClassification = if (useUpstreamClassifier) {
-            classifyBetaCandidateVisual(
+            if (provenResultCandidate) {
+                UpstreamScreenStateRecovery.FreshScreenClassification(
+                    screen = "RESULT",
+                    mode = ModeEnum.GAMEPLAY.name,
+                    confidence = 92,
+                    evidence = "current-powerlog-terminal-and-result-visual",
+                )
+            } else classifyBetaCandidateVisual(
                 currentSessionReady = capture.evidence.currentSessionReady,
                 purpose = capture.purpose,
                 image = capture.image,
@@ -696,6 +708,7 @@ object ScreenStateRecovery {
         queueVisible: Boolean = false,
         recentActiveScreen: Boolean = false,
         shortEntryGuard: Boolean = false,
+        authoritativeTerminalProof: Boolean = false,
     ): Boolean = shouldSkipBetaCandidateOcrForCapture(
         currentSessionReady = currentSessionReady,
         inWar = inWar,
@@ -704,7 +717,11 @@ object ScreenStateRecovery {
         shortEntryGuard = shortEntryGuard,
         image = image,
         useUpstreamClassifier = true,
+        authoritativeTerminalProof = authoritativeTerminalProof,
     )
+
+    private fun isProvenBetaResultCandidate(image: BufferedImage, authoritativeTerminalProof: Boolean): Boolean =
+        authoritativeTerminalProof && UpstreamScreenStateRecovery.classifyImageForResultFixture(image) == "RESULT"
 
     private fun betaCandidateOcrShouldSkip(
         currentSessionReady: Boolean,
@@ -722,6 +739,7 @@ object ScreenStateRecovery {
         shortEntryGuard: Boolean,
         image: BufferedImage,
         useUpstreamClassifier: Boolean,
+        authoritativeTerminalProof: Boolean,
     ): Boolean {
         val exactRankResultVisual = useUpstreamClassifier && currentSessionReady &&
             !inWar && !recentActiveScreen && !shortEntryGuard &&
@@ -734,7 +752,11 @@ object ScreenStateRecovery {
             queueVisible,
             recentActiveScreen,
             shortEntryGuard,
-        ) && !exactRankResultVisual
+        ) && !exactRankResultVisual && !isProvenBetaResultCandidate(
+            image,
+            useUpstreamClassifier && currentSessionReady && !inWar && !queueVisible &&
+                !recentActiveScreen && !shortEntryGuard && authoritativeTerminalProof,
+        )
     }
 
     /** Deterministic timeout seam; production still supplies the native OCR probe. */
