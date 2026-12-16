@@ -1,5 +1,9 @@
 # MCTS root decision telemetry
 
+## Collect operator warnings
+
+Run `./tools/collect-mcts-operator-warnings.ps1 -LogRoot <log-directory> -OutputFile <report.jsonl>` from the source checkout. The command scans `hs_script*.log` recursively and groups emitted warnings by card identity, name, kind and individual reason. It reports unparsed lines and preserves first and last timestamps when present. A warning with multiple reasons contributes once to each reason group. Counts reflect emitted warnings, which the application may deduplicate, and do not count every search scan. Run `./tests/Collect-MctsOperatorWarnings.Tests.ps1` for the synthetic regression.
+
 Each MCTS search writes a bounded `root_decision_summary` JSONL record
 to that game's `log/mcts-replay/game-*/decisions.jsonl` file. The record
 correlates with `search_started`, `search_selected`, and live outcome records
