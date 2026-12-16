@@ -41,6 +41,9 @@ object MctsRoundScreenshot {
             captureAction(war, stage, step, phase, action, confirmation)?.absolutePath
         }
         MctsReplayTrace.installActionConfirmationProbe(PowerActionEvidence::actionConfirmedRecently)
+        MctsReplayTrace.installTerminalEvidenceProbe(
+            club.xiaojiawei.hsscript.listener.log.PowerLogListener::controllerTerminalEvidence,
+        )
     }
 
     fun capture(war: War, completedTurn: Int): File? {

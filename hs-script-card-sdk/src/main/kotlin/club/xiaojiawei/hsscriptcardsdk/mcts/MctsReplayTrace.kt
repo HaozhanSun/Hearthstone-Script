@@ -38,6 +38,8 @@ object MctsReplayTrace {
     @Volatile
     private var visualBridgeLookupAttempted = false
     @Volatile
+    private var terminalEvidenceProbe: ((War) -> ControllerTerminalEvidence?)? = null
+    @Volatile
     private var actionConfirmationProbe: ((String, String, Long) -> Boolean)? = null
 
     /** Stable fields shared by dispatch and outcome records for one chosen root action. */
@@ -77,6 +79,16 @@ object MctsReplayTrace {
     ) {
         visualSnapshotter = snapshotter
     }
+
+    /** Optional read-only app bridge for current-game terminal evidence. */
+    fun installTerminalEvidenceProbe(probe: (War) -> ControllerTerminalEvidence?) {
+        terminalEvidenceProbe = probe
+    }
+
+    fun controllerTerminalEvidence(war: War): ControllerTerminalEvidence? = runCatching {
+        ensureAppVisualBridge()
+        terminalEvidenceProbe?.invoke(war)
+    }.getOrNull()
 
     /** App-layer bridge for fresh authoritative Power.log action evidence. */
     fun installActionConfirmationProbe(probe: (String, String, Long) -> Boolean) {

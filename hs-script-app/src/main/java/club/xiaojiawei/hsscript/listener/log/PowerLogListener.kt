@@ -232,6 +232,16 @@ object PowerLogListener :
     }
 
     /** Complete current-game terminal markers plus a locally verified outcome, never a stale phase latch alone. */
+    /** Read-only telemetry evidence. Require the live WAR and its verified local entity to agree. */
+    internal fun controllerTerminalEvidence(war: club.xiaojiawei.hsscriptcardsdk.bean.War):
+        club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTerminalEvidence? {
+        if (WarEx.war !== war || war.startTime <= 0L) return null
+        val evidence = currentGamePowerLogTerminalTracker.currentGameTerminalForStableLocalPlayer() ?: return null
+        if (!evidence.complete || !evidence.finalGameOver || evidence.ownEntityId != war.me.gameId) return null
+        val outcome = evidence.ownPlayState?.takeIf { it in setOf("WON", "LOST", "CONCEDED") } ?: return null
+        return club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTerminalEvidence(evidence.gameIdentity, outcome)
+    }
+
     fun hasVerifiedCurrentGameTerminalOutcome(): Boolean =
         hasCurrentGameCompleteTerminalPowerLogEvidence() && currentGameTerminalForVerifiedLocalPlayer() != null
 

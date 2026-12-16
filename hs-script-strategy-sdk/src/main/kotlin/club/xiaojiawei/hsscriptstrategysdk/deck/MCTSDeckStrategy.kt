@@ -1023,6 +1023,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             val before = stateFingerprint(war)
             val actionStateBefore = lateActionState(war, action)
             val dispatchStartedAt = System.currentTimeMillis()
+            val controllerDispatchId = java.util.UUID.randomUUID().toString()
             val actionPhase = template.decisionModel?.actionOrderPhase(action, war)
             val beforeScreenshot = MctsReplayTrace.captureActionSnapshot(
                 war,
@@ -1048,6 +1049,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     "decisionExplanation" to currentDecisionExplanation?.toRecord(),
                     "stateBefore" to before,
                     "dispatchStartedAt" to dispatchStartedAt,
+                    "controllerDispatchId" to controllerDispatchId,
                 ),
             )
             log.info {
@@ -1077,6 +1079,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             val preDispatchMs = (System.nanoTime() - preDispatchStartedAt) / 1_000_000L
             var actionCallbackMs = 0L
             var afterDispatchSnapshotMs = 0L
+            var traceStage = club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTraceStage.CALLBACK
             try {
                 val callbackStartedAt = System.nanoTime()
                 val isNoTargetMinionPlay = action is PlayAction &&
@@ -1086,6 +1089,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 } else {
                     action.exec.accept(war)
                 }
+                traceStage = club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTraceStage.POST_CALLBACK
                 actionCallbackMs = (System.nanoTime() - callbackStartedAt) / 1_000_000L
                 phaseFence.observe(actionPhase)
                 if (action is PlayAction && action.creator?.cardType === CardTypeEnum.WEAPON) {
@@ -1112,6 +1116,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "step" to actionCount + 1,
                         "action" to describeAction(action),
                         "actionPhase" to actionPhase?.name,
+                        "controllerDispatchId" to controllerDispatchId,
                         "phaseFenceAfter" to phaseFence.snapshot(),
                         "screenshotAfterDispatch" to afterDispatchScreenshot,
                         "stateChangedImmediately" to (stateFingerprint(war) != before),
@@ -1120,6 +1125,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                         "decisionExplanation" to explanationForActualAction(action, currentDecisionExplanation)?.toRecord(),
                     ),
                 )
+                traceStage = club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTraceStage.POST_DISPATCH_WAIT
                 waitForBlindeyeJudgeAnimation(action)
             } catch (error: Throwable) {
                 if (!war.isMyTurn) {
@@ -1136,7 +1142,13 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     war,
                     "controller_branch",
                     if (!war.isMyTurn) "action-failed-after-turn-ended" else "action-dispatch-exception",
-                    mapOf("strategy" to name(), "step" to actionCount + 1, "action" to describeAction(action), "error" to error::class.java.simpleName),
+                    mapOf("strategy" to name(), "step" to actionCount + 1, "action" to describeAction(action),
+                        "error" to error::class.java.simpleName, "controllerDispatchId" to controllerDispatchId) +
+                        club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationTelemetry.details(
+                            MctsReplayTrace.actionOutcomeDetails(path, action, "EXCEPTION")["decisionId"] as? String,
+                            traceStage, error, !war.isMyTurn,
+                            if (error is InterruptedException) MctsReplayTrace.controllerTerminalEvidence(war) else null,
+                        ),
                 )
                 break
             }
