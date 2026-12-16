@@ -2,6 +2,8 @@
 
 This migration ZIP contains the manifest-selected Beta build, its `lib`, `plugin`, `resources`, and `aot` runtime files, configuration, user data (including statistics/card databases), all root card-database backup snapshots, rollback backups, and a point-in-time copy of all files visible through the source `log` junction. It also contains restore/verification scripts and a per-file SHA-256 manifest. It excludes old versioned application JAR/ZIP history, debug screenshots, deployment-recovery scratch files, process markers/locks, and active OS shortcuts. Existing configuration backups inside `config` and runtime rollback backups are retained.
 
+The exporter requires the root scripts listed in `Runtime-Contracts.psd1` and stops if any are missing. Run `tools/portable/Runtime-Contracts.Tests.ps1` from the source checkout to compare the list with the release script and verify a synthetic ZIP, including transient-file exclusions. This test does not access the installed runtime or start the application.
+
 ## Destination requirements
 
 - Windows 10 22H2 or Windows 11 x64, with permission to write the chosen destination and create user shortcuts.

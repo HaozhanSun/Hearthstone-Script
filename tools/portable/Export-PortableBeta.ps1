@@ -11,6 +11,10 @@ $output = [IO.Path]::GetFullPath($OutputZip)
 $manifestPath = Join-Path $runtime 'deployment-manifest.json'
 if (!(Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Deployment manifest is missing.' }
 $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+$contracts = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'Runtime-Contracts.psd1')
+foreach ($name in $contracts.RequiredScripts) {
+    if (!(Test-Path -LiteralPath (Join-Path $runtime $name) -PathType Leaf)) { throw "Required runtime contract is missing: $name" }
+}
 $jarPath = Join-Path $runtime ([string]$manifest.appJar)
 if (!(Test-Path -LiteralPath $jarPath -PathType Leaf)) { throw 'Manifest-selected application JAR is missing.' }
 $jarHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -37,7 +41,7 @@ try {
             Copy-Item -LiteralPath $file.FullName -Destination $destination
         }
     }
-    foreach ($name in @([string]$manifest.appJar,'hs_cards.db','deployment-manifest.json','strategy-deployment-manifest.json','release-channel.json','logback.xml','launch-as-admin.vbs','launch-newest-as-admin.ps1','deployment-contract.ps1','launcher-guardian-policy.ps1','debug-run-diagnostics.ps1','debug-run-hardcap.psm1','debug-run-hardcap-watchdog.ps1','debug-run-hardcap-launcher.ps1','beta-control.ps1','hs-script.bat','hs-script.exe','hs-script-beta.ico','LICENSE','LICENSE1')) {
+    foreach ($name in (@($contracts.RequiredScripts) + @([string]$manifest.appJar,'hs_cards.db','deployment-manifest.json','strategy-deployment-manifest.json','release-channel.json','logback.xml','hs-script.exe','card-update-util.exe','force-stop.exe','inject-util.exe','install-drive.exe','update.exe','hs-script-beta.ico','LICENSE','LICENSE1'))) {
         $source = Join-Path $runtime $name
         if (Test-Path -LiteralPath $source -PathType Leaf) { Copy-Item -LiteralPath $source -Destination (Join-Path $stage $name) }
     }
