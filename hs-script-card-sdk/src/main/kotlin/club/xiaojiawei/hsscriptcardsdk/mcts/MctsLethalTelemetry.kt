@@ -56,7 +56,10 @@ object MctsLethalTelemetry {
      * hero that can attack only a taunt is still attackable, but contributes
      * zero to [totalAttack] because its face target is not currently legal.
      */
-    fun assess(war: War, selectedAction: Action? = null): Assessment {
+    fun assess(war: War, selectedAction: Action? = null): Assessment =
+        assessInternal(war, selectedAction, diagnostic = false)
+
+    private fun assessInternal(war: War, selectedAction: Action?, diagnostic: Boolean): Assessment {
         val rivalHero = war.rival.playArea.hero
         val rivalHeroId = rivalHero?.entityId
         val tauntCount = war.rival.playArea.cards.count { it.isTaunt && it.canBeAttacked() }
@@ -91,7 +94,7 @@ object MctsLethalTelemetry {
             if (card.cardType === CardTypeEnum.HERO) heroAttack else card.atc.coerceAtLeast(0)
         }
         val enemyHeroHealth = rivalHero?.let { (it.bloodLimit() - it.damage).coerceAtLeast(0) } ?: 0
-        val spellResult = spellDamage(war)
+        val spellResult = spellDamage(war, diagnostic)
         val tauntHeal = opponentHeroHealFromTaunt(war)
         val unknown = (spellResult.unknownEffects + tauntHeal.unknownEffects).distinct()
         // The taunt-heal value is diagnostic for a possible taunt attack. It
@@ -131,6 +134,22 @@ object MctsLethalTelemetry {
         )
     }
 
+    /** Diagnostic callers must never fail their surrounding controller on a changing live snapshot. */
+    fun recordSafely(war: War, strategy: String, step: Int, selectedAction: Action?) {
+        diagnosticOrNull { recordBeforeAttackDecision(war, strategy, step, selectedAction) }
+    }
+
+    internal fun <T> diagnosticOrNull(block: () -> T): T? = try {
+        block()
+    } catch (error: Exception) {
+        log.debug { "MCTS diagnostic snapshot unavailable: ${error.javaClass.simpleName}" }
+        null
+    }
+
+    /** ArrayList.toArray avoids a fail-fast iterator over the live hand. */
+    internal fun <T : Any> diagnosticSnapshot(cards: ArrayList<T>): List<T> =
+        ArrayList(cards)
+
     /** Emit one record for a state/decision pair; repeated rescans are silent. */
     fun recordBeforeAttackDecision(
         war: War,
@@ -138,7 +157,7 @@ object MctsLethalTelemetry {
         step: Int,
         selectedAction: Action?,
     ): Assessment {
-        val assessment = assess(war, selectedAction)
+        val assessment = assessInternal(war, selectedAction, diagnostic = true)
         val key = "${gameKey(war)}|${assessment.stateKey}|${assessment.decision}|$strategy"
         val shouldEmit = synchronized(emittedKeys) {
             if (emittedKeys.containsKey(key)) false else {
@@ -196,10 +215,11 @@ object MctsLethalTelemetry {
     private data class SpellDamageResult(val damage: Int, val unknownEffects: List<String>)
     private data class OpponentHeroHealResult(val heal: Int, val unknownEffects: List<String>)
 
-    private fun spellDamage(war: War): SpellDamageResult {
+    private fun spellDamage(war: War, diagnostic: Boolean): SpellDamageResult {
         val candidates = mutableListOf<Pair<Int, Int>>()
         val unknown = mutableListOf<String>()
-        war.me.handArea.cards.forEach { card ->
+        val cards = if (diagnostic) diagnosticSnapshot(war.me.handArea.cards) else war.me.handArea.cards
+        cards.forEach { card ->
             if (card.cost < 0 || card.cost > war.me.usableResource) return@forEach
             val damageText = CardUtil.getCardText(card.cardId)?.replace("$", "")?.let(CardUtil::getDamageValue)
             if (card.cardType !== CardTypeEnum.SPELL && damageText == null) return@forEach

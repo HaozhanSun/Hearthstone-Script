@@ -123,7 +123,7 @@ object ElementalMageMctsModel : MctsDecisionModel {
         // Keep the common, read-only lethal telemetry active for this strategy
         // too.  The shared recorder deduplicates repeated rescans, while the
         // Elemental model remains responsible only for its chain bookkeeping.
-        MctsLethalTelemetry.recordBeforeAttackDecision(
+        MctsLethalTelemetry.recordSafely(
             war = war,
             strategy = "元素法 V1.6",
             step = turn,

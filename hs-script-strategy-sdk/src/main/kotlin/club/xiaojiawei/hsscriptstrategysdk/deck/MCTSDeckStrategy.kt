@@ -660,7 +660,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             // well as at the dispatch boundary.  A search may return an
             // empty/EndTurn result, and that must not hide a state in which
             // the visible friendly attack already reaches the enemy hero.
-            MctsLethalTelemetry.recordBeforeAttackDecision(
+            MctsLethalTelemetry.recordSafely(
                 war,
                 name(),
                 actionCount + 1,
@@ -1013,7 +1013,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             // Observe the live attack budget immediately before the common
             // dispatch boundary.  This is telemetry only: the selected
             // action and its target remain entirely owned by MCTS.
-            MctsLethalTelemetry.recordBeforeAttackDecision(
+            MctsLethalTelemetry.recordSafely(
                 war,
                 name(),
                 actionCount + 1,
