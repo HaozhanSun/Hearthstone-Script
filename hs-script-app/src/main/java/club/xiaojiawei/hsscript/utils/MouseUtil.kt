@@ -32,6 +32,7 @@ import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissPermitStore
 import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissPolicy
 import club.xiaojiawei.hsscript.status.StartupQuestOverlayRecoveryFence
 import club.xiaojiawei.hsscript.status.ScreenStateRecovery
+import club.xiaojiawei.hsscript.status.ResultCapturePhaseTrace
 import club.xiaojiawei.hsscript.utils.GameUtil
 import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
 import club.xiaojiawei.hsscriptbase.config.log
@@ -296,12 +297,19 @@ object MouseUtil {
         val requestedTarget = hwnd ?: return RecoveryForegroundResult(false, null)
         val processId = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
             ?: return RecoveryForegroundResult(false, null)
-        val coordinated = StartupModeEntryDispatchPolicy.withRecoveryCapture(
-            processId,
-            requestedTarget.toString(),
-            waitMillis = captureLockWaitMillis,
-        ) {
-            withRecoveryForegroundUnlocked(requestedTarget, block)
+        var lockWaitStarted = ResultCapturePhaseTrace.start()
+        val coordinated = try {
+            StartupModeEntryDispatchPolicy.withRecoveryCapture(
+                processId,
+                requestedTarget.toString(),
+                waitMillis = captureLockWaitMillis,
+            ) {
+                ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.LOCK_WAIT, lockWaitStarted)
+                lockWaitStarted = 0L
+                withRecoveryForegroundUnlocked(requestedTarget, block)
+            }
+        } finally {
+            ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.LOCK_WAIT, lockWaitStarted)
         }
         if (coordinated == null) {
             log.info {
@@ -349,13 +357,16 @@ object MouseUtil {
         // before allowing capture.
         User32ExDll.INSTANCE.SetActiveWindow(target)
         User32.INSTANCE.SetForegroundWindow(target)
-        val confirmed = awaitVisibleForeground(target, "capture-hold")
-        if (confirmed) {
-            SystemUtil.delay(400)
-            User32.INSTANCE.BringWindowToTop(target)
-            User32ExDll.INSTANCE.SetActiveWindow(target)
-            User32.INSTANCE.SetForegroundWindow(target)
-            SystemUtil.delay(150)
+        val confirmed = ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_SETTLE) {
+            val visible = awaitVisibleForeground(target, "capture-hold")
+            if (visible) {
+                SystemUtil.delay(400)
+                User32.INSTANCE.BringWindowToTop(target)
+                User32ExDll.INSTANCE.SetActiveWindow(target)
+                User32.INSTANCE.SetForegroundWindow(target)
+                SystemUtil.delay(150)
+            }
+            visible
         }
         log.info {
             "E2E_RECOVERY_FOREGROUND_HOLD hwnd=$target heldTopmost=$heldTopmost " +
@@ -364,15 +375,19 @@ object MouseUtil {
                 "targetPid=${windowProcessId(target)} settleMs=550"
         }
         if (!confirmed) {
-            if (!wasTopmost) setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_RELEASE) {
+                if (!wasTopmost) setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+            }
             return RecoveryForegroundResult(false, null)
         }
 
         return try {
             RecoveryForegroundResult(true, block())
         } finally {
-            if (!wasTopmost) {
-                setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_RELEASE) {
+                if (!wasTopmost) {
+                    setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+                }
             }
             log.info { "E2E_RECOVERY_FOREGROUND_RELEASE hwnd=$target restoredTopmost=${wasTopmost}" }
         }

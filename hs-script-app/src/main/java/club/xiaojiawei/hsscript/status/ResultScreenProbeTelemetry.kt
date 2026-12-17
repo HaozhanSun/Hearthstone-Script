@@ -7,6 +7,7 @@ internal data class ResultProbeCaptureTimings(
     val authorizedCaptureMs: Long = 0L,
     val screenshotSaveMs: Long = 0L,
     val visualAnalysisMs: Long = 0L,
+    val phases: ResultCapturePhaseTrace.Snapshot? = null,
 )
 
 internal data class ResultProbeOcrTimings(
@@ -42,6 +43,7 @@ internal object ResultScreenProbeTelemetry {
     ): String = "probeId=$probeId windowResolveMs=$windowResolveMs " +
         "authorizedCaptureMs=${capture.authorizedCaptureMs} screenshotSaveMs=${capture.screenshotSaveMs} " +
         "visualAnalysisMs=${capture.visualAnalysisMs} " +
+        "capturePhases=[${capture.phases?.format() ?: "NA"}] " +
         "ocrProvider=${ocr.provider} providerQueueMs=${ocr.providerQueueMs?.toString() ?: "NA"} " +
         "ocrPath=${ocr.path} ocrTotalMs=${ocr.totalMs} " +
         "ocrTargetedMs=${ocr.targetedMs} ocrSecondaryMs=${ocr.secondaryMs} " +

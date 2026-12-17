@@ -122,7 +122,9 @@ internal object ScreenRecoveryWindowCapture {
         val ownersBefore = sampleVisibleOwners(clientBounds)
         val image = runCatching {
             runCaptureIfForeignSurfaceClear(hwnd, foreignSurfaceReason) {
-                Robot().createScreenCapture(clientBounds)
+                ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.SCREEN_CAPTURE) {
+                    Robot().createScreenCapture(clientBounds)
+                }
             }
         }.getOrElse { error ->
             log.warn(error) {

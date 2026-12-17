@@ -1633,7 +1633,9 @@ object ScreenStateRecovery {
         val image = authorizedFrame.image
         val bounds = authorizedFrame.bounds
         val screenshotSaveStartedAt = System.nanoTime()
-        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
+        val saved = ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.SAVE) {
+            DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
+        }
         val screenshotSaveMs = ResultScreenProbeTelemetry.elapsedMs(screenshotSaveStartedAt)
         val file = saved?.file
         val visualAnalysisStartedAt = System.nanoTime()
@@ -2899,9 +2901,10 @@ object ScreenStateRecovery {
             val liveWindow = resolveLiveGameWindow()
             windowResolveMs = ResultScreenProbeTelemetry.elapsedMs(windowResolveStartedAt)
             if (liveWindow == null) return@runCatching report(ResultScreenObservation(null, captureAuthorized = false))
-            val capture = captureScreen(liveWindow)
+            val (capture, capturePhases) = ResultCapturePhaseTrace.probe(probeId) { captureScreen(liveWindow) }
+            captureTimings = ResultProbeCaptureTimings(phases = capturePhases)
             if (capture == null) return@runCatching report(ResultScreenObservation(null, captureAuthorized = false))
-            captureTimings = capture.resultProbeTimings
+            captureTimings = capture.resultProbeTimings.copy(phases = capturePhases)
             if (!ScreenRecoveryRuntime.isCurrent(token)) {
                 decisionPath = "RUNTIME_TOKEN_INVALID"
                 return@runCatching report(ResultScreenObservation(null, captureAuthorized = false))

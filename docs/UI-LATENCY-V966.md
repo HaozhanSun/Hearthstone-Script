@@ -22,6 +22,14 @@ The focused test run passed 13 tests with zero failures or errors (7 startup, 2 
 
 The earlier unconfirmed action remains unclassified. Matching authoritative Power.log and screenshot evidence was unavailable for a conclusive determination. No confirmation semantics were changed.
 
+## Result capture phase instrumentation
+
+The v969 supplied live sample contained 25 authorized result captures with a 2303 ms median, eight nonzero OCR observations with a 1496 ms median, and 189 foreground hold-to-release events with a 1065 ms median. These are different populations and cannot be added.
+
+Result probe timing lines now include capture lock wait, foreground settle, screen capture, foreground release, and save durations within the same probe ID. An NA field means the phase was not entered. The screen capture field measures the native image acquisition call, while authorization checks and other work remain in the overall authorized capture duration. Phases can be absent on paths that do not acquire the foreground hold. The release field measures restoration of the previous topmost state. These measurements are synchronous and scoped to the probe thread.
+
+No foreground wait was removed. A foreground window handle alone does not establish that composition has settled. No new live measurement or end-to-end improvement is claimed. Compare same-probe phase values in future logs before considering a wait change.
+
 ## Follow-up: synchronous recovery screenshot encoding
 
 A further source-only change uses a faster lossless PNG compression setting for Beta recovery screenshots. It retains synchronous saving, existing file retention and all capture authority checks. Other channels and other screenshot events retain their original encoding. Larger files may reach the existing byte retention limit sooner.

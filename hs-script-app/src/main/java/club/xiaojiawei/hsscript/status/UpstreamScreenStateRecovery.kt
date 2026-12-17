@@ -1578,7 +1578,9 @@ object UpstreamScreenStateRecovery {
         val authorizedCaptureMs = ResultScreenProbeTelemetry.elapsedMs(captureStartedAt)
         val image = authorizedFrame.image
         val screenshotStartedAt = System.nanoTime()
-        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
+        val saved = ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.SAVE) {
+            DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
+        }
         val screenshotSaveMs = ResultScreenProbeTelemetry.elapsedMs(screenshotStartedAt)
         val visualStartedAt = System.nanoTime()
         val visual = visualSignature(image)
@@ -3042,15 +3044,19 @@ object UpstreamScreenStateRecovery {
         }
         return runCatching {
         val captureStartedAt = System.nanoTime()
-        val authorizedCapture = captureVerifiedGameScreen(captureContext = "POST_RESULT_SEQUENCE")
+        val (authorizedCapture, capturePhases) = ResultCapturePhaseTrace.probe(probeId) {
+            captureVerifiedGameScreen(captureContext = "POST_RESULT_SEQUENCE")
+        }
         if (authorizedCapture == null) {
             captureTimings = ResultProbeCaptureTimings(
                 authorizedCaptureMs = ResultScreenProbeTelemetry.elapsedMs(captureStartedAt),
+                phases = capturePhases,
             )
             return@runCatching report(ResultScreenObservation(null, captureAuthorized = false))
         }
         captureTimings = authorizedCapture.capture.resultProbeTimings.copy(
             authorizedCaptureMs = ResultScreenProbeTelemetry.elapsedMs(captureStartedAt),
+            phases = capturePhases,
         )
         val visual = authorizedCapture.capture.visual
         if (ScreenWatchdog.hasVerifiedGameMenuOverlay(authorizedCapture.capture.image)) {
