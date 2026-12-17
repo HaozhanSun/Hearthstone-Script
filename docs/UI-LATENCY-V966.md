@@ -1,0 +1,23 @@
+# v966 local UI latency checkpoint
+
+## Evidence and limits
+
+The supplied v966 log sample contains 28 approximate terminal-to-next-accepted-Start pairs within 180 seconds. Median was 23.712 s and p95 was 77.202 s. None were at or below 10 s. These pairs include external and user-interface waits and do not establish causality.
+
+The 176 result capture probes had median 2067 ms and p95 4069 ms. The 55 nonzero targeted OCR observations had median 1332 ms. These are different populations and must not be added as a single end-to-end duration.
+
+A local 1920x1080 synthetic image experiment compared the existing per-pixel sampler with bulk row reads. The measured averages were 12.965 ms and 14.008 ms respectively over 12 iterations after warmup. The slower experiment was discarded. This is a local microbenchmark, not a result-recognition end-to-end measurement.
+
+## Changes
+
+Beta startup already uses a fixed-delay scheduler. Remove the additional inner delay while the game process is absent while retaining two consecutive verified window observations, pause/work checks, recovery budgets and the scheduler delay. This removes one requested sleep of approximately 500 ms per absent-process poll. Actual elapsed savings depend on scheduling and external game readiness.
+
+Matchmaking checkpoints now include monotonic elapsed milliseconds. Input sequencing and all existing authority and recovery checks remain unchanged. Result recognition behavior remains unchanged because no safe larger reduction was established.
+
+## Verification
+
+Run the startup policy, result telemetry and deck selection dispatch policy tests. Compare fresh comparable logs before making any claim about end-to-end improvement. No live runtime, deployment or online E2E verification was performed for this source-only checkpoint.
+
+The focused test run passed 13 tests with zero failures or errors (7 startup, 2 result telemetry, 4 deck selection dispatch). The startup change has a modeled saving of one inner sleep per absent-process poll. No comparable live startup or deck-to-start after sample is available.
+
+The earlier unconfirmed action remains unclassified. Matching authoritative Power.log and screenshot evidence was unavailable for a conclusive determination. No confirmation semantics were changed.

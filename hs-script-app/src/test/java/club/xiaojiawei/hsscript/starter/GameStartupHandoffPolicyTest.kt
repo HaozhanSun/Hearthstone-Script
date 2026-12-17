@@ -8,6 +8,13 @@ import kotlin.test.assertTrue
 
 class GameStartupHandoffPolicyTest {
     @Test
+    fun `Beta avoids the additional absent-process polling delay`() {
+        assertEquals(0, GameStartupHandoffPolicy.additionalPollDelayMs(true, 500))
+        assertEquals(500, GameStartupHandoffPolicy.additionalPollDelayMs(false, 500))
+        assertEquals(2, GameStartupHandoffPolicy.REQUIRED_STABLE_OBSERVATIONS)
+    }
+
+    @Test
     fun `requires two consecutive live window observations`() {
         val first = GameStartupHandoffPolicy.observe(GameStartupHandoffPolicy.State(), true, true, 1_000L)
         assertEquals(GameStartupHandoffPolicy.Decision.WAIT, first.decision)

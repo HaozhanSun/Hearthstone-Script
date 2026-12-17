@@ -32,6 +32,11 @@ internal object GameStartupHandoffPolicy {
 
     fun handshakeTimeoutRecheckDelayMs(): Long = HANDSHAKE_TIMEOUT_RECHECK_MS
 
+    // The scheduled fixed delay already spaces Beta observations. Avoid sleeping
+    // twice while the game process is absent.
+    fun additionalPollDelayMs(betaChannel: Boolean, requestedMs: Int): Int =
+        if (betaChannel) 0 else requestedMs.coerceAtLeast(0)
+
     fun observe(
         state: State,
         processAlive: Boolean,

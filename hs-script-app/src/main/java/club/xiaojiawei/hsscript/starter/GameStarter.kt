@@ -277,7 +277,8 @@ class GameStarter : AbstractStarter() {
                                 if (evaluation.decision == GameStartupHandoffPolicy.Decision.HANDOFF) {
                                     log.info {
                                         "GAME_STARTUP_HANDOFF_CONFIRMED " +
-                                            "stableObservations=${evaluation.state.stableObservations}"
+                                            "stableObservations=${evaluation.state.stableObservations} " +
+                                            "elapsedMs=${System.currentTimeMillis() - startTime}"
                                     }
                                     next(it)
                                 } else {
@@ -386,7 +387,10 @@ class GameStarter : AbstractStarter() {
                                     }
                                 }
                             }
-                            SystemUtil.delay(RandomUtil.getInteractionDelay(500))
+                            val extraDelay = GameStartupHandoffPolicy.additionalPollDelayMs(
+                                betaChannel, RandomUtil.getInteractionDelay(500),
+                            )
+                            if (extraDelay > 0) SystemUtil.delay(extraDelay)
                         }
                     } while (false)
                 },

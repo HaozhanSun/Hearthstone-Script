@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscript.strategy.mode
 
+import club.xiaojiawei.hsscript.status.ResultScreenProbeTelemetry
 import club.xiaojiawei.hsscript.bean.GameRect
 import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.enums.ConfigEnum
@@ -736,6 +737,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
 
     fun startMatching() {
         val traceId = matchmakingTraceSequence.incrementAndGet()
+        val traceStartedNanos = System.nanoTime()
         if (MandatoryRankSurrenderGuard.isTerminalCleanupPending()) {
             DeckSelectionInputPermit.invalidate()
             log.info {
@@ -796,7 +798,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             }
             return
         }
-        logMatchmakingCheckpoint(traceId, "before-start")
+        logMatchmakingCheckpoint(traceId, "before-start", traceStartedNanos)
         if (abortMatchmakingInputIfNoLongerNeeded(traceId, "before-start-click")) return
         // Keep the upstream entry sequence: Hearthstone may first display the
         // automatic deck-completion dialog.  A single start click can leave
@@ -809,29 +811,29 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             return
         }
         LifecycleTrace.markMatchmakingInputDispatched(dispatchAccepted = true)
-        logMatchmakingCheckpoint(traceId, "after-start-click")
+        logMatchmakingCheckpoint(traceId, "after-start-click", traceStartedNanos)
         SystemUtil.delayLong()
         if (abortMatchmakingInputIfNoLongerNeeded(traceId, "after-start-click", requireFreshObservation = true)) return
         log.info { "尝试确认自动补全套牌弹窗" }
-        logMatchmakingCheckpoint(traceId, "before-complete-deck-click-1")
+        logMatchmakingCheckpoint(traceId, "before-complete-deck-click-1", traceStartedNanos)
         if (!clickMatchmakingControl(COMPLETE_DECK_CONFIRM_RECT)) {
             cancelAllEnteredTasks()
             return
         }
-        logMatchmakingCheckpoint(traceId, "after-complete-deck-click-1")
+        logMatchmakingCheckpoint(traceId, "after-complete-deck-click-1", traceStartedNanos)
         SystemUtil.delayShortMedium()
         if (abortMatchmakingInputIfNoLongerNeeded(traceId, "after-complete-deck-click-1", requireFreshObservation = true)) return
         log.info { "重试确认自动补全套牌弹窗" }
-        logMatchmakingCheckpoint(traceId, "before-complete-deck-click-2")
+        logMatchmakingCheckpoint(traceId, "before-complete-deck-click-2", traceStartedNanos)
         if (!clickMatchmakingControl(COMPLETE_DECK_CONFIRM_RECT)) {
             cancelAllEnteredTasks()
             return
         }
-        logMatchmakingCheckpoint(traceId, "after-complete-deck-click-2")
+        logMatchmakingCheckpoint(traceId, "after-complete-deck-click-2", traceStartedNanos)
         SystemUtil.delayShortMedium()
         if (abortMatchmakingInputIfNoLongerNeeded(traceId, "after-complete-deck-click-2", requireFreshObservation = true)) return
         log.info { "确认补全后再次点击开始" }
-        logMatchmakingCheckpoint(traceId, "before-final-start-click")
+        logMatchmakingCheckpoint(traceId, "before-final-start-click", traceStartedNanos)
         val finalStartDispatched = clickMatchmakingStartControl()
         if (!finalStartDispatched) {
             cancelAllEnteredTasks()
@@ -839,7 +841,7 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
             return
         }
         LifecycleTrace.markMatchmakingInputDispatched(dispatchAccepted = true)
-        logMatchmakingCheckpoint(traceId, "after-final-start-click")
+        logMatchmakingCheckpoint(traceId, "after-final-start-click", traceStartedNanos)
         captureMatchmakingCheckpoint(traceId, "after-final-start-click")
         if (abortMatchmakingInputIfNoLongerNeeded(traceId, "after-final-start-click", requireFreshObservation = true)) return
         generateTimer(traceId)
@@ -940,10 +942,11 @@ object TournamentModeStrategy : AbstractModeStrategy<Any?>() {
         )
     }
 
-    private fun logMatchmakingCheckpoint(traceId: Long, stage: String) {
+    private fun logMatchmakingCheckpoint(traceId: Long, stage: String, startedNanos: Long) {
         val powerLog = PowerLogListener.logFile
         log.info {
             "MATCHMAKING_TRACE trace=$traceId stage=$stage " +
+                "elapsedMs=${ResultScreenProbeTelemetry.elapsedMs(startedNanos)} " +
                 "mode=${Mode.currMode?.name ?: "NONE"} " +
                 "pause=${PauseStatus.isPause} working=${WorkTimeListener.working} " +
                 "gameHwnd=${ScriptStatus.gameHWND} " +
