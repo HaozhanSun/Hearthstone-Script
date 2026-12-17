@@ -21,3 +21,13 @@ Run the startup policy, result telemetry and deck selection dispatch policy test
 The focused test run passed 13 tests with zero failures or errors (7 startup, 2 result telemetry, 4 deck selection dispatch). The startup change has a modeled saving of one inner sleep per absent-process poll. No comparable live startup or deck-to-start after sample is available.
 
 The earlier unconfirmed action remains unclassified. Matching authoritative Power.log and screenshot evidence was unavailable for a conclusive determination. No confirmation semantics were changed.
+
+## Follow-up: synchronous recovery screenshot encoding
+
+A further source-only change uses a faster lossless PNG compression setting for Beta recovery screenshots. It retains synchronous saving, existing file retention and all capture authority checks. Other channels and other screenshot events retain their original encoding. Larger files may reach the existing byte retention limit sooner.
+
+The checked-in benchmark writes three 1920x1080 fixture images to local temporary files, with two warmups and five measured writes per setting. Median baseline → candidate times were 461 → 413 ms, 418 → 380 ms, and 414 → 342 ms. File sizes were 2,586,952 → 2,782,256, 2,514,367 → 2,673,731, and 2,390,618 → 2,572,317 bytes. This is a local encoding benchmark, not a measurement of the live capture stage.
+
+The remaining full matchmaking sequence requests a 2–3 s wait and two 0.5–0.8 s waits, totaling 3–4.6 s if all stages run. They separate UI transitions and fresh observations, so removing them was not substantiated. Fresh Start proof captures and post-input observations remain required. The supplied 2.067 s capture and 1.332 s OCR medians do not isolate screenshot encoding or establish an end-to-end gain. External transition and queue waits remain unmeasured separately.
+
+Focused tests passed 28 cases covering PNG pixel equality and write denial, capture authority, telemetry, retention and dispatch policy. No runtime or deployment actions were taken.

@@ -1578,7 +1578,7 @@ object UpstreamScreenStateRecovery {
         val authorizedCaptureMs = ResultScreenProbeTelemetry.elapsedMs(captureStartedAt)
         val image = authorizedFrame.image
         val screenshotStartedAt = System.nanoTime()
-        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen")
+        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
         val screenshotSaveMs = ResultScreenProbeTelemetry.elapsedMs(screenshotStartedAt)
         val visualStartedAt = System.nanoTime()
         val visual = visualSignature(image)

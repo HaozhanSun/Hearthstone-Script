@@ -1633,7 +1633,7 @@ object ScreenStateRecovery {
         val image = authorizedFrame.image
         val bounds = authorizedFrame.bounds
         val screenshotSaveStartedAt = System.nanoTime()
-        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen")
+        val saved = DebugScreenshotRing.save(image, "screen-recovery", "stale-screen", recoveryEncoding = true)
         val screenshotSaveMs = ResultScreenProbeTelemetry.elapsedMs(screenshotSaveStartedAt)
         val file = saved?.file
         val visualAnalysisStartedAt = System.nanoTime()
