@@ -1080,6 +1080,11 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             var actionCallbackMs = 0L
             var afterDispatchSnapshotMs = 0L
             var traceStage = club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTraceStage.CALLBACK
+            val dispatchGameStart = war.startTime
+            val dispatchWarTurn = war.warTurn
+            val cancellationScope = club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.open(
+                dispatchGameStart, dispatchWarTurn, controllerDispatchId,
+            )
             try {
                 val callbackStartedAt = System.nanoTime()
                 val isNoTargetMinionPlay = action is PlayAction &&
@@ -1148,9 +1153,14 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                             MctsReplayTrace.actionOutcomeDetails(path, action, "EXCEPTION")["decisionId"] as? String,
                             traceStage, error, !war.isMyTurn,
                             if (error is InterruptedException) MctsReplayTrace.controllerTerminalEvidence(war) else null,
+                            if (error is InterruptedException) club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.matching(
+                                controllerDispatchId, dispatchGameStart, dispatchWarTurn,
+                            ) else null,
                         ),
                 )
                 break
+            } finally {
+                cancellationScope.close()
             }
             actionCount++
             lastExperimentalTurnProducedAction = true

@@ -108,7 +108,9 @@ object GameTurnPhaseStrategy : AbstractPhaseStrategy() {
             } else if (tagChangeEntity.value == StepEnum.MAIN_END.name) {
                 DeckStrategyManager.markStrategyTurnEnded()
                 war.isMyTurn = false
-                cancelAllTask()
+                cancelAllTask(club.xiaojiawei.hsscriptcardsdk.mcts.PhaseCancellationOrigin(
+                    "GAME_TURN_MAIN_END", war.startTime, war.warTurn,
+                ))
             }
         }
         return false

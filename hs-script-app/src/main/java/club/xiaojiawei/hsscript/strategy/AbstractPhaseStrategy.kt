@@ -318,12 +318,25 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
             tasks.add(task)
         }
 
-        fun cancelAllTask() {
+        fun cancelAllTask() = cancelAllTask(null)
+
+        fun cancelAllTask(origin: club.xiaojiawei.hsscriptcardsdk.mcts.PhaseCancellationOrigin?) {
             val toList = tasks.toList()
             tasks.clear()
             toList.forEach {
                 it.isAlive.isTrue {
-                    it.interrupt()
+                    // Best-effort evidence must never prevent or replace the interrupt.
+                    val evidence = runCatching {
+                        club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.beforeInterrupt(it, origin)
+                    }.getOrNull()
+                    try {
+                        it.interrupt()
+                    } catch (error: Throwable) {
+                        runCatching {
+                            club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.interruptFailed(it, evidence)
+                        }
+                        throw error
+                    }
                 }
             }
         }
