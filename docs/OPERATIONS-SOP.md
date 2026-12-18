@@ -1,5 +1,7 @@
 # Hearthstone Copilot operations SOP
 
+Shared task status and handoffs are recorded in [SHARED-PROGRESS.md](SHARED-PROGRESS.md).
+
 This is the canonical categorized operating procedure for work that can affect a
 user-facing Hearthstone Script runtime. It turns repeated deployment findings,
 failures, and fixes into a single routing document; it does **not** relax the
