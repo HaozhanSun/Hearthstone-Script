@@ -19,7 +19,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
-/** Beta-only local UI diagnostics command. It never sends input to Hearthstone. */
+/** Channel-scoped (stable/beta/RC) local UI diagnostics command. It never sends input to Hearthstone. */
 object BetaUiCommandWatcher {
     const val REQUEST_FILE_NAME = "beta-ui.request"
     const val RESPONSE_FILE_NAME = "beta-ui.response"
@@ -27,7 +27,7 @@ object BetaUiCommandWatcher {
     private val mapper = ObjectMapper()
 
     fun start() {
-        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" || !started.compareAndSet(false, true)) return
+        if (!BuildChannel.isBridgeChannel(BuildInfo.RELEASE_CHANNEL) || !started.compareAndSet(false, true)) return
         Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "Beta UI Command Watcher").apply { isDaemon = true }
         }.scheduleWithFixedDelay(::poll, 250, 250, TimeUnit.MILLISECONDS)
@@ -53,6 +53,7 @@ object BetaUiCommandWatcher {
             ProcessHandle.current().pid(),
             runtime.deploymentId,
             System.currentTimeMillis(),
+            BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL),
         )
         if (reject != null) {
             write(response(request.requestId, false, reject, runtime))
@@ -85,12 +86,14 @@ object BetaUiCommandWatcher {
 
     /** Current app JAR must be the exact manifest artifact and checksum. */
     private fun runtimeIdentity(): BetaUiRuntimeIdentity? = runCatching {
-        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return null
+        val channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)
+        if (!BuildChannel.isBridgeChannel(channel)) return null
         val root = Path.of(ROOT_PATH).toRealPath()
+        require(root.fileName.toString() == BuildChannel.runtimeDirectoryName(channel)) { "channel-root-mismatch" }
         val manifestPath = root.resolve("deployment-manifest.json")
         val manifest = mapper.readTree(Files.readAllBytes(manifestPath))
-        require(manifest.path("releaseChannel").asText() == "beta")
-        require(manifest.path("runtimeDirectoryName").asText() == "Hearthstone Script Beta")
+        require(manifest.path("releaseChannel").asText() == channel) { "channel-manifest-mismatch" }
+        require(manifest.path("runtimeDirectoryName").asText() == BuildChannel.runtimeDirectoryName(channel)) { "channel-manifest-root-mismatch" }
         require(manifest.path("buildTimestampPacific").asText() == BuildInfo.BUILD_TIMESTAMP_PACIFIC)
         val jar = root.resolve(manifest.path("appJar").asText()).toRealPath()
         require(jar.startsWith(root)) { "manifest-app-path-escapes-runtime" }
@@ -115,7 +118,7 @@ object BetaUiCommandWatcher {
         }
         require(embedded.getProperty("version") == BuildInfo.VERSION)
         require(embedded.getProperty("artifactId") == BuildInfo.ARTIFACT_ID)
-        require(embedded.getProperty("channel") == "beta")
+        require(embedded.getProperty("channel") == channel)
         require(embedded.getProperty("buildTimestampPacific") == BuildInfo.BUILD_TIMESTAMP_PACIFIC)
         val deploymentId = manifest.path("deploymentId").asText().takeIf(String::isNotBlank)
             ?: error("manifest-deployment-id-missing")

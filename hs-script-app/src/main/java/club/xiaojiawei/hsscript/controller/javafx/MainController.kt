@@ -15,6 +15,7 @@ import club.xiaojiawei.hsscript.core.Core
 import club.xiaojiawei.hsscript.component.ConfigCheckBox
 import club.xiaojiawei.hsscript.component.UrlLabel
 import club.xiaojiawei.hsscript.component.WorkTimeItem
+import club.xiaojiawei.hsscript.controller.javafx.settings.SettingsController
 import club.xiaojiawei.hsscript.controller.javafx.view.MainView
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.WindowEnum
@@ -118,6 +119,14 @@ class MainController : MainView() {
         true
     }.getOrDefault(false)
 
+    internal fun betaControlOpenSettingsTab(tab: String): Boolean = runCatching {
+        val window = WindowEnum.valueOf(tab)
+        openSettings()
+        val settings = WindowUtil.getController(WindowEnum.SETTINGS) as? SettingsController
+            ?: return@runCatching false
+        settings.showTab(window) && settings.selectedTabWindow() == window
+    }.getOrDefault(false)
+
     internal fun betaControlOpenStatistics(): Boolean = runCatching {
         WindowUtil.showStage(WindowEnum.STATISTICS, rootPane.scene.window)
         true
@@ -128,7 +137,10 @@ class MainController : MainView() {
         true
     }.getOrDefault(false)
 
-    internal fun betaControlSelect(mode: RunModeEnum, strategyId: String): Boolean {
+    internal fun betaControlSelect(mode: RunModeEnum, strategyId: String, deckSlot: Int? = null): Boolean {
+        if (deckSlot != null &&
+            deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT
+        ) return false
         val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
         val previousMode = DeckStrategyManager.currentRunModeProperty.get()
         val previousStrategy = DeckStrategyManager.currentDeckStrategyProperty.get()
@@ -142,6 +154,12 @@ class MainController : MainView() {
             runModeBox.value = mode
             deckStrategyBox.items.setAll(runModeMap[mode].orEmpty().sortedBy { it.id() })
             deckStrategyBox.value = strategy
+            if (deckSlot != null) {
+                StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
+                check(StrategyDefaultDeckSlotBindings.deckSlotForStrategy(strategy.id()) == deckSlot) {
+                    "deck-slot-binding-not-stored"
+                }
+            }
             updateDefaultDeckSlotView(strategy)
             DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-select")
             true
@@ -158,10 +176,42 @@ class MainController : MainView() {
         val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
         if (deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT) return false
         StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
-        defaultDeckSlotBox.value = deckSlot
+        if (StrategyDefaultDeckSlotBindings.deckSlotForStrategy(strategy.id()) != deckSlot) return false
         DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-default-deck-slot")
-        updateDefaultDeckSlotView(strategy)
+        // Only mirror into the slot box when the saved strategy is the one
+        // currently shown; otherwise the box keeps the current strategy view.
+        if (DeckStrategyManager.currentDeckStrategyProperty.get()?.id() == strategy.id()) {
+            defaultDeckSlotBox.value = deckSlot
+            updateDefaultDeckSlotView(strategy)
+        }
         return true
+    }
+
+    /** RESUME mirrors the UI Start toggle; policy already required paused. */
+    internal fun betaControlResume(): Boolean {
+        if (!PauseStatus.isPause) return false
+        return requestStart("beta-control-resume")
+    }
+
+    /** Async dispatch only: never downloads a release, never executes one. */
+    internal fun betaControlCheckUpdate(): Boolean = VersionListener.checkVersionAsync()
+
+    /** Counters only: live counters plus today's summary; records stay intact. */
+    internal fun betaControlResetStatistics(): Boolean = runCatching {
+        resetStatistics()
+        DailySummaryService.clearToday()
+        refreshStatisticsViews()
+        WarEx.warCount == 0 && WarEx.playedCount == 0 && DailySummaryService.current().totalGames == 0
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenVersion(): Boolean = runCatching {
+        WindowUtil.showStage(WindowEnum.VERSION_MSG, rootPane.scene.window)
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlClearLog(): Boolean {
+        logVBox.children.clear()
+        return logVBox.children.isEmpty()
     }
 
     internal fun betaControlSetAutoStart(enabled: Boolean): Boolean {

@@ -26,7 +26,8 @@ class BetaControlCommandPolicyTest {
         strategyId: String = "",
         enabled: Boolean? = null,
         minutes: Int? = null,
-    ) = BetaControlRequest("req-1", identity, 44, 10_000, operation, token, mode, strategyId, null, enabled, minutes, "", null, "", "", "")
+        deckSlot: Int? = null,
+    ) = BetaControlRequest("req-1", identity, 44, 10_000, operation, token, mode, strategyId, deckSlot, enabled, minutes, "", null, "", "", "")
 
     @Test
     fun `identity is bound to pid hash deployment and short expiry`() {
@@ -62,6 +63,41 @@ class BetaControlCommandPolicyTest {
         assertEquals("debug-run-duration-required-or-out-of-range", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SET_DEBUG_RUN, enabled = true), state(), strategies, modes))
         assertEquals("debug-run-duration-required-or-out-of-range", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SET_DEBUG_RUN, enabled = true, minutes = 31), state(), strategies, modes))
         assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SET_DEBUG_RUN, enabled = true, minutes = 10), state(), strategies, modes))
+    }
+
+    @Test
+    fun `resume requires paused and token but accepts a live game while start stays fenced`() {
+        val strategies = setOf(strategy)
+        val modes = mapOf(strategy to setOf(RunModeEnum.CASUAL))
+        val live = state(paused = true, working = true, gameAlive = true, session = true, war = true, matchmaking = true)
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESUME), live, strategies, modes))
+        assertEquals("paused-required", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESUME), state(paused = false, gameAlive = true), strategies, modes))
+        assertEquals("state-token-mismatch", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESUME, token = "stale"), live, strategies, modes))
+        assertEquals("game-alive", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.START), state(gameAlive = true), strategies, modes))
+    }
+
+    @Test
+    fun `select deck slot is validated and reset stats needs confirm plus idle fence`() {
+        val strategies = setOf(strategy)
+        val modes = mapOf(strategy to setOf(RunModeEnum.CASUAL))
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SELECT, mode = "CASUAL", strategyId = strategy, deckSlot = 1), state(), strategies, modes))
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SELECT, mode = "CASUAL", strategyId = strategy, deckSlot = 9), state(), strategies, modes))
+        assertEquals("deck-slot-out-of-range", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SELECT, mode = "CASUAL", strategyId = strategy, deckSlot = 0), state(), strategies, modes))
+        assertEquals("deck-slot-out-of-range", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.SELECT, mode = "CASUAL", strategyId = strategy, deckSlot = 10), state(), strategies, modes))
+        assertEquals("reset-stats-confirm-required", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESET_STATS), state(), strategies, modes))
+        assertEquals("reset-stats-confirm-required", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESET_STATS, enabled = false), state(), strategies, modes))
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESET_STATS, enabled = true), state(), strategies, modes))
+        assertEquals("game-alive", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESET_STATS, enabled = true), state(gameAlive = true), strategies, modes))
+        assertEquals("paused-required", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.RESET_STATS, enabled = true), state(paused = false), strategies, modes))
+    }
+
+    @Test
+    fun `check update is token guarded without idle fence and version log ops are safe ui`() {
+        val unsafe = state(paused = false, working = true, gameAlive = true, session = true, war = true, matchmaking = true, terminal = true)
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.CHECK_UPDATE), unsafe, emptySet(), emptyMap()))
+        assertEquals("state-token-mismatch", BetaControlCommandPolicy.evaluate(request(BetaControlOperation.CHECK_UPDATE, token = "stale"), unsafe, emptySet(), emptyMap()))
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.OPEN_VERSION, token = ""), unsafe, emptySet(), emptyMap()))
+        assertNull(BetaControlCommandPolicy.evaluate(request(BetaControlOperation.CLEAR_LOG, token = ""), unsafe, emptySet(), emptyMap()))
     }
 
     @Test

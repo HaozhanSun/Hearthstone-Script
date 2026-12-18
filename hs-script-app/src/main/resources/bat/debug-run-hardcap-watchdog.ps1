@@ -44,7 +44,8 @@ Write-DebugRunHardCapWatchdogEvent 'WATCHDOG_CONTEXT_READY'
 # handshake budget.  The later stop transaction still acquires the ownership
 # lock and revalidates the lease before it can terminate anything.
 if (-not (Test-DebugRunHardCapLeaseCurrent -Context $context -LeasePath $LeasePath)) {
-    Write-DebugRunHardCapWatchdogEvent 'WATCHDOG_LEASE_REJECTED' 'action=LEASE_REFUSED'
+    $leaseRaw = try { (Get-Content -LiteralPath $LeasePath -Raw -ErrorAction Stop) -replace '[\r\n]+', ' ' } catch { "unreadable:$($_.Exception.Message)" }
+    Write-DebugRunHardCapWatchdogEvent 'WATCHDOG_LEASE_REJECTED' "action=LEASE_REFUSED leasePath=$LeasePath contextRunId=$($context.RunId) contextDeploymentId=$($context.DeploymentId) contextProcessId=$($context.ProcessId) contextProcessStartUtc=$($context.ProcessStartUtc.ToString('o')) contextDeadlineUtc=$($context.DeadlineUtc.ToString('o')) lease=$leaseRaw"
     exit 32
 }
 Write-DebugRunHardCapWatchdogEvent 'WATCHDOG_LEASE_ACCEPTED'

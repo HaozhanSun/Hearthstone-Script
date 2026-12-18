@@ -6,6 +6,7 @@ data class BetaUiCommandRequest(
     val processId: Long,
     val deploymentId: String,
     val expiresAtEpochMs: Long,
+    val channel: String = "",
 )
 
 data class BetaUiCommandResponse(
@@ -39,8 +40,11 @@ object BetaUiCommandPolicy {
         currentPid: Long,
         currentDeploymentId: String,
         nowEpochMs: Long,
+        currentChannel: String = "",
     ): String? = when {
         request.operation !in setOf(SHOW_LOG, CAPTURE_WINDOW) -> "operation-not-allowlisted"
+        request.channel.isNotBlank() && currentChannel.isNotBlank() &&
+            request.channel != currentChannel -> "channel-identity-mismatch"
         request.processId != currentPid -> "process-id-mismatch"
         request.deploymentId.isBlank() || request.deploymentId != currentDeploymentId -> "deployment-id-mismatch"
         request.expiresAtEpochMs < nowEpochMs -> "request-expired"
@@ -62,6 +66,7 @@ object BetaUiCommandCodec {
             processId = requireNotNull(values["processId"]) { "process-id-missing" }.toLong(),
             deploymentId = requireNotNull(values["deploymentId"]) { "deployment-id-missing" },
             expiresAtEpochMs = requireNotNull(values["expiresAtEpochMs"]) { "expiry-missing" }.toLong(),
+            channel = values["channel"].orEmpty(),
         )
     }
 

@@ -80,7 +80,7 @@ class BetaSelectorCommandPolicyTest {
 
     @Test
     fun `channel identity and selectors are closed allowlists`() {
-        assertEquals("beta-channel-required", BetaSelectorCommandPolicy.evaluate(
+        assertEquals("channel-identity-mismatch", BetaSelectorCommandPolicy.evaluate(
             request(requestIdentity = identity.copy(channel = "release-candidate")),
             identity,
             safeState(),

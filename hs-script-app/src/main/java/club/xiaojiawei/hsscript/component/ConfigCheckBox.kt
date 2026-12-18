@@ -42,6 +42,17 @@ open class ConfigCheckBox : CheckBox() {
 
     private var interceptChange = false
 
+    /** Re-read the bound config value without firing the change callback. */
+    fun refreshFromConfig() {
+        val bound = config ?: return
+        interceptChange = true
+        try {
+            isSelected = ConfigUtil.getBoolean(bound)
+        } finally {
+            interceptChange = false
+        }
+    }
+
     init {
         selectedProperty().addListener { _, oldValue, newValue ->
             config?.let {

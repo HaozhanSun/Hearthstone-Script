@@ -26,6 +26,19 @@ object BuildChannel {
     fun isBetaDerived(raw: String?): Boolean =
         identityToken(raw) in setOf("beta", "release-candidate")
 
+    /** Channels with an authenticated local control/selector/UI bridge. */
+    val bridgeChannels: Set<String> = setOf("stable", "beta", "release-candidate")
+
+    fun isBridgeChannel(raw: String?): Boolean = identityToken(raw) in bridgeChannels
+
+    /** Runtime root leaf per channel; bridges assert it against the manifest. */
+    fun runtimeDirectoryName(raw: String?): String = when (identityToken(raw)) {
+        "stable" -> "Hearthstone Script"
+        "beta" -> "Hearthstone Script Beta"
+        "release-candidate" -> "Hearthstone Script Release Candidate"
+        else -> ""
+    }
+
     /** Keep Stable's identity, while naming each non-stable app instance distinctly. */
     fun mainWindowTitle(programName: String, rawChannel: String?): String =
         when (identityToken(rawChannel)) {

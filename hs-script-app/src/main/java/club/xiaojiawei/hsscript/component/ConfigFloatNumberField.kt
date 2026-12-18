@@ -29,6 +29,17 @@ open class ConfigFloatNumberField : NumberField() {
 
     private var interceptChange = false
 
+    /** Re-read the bound config value without firing the change callback. */
+    fun refreshFromConfig() {
+        val bound = config ?: return
+        interceptChange = true
+        try {
+            text = ConfigUtil.getString(bound)
+        } finally {
+            interceptChange = false
+        }
+    }
+
     init {
         textProperty().addListener { _, oldValue, newValue ->
             config?.let {

@@ -4,7 +4,10 @@ import java.util.concurrent.ScheduledFuture
 
 /**
  * One-shot monotonic-time lease for the debug/test work-time override.
- * A second enable request while active is idempotent and never extends it.
+ * A second enable request while active may extend the total window up to
+ * [maxDurationMillis] measured from the original start, but it can never
+ * shrink the window or push the deadline past start + maxDurationMillis,
+ * so repeated enables cannot renew the lease indefinitely.
  */
 class DebugRunLease(
     private val maxDurationMillis: Long = MAX_DURATION_MILLIS,
@@ -41,6 +44,21 @@ class DebugRunLease(
         val snapshot = synchronized(lock) {
             val nowNanos = nanoTime()
             if (state == State.ACTIVE && nowNanos < deadlineNanos) {
+                // Extension is bounded by the original start: requesting a
+                // longer total duration moves the deadline to
+                // start + requested (capped at start + max), requesting the
+                // same or a shorter total duration is idempotent.
+                val requestedTotalMillis = requestedDurationMillis.coerceIn(1L, maxDurationMillis)
+                val extendedEndEpochMillis = startEpochMillis + requestedTotalMillis
+                if (extendedEndEpochMillis > endEpochMillis) {
+                    val extensionMillis = extendedEndEpochMillis - endEpochMillis
+                    endEpochMillis = extendedEndEpochMillis
+                    deadlineNanos += extensionMillis * NANOS_PER_MILLI
+                    generation += 1
+                    expiryFuture?.cancel(false)
+                    expiryFuture = null
+                    scheduleExpiryLocked(generation, deadlineNanos - nowNanos)
+                }
                 return@synchronized snapshotLocked(nowNanos)
             }
             if (state == State.ACTIVE) expired = expireLocked(nowNanos)
@@ -94,8 +112,8 @@ class DebugRunLease(
         val nowWallClock = wallClockMillis()
         val nowNanos = nanoTime()
         val duration = endEpochMillis - startEpochMillis
-        require(startEpochMillis > 0L && duration == maxDurationMillis) {
-            "restored lease must retain its original full bounded duration"
+        require(startEpochMillis > 0L && duration in 1L..maxDurationMillis) {
+            "restored lease must retain its original bounded duration"
         }
         val snapshot = synchronized(lock) {
             generation += 1

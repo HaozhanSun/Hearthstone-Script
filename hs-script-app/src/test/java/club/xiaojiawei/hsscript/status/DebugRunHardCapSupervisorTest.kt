@@ -62,14 +62,14 @@ class DebugRunHardCapSupervisorTest {
             processStartUtc = Instant.parse("2026-11-02T16:00:00Z"),
             runtimeDirectory = Path.of("C:/beta-runtime"),
             guardianStatePath = Path.of("C:/beta-runtime/log/guardian-state.json"),
-            deploymentId = "test-deployment",
+            deploymentId = "hs-script_v1.jar|abc123",
         ))
         val ready = """
             {
               "schema": 1,
               "state": "READY",
               "runId": "gui-run",
-              "deploymentId": "test-deployment",
+              "deploymentId": "hs-script_v1.jar|abc123",
               "processId": 42,
               "watchdogPid": 99,
               "deadlineEpochMillis": ${plan.deadlineUtc.toEpochMilli()},
@@ -88,7 +88,7 @@ class DebugRunHardCapSupervisorTest {
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"schema\": 1", "\"schema\": 2")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"state\": \"READY\"", "\"state\": \"STALE\"")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"runId\": \"gui-run\"", "\"runId\": \"other-run\"")))
-        assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"deploymentId\": \"test-deployment\"", "\"deploymentId\": \"other-deployment\"")))
+        assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"deploymentId\": \"hs-script_v1.jar|abc123\"", "\"deploymentId\": \"other-deployment\"")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"processId\": 42", "\"processId\": 43")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"watchdogPid\": 99", "\"watchdogPid\": 0")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"watchdogPid\": 99,\n", "")))
@@ -96,7 +96,7 @@ class DebugRunHardCapSupervisorTest {
             state = "ACTIVE",
             runId = plan.runId,
             deploymentId = plan.deploymentId,
-            startEpochMillis = plan.deadlineUtc.toEpochMilli() - DebugRunLease.MAX_DURATION_MILLIS,
+            startEpochMillis = plan.startEpochMillis,
             endEpochMillis = plan.deadlineUtc.toEpochMilli(),
             valid = true,
             processId = plan.processId,
@@ -119,7 +119,7 @@ class DebugRunHardCapSupervisorTest {
             DebugRunHardCapSupervisor.activeLeaseMatchesPlan(plan, acceptedLease.copy(processStartUtc = plan.processStartUtc.plusSeconds(1))),
             "READY must not arm a lease for a reused process ID with another start time",
         )
-        val mismatchedReady = ready.replace("\"deploymentId\": \"test-deployment\"", "\"deploymentId\": \"other-deployment\"")
+        val mismatchedReady = ready.replace("\"deploymentId\": \"hs-script_v1.jar|abc123\"", "\"deploymentId\": \"other-deployment\"")
         assertTrue(
             DebugRunHardCapSettingPolicy.mustRefuseUncappedRun(
                 hardCapRequired = true,
@@ -272,6 +272,25 @@ class DebugRunHardCapSupervisorTest {
     }
 
     @Test
+    fun `persisted shorter lease remains valid and extension plan rebinds deadline`() {
+        val directory = Files.createTempDirectory("debug-run-hardcap-short-lease-test")
+        try {
+            val guardian = directory.resolve("guardian-state.json")
+            val lease = directory.resolve("debug-run-hardcap-lease.json")
+            Files.writeString(
+                lease,
+                """{"schema":1,"state":"ACTIVE","runId":"short-run","deploymentId":"beta-deployment-704","startEpochMillis":1000,"deadlineEpochMillis":${1_000L + 29L * 60_000L},"processId":42,"processStartUtc":"2026-11-02T16:00:00Z"}""",
+            )
+            val persisted = requireNotNull(DebugRunHardCapSupervisor.readPersistedLease(guardian))
+            assertTrue(persisted.valid)
+            assertEquals(29L * 60_000L, persisted.endEpochMillis - persisted.startEpochMillis)
+        } finally {
+            Files.deleteIfExists(directory.resolve("debug-run-hardcap-lease.json"))
+            Files.deleteIfExists(directory)
+        }
+    }
+
+    @Test
     fun `watchdog launcher explicitly elevates and relies on ready handshake`() {
         val launcher = requireNotNull(javaClass.getResourceAsStream("/bat/debug-run-hardcap-launcher.ps1")) {
             "packaged watchdog launcher resource is missing from the test classpath"
@@ -304,7 +323,7 @@ class DebugRunHardCapSupervisorTest {
     }
 
     @Test
-    fun `hard cap eligibility requires beta active switch and exact thirty minute lease`() {
+    fun `hard cap eligibility requires beta active switch and bounded one to max lease`() {
         fun plan(
             beta: Boolean = true,
             neverSurrender: Boolean = true,
@@ -323,7 +342,18 @@ class DebugRunHardCapSupervisorTest {
 
         assertNull(plan(beta = false))
         assertNull(plan(neverSurrender = false))
-        assertNull(plan(snapshot = activeThirtyMinuteLease.copy(endEpochMillis = activeThirtyMinuteLease.endEpochMillis - 1L)))
+        for (minutes in listOf(1L, 29L, 30L)) {
+            val snapshot = activeThirtyMinuteLease.copy(
+                endEpochMillis = activeThirtyMinuteLease.startEpochMillis + minutes * 60_000L,
+                remainingMillis = minutes * 60_000L,
+            )
+            val bounded = requireNotNull(plan(snapshot = snapshot)) { "expected ${minutes}m lease to arm" }
+            assertEquals(snapshot.startEpochMillis, bounded.startEpochMillis)
+            assertEquals(Instant.ofEpochMilli(snapshot.endEpochMillis), bounded.deadlineUtc)
+            assertEquals(minutes * 60_000L, bounded.deadlineUtc.toEpochMilli() - bounded.startEpochMillis)
+        }
+        assertNull(plan(snapshot = activeThirtyMinuteLease.copy(endEpochMillis = activeThirtyMinuteLease.startEpochMillis)))
+        assertNull(plan(snapshot = activeThirtyMinuteLease.copy(endEpochMillis = activeThirtyMinuteLease.endEpochMillis + 1L)))
         assertNull(plan(snapshot = activeThirtyMinuteLease.copy(state = DebugRunLease.State.DISABLED)))
         assertNull(DebugRunHardCapSupervisor.plan(
             snapshot = activeThirtyMinuteLease,

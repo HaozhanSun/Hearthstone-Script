@@ -42,6 +42,28 @@ class StrategyDefaultDeckSlotBindingsTest {
     }
 
     @Test
+    fun `effective slot follows stored binding over global choose deck pos`() {
+        val bindings = StrategyDefaultDeckSlotBindings.withBinding(
+            bindings = StrategyDefaultDeckSlotBindings.builtInDefaults,
+            strategyId = PIRATE_WARRIOR,
+            deckSlot = 7,
+        )
+        val choice = StrategyDefaultDeckSlotBindings.chooseDeckSlots(
+            rule = null,
+            strategyId = PIRATE_WARRIOR,
+            globalDeckSlots = listOf(1),
+            bindings = bindings,
+        )
+        assertEquals(listOf(7), choice.deckSlots)
+        assertEquals("strategy-default-deck-slot", choice.assignmentReason)
+        // Out-of-range bindings are never stored as effective.
+        val rejected = StrategyDefaultDeckSlotBindings.withBinding(bindings, PIRATE_WARRIOR, 10)
+        assertEquals(7, StrategyDefaultDeckSlotBindings.deckSlotForStrategy(PIRATE_WARRIOR, bindings = rejected))
+        val rejectedZero = StrategyDefaultDeckSlotBindings.withBinding(bindings, PIRATE_WARRIOR, 0)
+        assertEquals(7, StrategyDefaultDeckSlotBindings.deckSlotForStrategy(PIRATE_WARRIOR, bindings = rejectedZero))
+    }
+
+    @Test
     fun `time rule explicit deck and strategy pairing wins over strategy default slot`() {
         val rule = rule(
             strategyId = PIRATE_DEMON_HUNTER,

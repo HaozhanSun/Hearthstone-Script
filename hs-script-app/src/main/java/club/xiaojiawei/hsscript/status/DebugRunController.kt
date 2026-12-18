@@ -23,6 +23,7 @@ object DebugRunController {
     private val metadataLock = Any()
     private var activeRunId: String? = null
     private var hardCapArmedRunId: String? = null
+    private var hardCapArmedDeadlineMillis: Long = 0L
     private var startupDefaultHandled = false
     @Volatile
     private var hardCapRefusalReason: String? = null
@@ -59,7 +60,9 @@ object DebugRunController {
             hardCapRefusalReason = null
         }
         logSnapshot("DEBUG_OVERRIDE_REQUESTED", snapshot, reason, activeRunId)
-        if (hardCapRequired() && hardCapArmedRunId != activeRunId) {
+        if (hardCapRequired() && (hardCapArmedRunId != activeRunId ||
+                hardCapArmedDeadlineMillis != snapshot.endEpochMillis)
+        ) {
             val armed = armHardCap(snapshot, reason)
             if (DebugRunHardCapSettingPolicy.mustRefuseUncappedRun(true, armed)) {
                 return@synchronized refuseUncappedRun(snapshot, "enable:$reason")
@@ -267,6 +270,7 @@ object DebugRunController {
         )
         if (armed) {
             hardCapArmedRunId = runId
+            hardCapArmedDeadlineMillis = snapshot.endEpochMillis
             hardCapRefusalReason = null
         }
         return armed
@@ -279,7 +283,9 @@ object DebugRunController {
             leaseActive = snapshot.state == DebugRunLease.State.ACTIVE,
         )) {
             DebugRunHardCapSettingPolicy.Action.ARM ->
-                if (hardCapArmedRunId != activeRunId) {
+                if (hardCapArmedRunId != activeRunId ||
+                    hardCapArmedDeadlineMillis != snapshot.endEpochMillis
+                ) {
                     val armed = armHardCap(snapshot, "never-surrender-enabled-during-debug-run")
                     if (DebugRunHardCapSettingPolicy.mustRefuseUncappedRun(true, armed)) {
                         refuseUncappedRun(snapshot, "never-surrender-enabled-during-debug-run")

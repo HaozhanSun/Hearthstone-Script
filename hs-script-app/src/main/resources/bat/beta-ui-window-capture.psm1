@@ -224,7 +224,7 @@ function Capture-HsScriptBetaWindowNative {
         [Parameter(Mandatory)][string]$WindowTitle,
         [Parameter(Mandatory)][string]$OutputPath
     )
-    if ($WindowTitle -cne 'hs-script-beta') { throw "Refusing non-Beta app window title: $WindowTitle" }
+    if ($WindowTitle -notin @('hs-script','hs-script-beta','HS Script Release Candidate')) { throw "Refusing unknown channel window title: $WindowTitle" }
     Initialize-HsScriptBetaArchiveSupport
     $captureType = Get-HsScriptBetaWindowCaptureType
     $fullOutput = [System.IO.Path]::GetFullPath($OutputPath)
@@ -254,7 +254,7 @@ function Invoke-HsScriptBetaWindowCapture {
         [scriptblock]$CaptureProvider
     )
     if ($WindowHandle -le 0) { throw 'Beta app HWND is missing.' }
-    if ($WindowTitle -cne 'hs-script-beta') { throw "Refusing unexpected window title: $WindowTitle" }
+    if ($WindowTitle -notin @('hs-script','hs-script-beta','HS Script Release Candidate')) { throw "Refusing unexpected window title: $WindowTitle" }
     if ($null -eq $CaptureProvider) {
         $null = Capture-HsScriptBetaWindowNative -WindowHandle $WindowHandle -ProcessId $ProcessId -WindowTitle $WindowTitle -OutputPath $OutputPath
     } else {

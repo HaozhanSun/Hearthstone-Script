@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $sourcePath = Join-Path $PSScriptRoot '..\..\..\main\resources\bat\set-beta-selector.ps1'
 if (-not (Test-Path -LiteralPath $sourcePath -PathType Leaf)) { throw "Selector helper missing: $sourcePath" }
-$source = Get-Content -LiteralPath $sourcePath -Raw
+$source = (Get-Content -LiteralPath $sourcePath -Raw) + (Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\..\main\resources\bat\channel-bridge.psm1') -Raw)
 $watcherPath = Join-Path $PSScriptRoot '..\..\..\main\java\club\xiaojiawei\hsscript\status\BetaSelectorCommandWatcher.kt'
 if (-not (Test-Path -LiteralPath $watcherPath -PathType Leaf)) { throw "Selector watcher missing: $watcherPath" }
 $watcherSource = Get-Content -LiteralPath $watcherPath -Raw
@@ -106,7 +106,7 @@ Write-Output 'BetaSelectorCommand.Tests: PASS (allowlist, manifest identity, ato
 
 # Exercise the helper against an isolated synthetic Beta runtime and verify
 # that WILD is only a selector request bound to the manifest/JAR identity.
-$fixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("hs-beta-wild-selector-" + [guid]::NewGuid().ToString('N'))
+$fixtureRoot = Join-Path (Join-Path ([System.IO.Path]::GetTempPath()) ("hs-beta-wild-selector-" + [guid]::NewGuid().ToString('N'))) 'Hearthstone Script Beta'
 New-Item -ItemType Directory -Path $fixtureRoot -Force | Out-Null
 $job = $null
 try {
@@ -119,24 +119,43 @@ try {
         try { $writer.Write("version=4.16.test`nbuildTimestampPacific=2026-12-02 12:00:00 PST`nartifactId=hs-script-app`nchannel=beta`n") }
         finally { $writer.Dispose() }
     } finally { $archive.Dispose() }
+    @{ channel = 'beta'; runtimeDirectoryName = 'Hearthstone Script Beta' } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $fixtureRoot 'release-channel.json') -Encoding UTF8
     @{
         releaseChannel = 'beta'
         runtimeDirectoryName = 'Hearthstone Script Beta'
         deploymentId = 'fixture.jar|fixture-sha'
         appJar = 'fixture.jar'
+        appJarSha256 = (Get-FileHash -LiteralPath $fixtureJar -Algorithm SHA256).Hash.ToLowerInvariant()
         buildTimestampPacific = '2026-12-02 12:00:00 PST'
     } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $fixtureRoot 'deployment-manifest.json') -Encoding UTF8
+    # Marker must name a live Java process (control-standard identity).
+    $sleepJava = Join-Path $fixtureRoot 'Sleep.java'
+    'public class Sleep { public static void main(String[] a) throws Exception { Thread.sleep(60000); } }' |
+        Set-Content -LiteralPath $sleepJava -Encoding UTF8
+    $javaProc = Start-Process -FilePath 'java' -ArgumentList @('"' + $sleepJava + '"') -PassThru -WindowStyle Hidden
+    Start-Sleep -Milliseconds 1500
+    if ($javaProc.HasExited) { throw 'fixture java exited early' }
+    @{
+        processId = $javaProc.Id
+        processStartTimeUtc = (Get-Process -Id $javaProc.Id).StartTime.ToUniversalTime().ToString('o')
+        executablePath = (Get-Process -Id $javaProc.Id).Path
+        releaseChannel = 'beta'
+        runtimeDirectoryName = 'Hearthstone Script Beta'
+        runtimeRoot = $fixtureRoot
+        deploymentId = 'fixture.jar|fixture-sha'
+    } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $fixtureRoot 'hs-script.pid.json') -Encoding UTF8
 
     $job = Start-Job -ScriptBlock {
         param($helper, $root)
-        & $helper -Mode WILD -Strategy ElementalMageMcts -RuntimeRoot $root -ManualTestLease -TimeoutSeconds 5
+        & $helper -Mode WILD -Strategy ElementalMageMcts -RuntimeRoot $root -ManualTestLease -TimeoutSeconds 20
     } -ArgumentList $sourcePath, $fixtureRoot
     $requestPath = Join-Path $fixtureRoot 'beta-selector.request'
-    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(5)
+    $deadline = [DateTimeOffset]::UtcNow.AddSeconds(20)
     while (-not (Test-Path -LiteralPath $requestPath -PathType Leaf) -and [DateTimeOffset]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 25
     }
-    if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) { throw 'WILD selector helper did not publish its IPC request' }
+    if (-not (Test-Path -LiteralPath $requestPath -PathType Leaf)) { $jobOut = Receive-Job -Job $job -ErrorAction SilentlyContinue 2>&1 | Out-String; throw "WILD selector helper did not publish its IPC request: $jobOut" }
     $requestFields = @{}
     foreach ($line in (Get-Content -LiteralPath $requestPath)) {
         $separator = $line.IndexOf('=')
@@ -156,7 +175,7 @@ try {
         'state=USER_DEFAULT', 'manualTestLeaseState=ACTIVE',
         "manualTestLeaseExpiresAtEpochMs=$($requestFields.manualTestLeaseExpiresAtEpochMs)", 'paused=true'
     ) -join "`n" | Set-Content -LiteralPath (Join-Path $fixtureRoot 'beta-selector.response') -Encoding UTF8
-    $completed = Wait-Job -Job $job -Timeout 5
+    $completed = Wait-Job -Job $job -Timeout 20
     if ($null -eq $completed -or $job.State -ne 'Completed') {
         Receive-Job -Job $job -ErrorAction SilentlyContinue | Out-Null
         throw 'WILD selector helper failed to accept the exact-identity acknowledgement'
@@ -165,5 +184,7 @@ try {
     Write-Output 'BetaSelectorCommand.Tests: PASS (WILD IPC identity, strategy, bounded lease, selector-only operation)'
 } finally {
     if ($null -ne $job) { Remove-Job -Job $job -Force -ErrorAction SilentlyContinue }
-    if (Test-Path -LiteralPath $fixtureRoot) { Remove-Item -LiteralPath $fixtureRoot -Recurse -Force }
+    if ($javaProc -and -not $javaProc.HasExited) { Stop-Process -Id $javaProc.Id -Force -ErrorAction SilentlyContinue }
+    $fixtureParent = Split-Path -Parent $fixtureRoot
+    if (Test-Path -LiteralPath $fixtureParent) { Remove-Item -LiteralPath $fixtureParent -Recurse -Force }
 }

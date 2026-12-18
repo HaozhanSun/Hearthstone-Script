@@ -40,6 +40,17 @@ open class ConfigSwitch : Switch() {
 
     private var interceptChange = false
 
+    /** Re-read the bound config value without firing the change callback. */
+    fun refreshFromConfig() {
+        val bound = config ?: return
+        interceptChange = true
+        try {
+            status = ConfigUtil.getBoolean(bound)
+        } finally {
+            interceptChange = false
+        }
+    }
+
     init {
         statusProperty().addListener { _, oldValue, newValue ->
             config?.let {
