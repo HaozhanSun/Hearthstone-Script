@@ -55,4 +55,30 @@ Safety: read-only commands never launch, pause, resume, or kill anything.
 Control mutations require explicit operator authorization; restore original
 state after reversible drills. Never deploy or kill a live run from this
 tool; channel promotion follows the evidence gate (see
-`collect_evidence.py` on main, which builds the Beta->RC evidence JSON).
+`collect_evidence.py`, which builds the Beta->RC evidence JSON).
+
+## Beta→RC evidence collector
+
+`collect_evidence.py` builds the evidence JSON required by
+`promote-beta-to-release-candidate.ps1 -VerificationEvidencePath`
+(future promotions must submit it; the 2026-12-18 one-time override does
+not repeat). Fail-closed: `status: PASS` only when manifest is beta with
+exact sourceBranch/sourceCommit, deployed JAR name+SHA256 match manifest,
+`gamesCompleted>=3` (Power.log `PLAYSTATE=WON` count, one per game),
+`terminalMarkers>=3` (terminal PLAYSTATE lines), script PID stable across
+app-log `LIFECYCLE_STATE` samples, and final screenshot is an existing
+non-empty PNG. Otherwise `status: FAIL` + `reasons`, exit 2.
+
+Feed it log slices from deploy time onward so counts describe this build:
+
+```bash
+python3 collect_evidence.py \
+  --manifest deployment-manifest.json --jar hs-script_vX.jar \
+  --app-log app-slice.log --power-log Power-slice.log \
+  --screenshot final.png --since 2026-12-18T12:00:00 \
+  --out evidence/beta-online-e2e.json
+pwsh -File .\promote-beta-to-release-candidate.ps1 \
+  -VerificationEvidencePath .\evidence\beta-online-e2e.json -PreflightOnly
+```
+
+Tests: `python3 -m unittest test_collect_evidence test_hs_debug`.
