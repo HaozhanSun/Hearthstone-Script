@@ -35,6 +35,7 @@ internal object DebugRunHardCapSupervisor {
         val processId: Long,
         val processStartUtc: Instant,
         val deadlineUtc: Instant,
+        val startEpochMillis: Long,
         val runtimeDirectory: Path,
         val guardianStatePath: Path,
     ) {
@@ -83,7 +84,7 @@ internal object DebugRunHardCapSupervisor {
                 endEpochMillis = endEpochMillis ?: 0L,
                 valid = !state.isNullOrBlank() && !runId.isNullOrBlank() && !deploymentId.isNullOrBlank() &&
                     startEpochMillis != null && endEpochMillis != null &&
-                    endEpochMillis - startEpochMillis == DebugRunLease.MAX_DURATION_MILLIS,
+                    endEpochMillis - startEpochMillis in 1L..DebugRunLease.MAX_DURATION_MILLIS,
                 processId = processId,
                 processStartUtc = processStartUtc,
             )
@@ -110,15 +111,19 @@ internal object DebugRunHardCapSupervisor {
             processStartUtc == null ||
             (processStartUtc.epochSecond == 0L && processStartUtc.nano == 0)
         ) return null
-        // GUI Debug Run is deliberately fixed at thirty minutes. Do not turn a
-        // shorter testing lease into a production process-stop authorization.
-        if (snapshot.endEpochMillis - snapshot.startEpochMillis != DebugRunLease.MAX_DURATION_MILLIS) return null
+        // Any bounded lease (1..MAX) gets a watchdog whose deadline is the
+        // lease end itself; a shorter lease is never silently refused or
+        // rounded up to thirty minutes.
+        if (snapshot.startEpochMillis <= 0L ||
+            snapshot.endEpochMillis - snapshot.startEpochMillis !in 1L..DebugRunLease.MAX_DURATION_MILLIS
+        ) return null
         return Plan(
             runId = runId,
             deploymentId = deploymentId,
             processId = processId,
             processStartUtc = processStartUtc,
             deadlineUtc = Instant.ofEpochMilli(snapshot.endEpochMillis),
+            startEpochMillis = snapshot.startEpochMillis,
             runtimeDirectory = runtimeDirectory,
             guardianStatePath = guardianStatePath,
         )
@@ -225,7 +230,7 @@ internal object DebugRunHardCapSupervisor {
         log.info {
             "DEBUG_RUN_HARD_CAP_ARMED runId=${plan.runId} pid=${plan.processId} " +
                 "processStartUtc=${plan.processStartUtc} deadlineUtc=${plan.deadlineUtc} " +
-                "capMillis=${DebugRunLease.MAX_DURATION_MILLIS} bootstrapPid=${watchdog.pid()} " +
+                "capMillis=${plan.deadlineUtc.toEpochMilli() - plan.startEpochMillis} bootstrapPid=${watchdog.pid()} " +
                 "elevatedWatchdogPid=$elevatedWatchdogPid reason=$reason"
         }
         return true
@@ -296,7 +301,7 @@ internal object DebugRunHardCapSupervisor {
         Files.createDirectories(plan.leasePath.parent)
         writeAtomically(
             plan.leasePath,
-            """{"schema":1,"state":"$state","runId":"${safe(plan.runId)}","deploymentId":"${safe(plan.deploymentId)}","startEpochMillis":${plan.deadlineUtc.toEpochMilli() - DebugRunLease.MAX_DURATION_MILLIS},"deadlineEpochMillis":${plan.deadlineUtc.toEpochMilli()},"processId":${plan.processId},"processStartUtc":"${plan.processStartUtc}","deadlineUtc":"${plan.deadlineUtc}","reason":"${safe(reason)}"}""",
+            """{"schema":1,"state":"$state","runId":"${safe(plan.runId)}","deploymentId":"${safe(plan.deploymentId)}","startEpochMillis":${plan.startEpochMillis},"deadlineEpochMillis":${plan.deadlineUtc.toEpochMilli()},"processId":${plan.processId},"processStartUtc":"${plan.processStartUtc}","deadlineUtc":"${plan.deadlineUtc}","reason":"${safe(reason)}"}""",
         )
     }
 
@@ -341,7 +346,7 @@ internal object DebugRunHardCapSupervisor {
     internal fun activeLeaseMatchesPlan(plan: Plan, lease: PersistedLease?): Boolean =
         lease != null && lease.valid && lease.state == "ACTIVE" &&
             lease.runId == plan.runId && lease.deploymentId == plan.deploymentId &&
-            lease.startEpochMillis == plan.deadlineUtc.toEpochMilli() - DebugRunLease.MAX_DURATION_MILLIS &&
+            lease.startEpochMillis == plan.startEpochMillis &&
             lease.endEpochMillis == plan.deadlineUtc.toEpochMilli() &&
             lease.processId == plan.processId && lease.processStartUtc == plan.processStartUtc
 

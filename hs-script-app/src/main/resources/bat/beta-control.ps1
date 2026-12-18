@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog')][string]$Operation,
     [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ProcessId,
     [Parameter(Mandatory)][string]$DeploymentId,
     [string]$ExpectedStateToken = '',
@@ -14,6 +14,7 @@ param(
     [ValidatePattern('^(|(?:[01]\d|2[0-3]):[0-5]\d)$')][string]$StartTime = '',
     [ValidatePattern('^(|(?:[01]\d|2[0-3]):[0-5]\d)$')][string]$EndTime = '',
     [string]$ExpectedRuleToken = '',
+    [switch]$Confirm,
     [string]$RuntimeRoot = $PSScriptRoot,
     [ValidateRange(1,30)][int]$TimeoutSeconds = 10
 )
@@ -40,11 +41,14 @@ if ($null -eq $process -or [string]$process.Name -notin @('java.exe','javaw.exe'
 $requestId = [guid]::NewGuid().ToString('N')
 $requestPath = Join-Path $root 'beta-control.request'; $responsePath = Join-Path $root 'beta-control.response'; $lockPath = Join-Path $root 'beta-control.lock'
 if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Beta control request slot is busy.' }
-$op = @{ GetState='GET_STATE'; Start='START'; Pause='PAUSE'; Select='SELECT'; SaveDefaultDeck='SAVE_DEFAULT_DECK'; SetAutoStart='SET_AUTO_START'; SetDebugRun='SET_DEBUG_RUN'; SetScheduleRule='SET_SCHEDULE_RULE'; SetSchedulePriority='SET_SCHEDULE_PRIORITY'; ShowLog='SHOW_LOG'; HideLog='HIDE_LOG'; OpenSettings='OPEN_SETTINGS'; OpenStatistics='OPEN_STATISTICS'; OpenTimeSettings='OPEN_TIME_SETTINGS' }[$Operation]
+$op = @{ GetState='GET_STATE'; Start='START'; Pause='PAUSE'; Select='SELECT'; SaveDefaultDeck='SAVE_DEFAULT_DECK'; SetAutoStart='SET_AUTO_START'; SetDebugRun='SET_DEBUG_RUN'; SetScheduleRule='SET_SCHEDULE_RULE'; SetSchedulePriority='SET_SCHEDULE_PRIORITY'; ShowLog='SHOW_LOG'; HideLog='HIDE_LOG'; OpenSettings='OPEN_SETTINGS'; OpenStatistics='OPEN_STATISTICS'; OpenTimeSettings='OPEN_TIME_SETTINGS'; Resume='RESUME'; CheckUpdate='CHECK_UPDATE'; ResetStats='RESET_STATS'; OpenVersion='OPEN_VERSION'; ClearLog='CLEAR_LOG' }[$Operation]
 if ($Operation -in @('Select','SaveDefaultDeck','SetScheduleRule') -and [string]::IsNullOrWhiteSpace($StrategyId) -and $Operation -ne 'SetScheduleRule') { throw "$Operation requires -StrategyId." }
 if ($Operation -eq 'SetDebugRun' -and $Enabled -eq 'true' -and $Minutes -le 0) { throw 'Enabling Debug Run requires bounded -Minutes 1..30.' }
 if ($Operation -eq 'SetScheduleRule' -and ($RuleIndex -lt 0 -or [string]::IsNullOrWhiteSpace($PresetId) -or [string]::IsNullOrWhiteSpace($ExpectedRuleToken))) { throw 'SetScheduleRule requires preset, rule index, and expected CAS token.' }
-$enabledField = if ($Enabled) { $Enabled } else { '' }; $minutesField = if ($Minutes -gt 0) { $Minutes } else { '' }; $slotField = if ($DeckSlot -gt 0) { $DeckSlot } else { '' }; $ruleField = if ($RuleIndex -ge 0) { $RuleIndex } else { '' }
+if ($Operation -in @('Resume','CheckUpdate','ResetStats') -and [string]::IsNullOrWhiteSpace($ExpectedStateToken)) { throw "$Operation requires -ExpectedStateToken from GetState." }
+if ($Operation -eq 'ResetStats' -and -not $Confirm) { throw 'ResetStats requires -Confirm.' }
+if ($Operation -eq 'SaveDefaultDeck' -and $DeckSlot -le 0) { throw 'SaveDefaultDeck requires -DeckSlot 1..9.' }
+$enabledField = if ($Operation -eq 'ResetStats') { if ($Confirm) { 'true' } else { 'false' } } elseif ($Enabled) { $Enabled } else { '' }; $minutesField = if ($Minutes -gt 0) { $Minutes } else { '' }; $slotField = if ($DeckSlot -gt 0) { $DeckSlot } else { '' }; $ruleField = if ($RuleIndex -ge 0) { $RuleIndex } else { '' }
 $request = @("schema=1", "requestId=$requestId", "channel=beta", "version=$([string]$build.version)", "buildTimestampPacific=$([string]$build.buildTimestampPacific)", "artifactId=$([string]$build.artifactId)", "deploymentId=$DeploymentId", "appJarSha256=$jarHash", "processId=$ProcessId", "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds([Math]::Min($TimeoutSeconds,30)).ToUnixTimeMilliseconds())", "operation=$op", "expectedStateToken=$ExpectedStateToken", "runMode=$RunMode", "strategyId=$StrategyId", "deckSlot=$slotField", "enabled=$enabledField", "minutes=$minutesField", "presetId=$PresetId", "ruleIndex=$ruleField", "startTime=$StartTime", "endTime=$EndTime", "expectedRuleToken=$ExpectedRuleToken") -join "`n"
 $lock = $null
 try {

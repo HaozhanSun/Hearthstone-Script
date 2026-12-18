@@ -48,6 +48,19 @@ data class BetaControlSafeState(
     val debugRunState: String,
     val schedulePriority: Boolean,
     val scheduleSnapshot: String,
+    // deckSlot above is the effective slot for the current strategy;
+    // globalDeckSlot is the raw CHOOSE_DECK_POS fallback.
+    val globalDeckSlot: Int? = null,
+    val effectiveDeckSlot: Int? = deckSlot,
+    val deckSlotSource: String = "",
+    val debugRunRefusalReason: String = "",
+    val debugRunEndEpochMillis: Long = 0L,
+    val debugRunRemainingMillis: Long = 0L,
+    val updateChecking: Boolean = false,
+    val updateCanUpdate: Boolean = false,
+    val updateLatestVersion: String = "",
+    val updateCheckResult: String = "",
+    val updateLastCheckedAtEpochMs: Long = 0L,
 )
 
 data class BetaControlResponse(
@@ -74,11 +87,17 @@ object BetaControlOperation {
     const val OPEN_SETTINGS = "OPEN_SETTINGS"
     const val OPEN_STATISTICS = "OPEN_STATISTICS"
     const val OPEN_TIME_SETTINGS = "OPEN_TIME_SETTINGS"
+    const val RESUME = "RESUME"
+    const val CHECK_UPDATE = "CHECK_UPDATE"
+    const val RESET_STATS = "RESET_STATS"
+    const val OPEN_VERSION = "OPEN_VERSION"
+    const val CLEAR_LOG = "CLEAR_LOG"
 
     val values = setOf(
         GET_STATE, START, PAUSE, SELECT, SAVE_DEFAULT_DECK, SET_AUTO_START,
         SET_DEBUG_RUN, SET_SCHEDULE_RULE, SET_SCHEDULE_PRIORITY, SHOW_LOG,
         HIDE_LOG, OPEN_SETTINGS, OPEN_STATISTICS, OPEN_TIME_SETTINGS,
+        RESUME, CHECK_UPDATE, RESET_STATS, OPEN_VERSION, CLEAR_LOG,
     )
 }
 
@@ -198,6 +217,17 @@ object BetaControlCommandCodec {
         appendLine("debugRunState=${response.state?.debugRunState.orEmpty()}")
         appendLine("schedulePriority=${response.state?.schedulePriority ?: ""}")
         appendLine("scheduleSnapshot=${response.state?.scheduleSnapshot.orEmpty()}")
+        appendLine("globalDeckSlot=${response.state?.globalDeckSlot ?: ""}")
+        appendLine("effectiveDeckSlot=${response.state?.effectiveDeckSlot ?: ""}")
+        appendLine("deckSlotSource=${response.state?.deckSlotSource.orEmpty()}")
+        appendLine("debugRunRefusalReason=${response.state?.debugRunRefusalReason.orEmpty()}")
+        appendLine("debugRunEndEpochMillis=${response.state?.debugRunEndEpochMillis ?: ""}")
+        appendLine("debugRunRemainingMillis=${response.state?.debugRunRemainingMillis ?: ""}")
+        appendLine("updateChecking=${response.state?.updateChecking ?: ""}")
+        appendLine("updateCanUpdate=${response.state?.updateCanUpdate ?: ""}")
+        appendLine("updateLatestVersion=${response.state?.updateLatestVersion.orEmpty()}")
+        appendLine("updateCheckResult=${response.state?.updateCheckResult.orEmpty()}")
+        appendLine("updateLastCheckedAtEpochMs=${response.state?.updateLastCheckedAtEpochMs ?: ""}")
     }
 }
 
@@ -207,7 +237,8 @@ object BetaControlCommandPolicy {
         BetaControlOperation.GET_STATE, BetaControlOperation.PAUSE,
         BetaControlOperation.SHOW_LOG, BetaControlOperation.HIDE_LOG,
         BetaControlOperation.OPEN_SETTINGS, BetaControlOperation.OPEN_STATISTICS,
-        BetaControlOperation.OPEN_TIME_SETTINGS,
+        BetaControlOperation.OPEN_TIME_SETTINGS, BetaControlOperation.OPEN_VERSION,
+        BetaControlOperation.CLEAR_LOG,
     )
 
     fun validateIdentity(
@@ -232,21 +263,34 @@ object BetaControlCommandPolicy {
         if (request.operation !in BetaControlOperation.values) return "operation-not-allowlisted"
         if (request.operation !in safeUiOperations && request.expectedStateToken != state.stateToken) return "state-token-mismatch"
         if (request.operation in safeUiOperations) return null
-        if (request.operation != BetaControlOperation.PAUSE) {
-            if (!state.paused) return "paused-required"
-            if (state.working) return "working"
-            if (state.gameAlive) return "game-alive"
-            if (state.currentSessionReady) return "current-game-session"
-            if (state.inWar) return "active-game"
-            if (state.activeMatchmaking) return "active-matchmaking"
-            if (state.terminalCleanupPending) return "terminal-cleanup-pending"
+        // RESUME mirrors the UI Start toggle for an already-live game, so it
+        // requires the paused state (state-token guarded above) but must not
+        // inherit START's idle fence. CHECK_UPDATE only dispatches an async
+        // version check, so it is token-guarded without the idle fence.
+        // Every other mutation keeps the full idle fence, START included.
+        when (request.operation) {
+            BetaControlOperation.PAUSE, BetaControlOperation.CHECK_UPDATE -> Unit
+            BetaControlOperation.RESUME -> if (!state.paused) return "paused-required"
+            else -> {
+                if (!state.paused) return "paused-required"
+                if (state.working) return "working"
+                if (state.gameAlive) return "game-alive"
+                if (state.currentSessionReady) return "current-game-session"
+                if (state.inWar) return "active-game"
+                if (state.activeMatchmaking) return "active-matchmaking"
+                if (state.terminalCleanupPending) return "terminal-cleanup-pending"
+            }
         }
         when (request.operation) {
-            BetaControlOperation.START -> Unit
+            BetaControlOperation.START, BetaControlOperation.RESUME,
+            BetaControlOperation.CHECK_UPDATE -> Unit
+            BetaControlOperation.RESET_STATS ->
+                if (request.enabled != true) return "reset-stats-confirm-required"
             BetaControlOperation.SELECT -> {
                 if (request.runMode !in BetaSelectorAllowlist.runModes) return "run-mode-not-allowlisted"
                 if (request.strategyId !in BetaSelectorAllowlist.strategyIds || request.strategyId !in loadedStrategyIds) return "strategy-not-allowlisted"
                 if (RunModeEnum.valueOf(request.runMode) !in strategyModes[request.strategyId].orEmpty()) return "strategy-mode-mismatch"
+                if (request.deckSlot != null && request.deckSlot !in 1..9) return "deck-slot-out-of-range"
             }
             BetaControlOperation.SAVE_DEFAULT_DECK -> {
                 if (request.strategyId !in loadedStrategyIds || request.deckSlot !in 1..9) return "deck-binding-invalid"
