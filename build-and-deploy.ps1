@@ -174,6 +174,7 @@ function Test-UsableCardDatabase([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return $false }
     if ((Get-Item -LiteralPath $Path).Length -le 0) { return $false }
     $python = Get-Command python.exe -ErrorAction SilentlyContinue
+    if ($null -eq $python) { $python = Get-Command py.exe -ErrorAction SilentlyContinue }
     if ($null -eq $python) { return $false }
     $probe = @'
 import sqlite3,sys
