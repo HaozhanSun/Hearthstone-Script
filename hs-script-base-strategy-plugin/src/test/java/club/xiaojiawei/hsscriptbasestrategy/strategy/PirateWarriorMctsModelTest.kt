@@ -26,7 +26,7 @@ import kotlin.test.assertTrue
 class PirateWarriorMctsModelTest {
     @Test
     fun `runtime strategy plugin descriptor reports current strategy version`() {
-        assertEquals("1.1.13", HsBaseStrategyPlugin().version())
+        assertEquals("1.1.14", HsBaseStrategyPlugin().version())
     }
 
     @Test
@@ -382,7 +382,7 @@ class PirateWarriorMctsModelTest {
 
     @Test
     fun `released pirate warrior strategy exposes a versioned display name`() {
-        assertEquals("3.2", PirateMctsStrategyVersion.REVISION)
+        assertEquals("3.3", PirateMctsStrategyVersion.REVISION)
         assertTrue(
             HsPirateWarriorMctsDeckStrategy().name()
                 .startsWith("海盗战 V${PirateMctsStrategyVersion.REVISION} · build "),
@@ -532,6 +532,79 @@ class PirateWarriorMctsModelTest {
         assertTrue(!PirateWarriorMctsModel.isMandatoryAction(rewardAction, war))
         assertEquals(1_000.0, PirateWarriorMctsModel.actionPrior(bruteAction, war))
     }
+    @Test
+    fun `aredar brute at cost two is mandatory before prince renathal`() {
+        // Screenshot 2026-12-18 11:40: Brute (printed 7, reduced to 2 by
+        // five enemy minions) ranked below Prince Renathal in the plan.
+        val war = testWar(turn = 10, mana = 10)
+        val brute = testCard("GDB_320", cost = 2).apply {
+            entityName = "Aredar Brute"
+            cardType = CardTypeEnum.MINION
+            atc = 5
+            health = 6
+        }
+        val renathal = testCard("REV_018", cost = 3).apply {
+            entityName = "Prince Renathal"
+            cardType = CardTypeEnum.MINION
+        }
+        war.addCard(renathal, war.me.handArea)
+        war.addCard(brute, war.me.handArea)
+
+        val bruteAction = PlayAction({}, {}, brute)
+        val renathalAction = PlayAction({}, {}, renathal)
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(bruteAction, war))
+        assertFalse(PirateWarriorMctsModel.isMandatoryAction(renathalAction, war))
+        assertEquals(950.0, PirateWarriorMctsModel.actionPrior(bruteAction, war))
+        assertTrue(
+            PirateWarriorMctsModel.actionPrior(bruteAction, war) >
+                PirateWarriorMctsModel.actionPrior(renathalAction, war),
+        )
+        assertEquals(
+            "aredar-brute-priority-cost-le-4-before-opponent-board-changes",
+            PirateWarriorMctsModel.actionFilterReason(renathalAction, war),
+        )
+    }
+
+    @Test
+    fun `aredar brute priority applies at cost four but not cost five`() {
+        val warAtFour = testWar(turn = 10, mana = 10)
+        val bruteAtFour = testCard("GDB_320", cost = 4).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        val renathalAtFour = testCard("REV_018", cost = 3).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        warAtFour.addCard(bruteAtFour, warAtFour.me.handArea)
+        warAtFour.addCard(renathalAtFour, warAtFour.me.handArea)
+        assertTrue(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, bruteAtFour), warAtFour),
+        )
+        assertFalse(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, renathalAtFour), warAtFour),
+        )
+
+        val warAtFive = testWar(turn = 10, mana = 10)
+        val bruteAtFive = testCard("GDB_320", cost = 5).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        val renathalAtFive = testCard("REV_018", cost = 3).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        warAtFive.addCard(bruteAtFive, warAtFive.me.handArea)
+        warAtFive.addCard(renathalAtFive, warAtFive.me.handArea)
+        assertFalse(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, bruteAtFive), warAtFive),
+        )
+        assertEquals(
+            0.0,
+            PirateWarriorMctsModel.actionPrior(PlayAction({}, {}, bruteAtFive), warAtFive),
+        )
+        assertEquals(
+            null,
+            PirateWarriorMctsModel.actionFilterReason(PlayAction({}, {}, renathalAtFive), warAtFive),
+        )
+    }
+
     @Test
     fun `cannon is mandatory before treasure distributor`() {
         val war = testWar(turn = 1, mana = 2)

@@ -255,10 +255,14 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         val card = action.creator ?: return 0.0
         if (isCard(card, PATCHES_THE_PIRATE)) return -1_000.0
 
-        // The live card cost already includes the opponent-board reduction.
-        // A zero-cost Aredar Brute must be consumed before another action can
-        // remove an enemy body and make the same card more expensive.
-        if (CardTimingPolicy.isAredarBrute(card) && card.cost == 0) return 1_000.0
+        // The live card cost already includes the opponent-board reduction
+        // (printed 7 mana 5/6 Taunt/Lifesteal, -1 per enemy minion). At a
+        // current cost of 4 or less it is the deck's best-value body and
+        // must be consumed before another action can remove an enemy body
+        // and make the same card more expensive again.
+        if (CardTimingPolicy.isAredarBrute(card) && card.cost in 0..AREDAR_BRUTE_PRIORITY_MAX_COST) {
+            return if (card.cost == 0) 1_000.0 else 950.0
+        }
 
         if (PirateConditionalDamageSpellPolicy.isAction(action)) {
             return PirateConditionalDamageSpellPolicy.softPrior(action, war)
@@ -331,6 +335,31 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         }
     }
 
+    /** Current-cost ceiling for mandatory Aredar Brute (GDB_320) priority. */
+    const val AREDAR_BRUTE_PRIORITY_MAX_COST = 4
+
+    private fun priorityAredarBrute(war: War): Card? =
+        war.me.handArea.cards.firstOrNull {
+            CardTimingPolicy.isAredarBrute(it) && isPlayable(it, war) &&
+                it.cost in 0..AREDAR_BRUTE_PRIORITY_MAX_COST
+        }
+
+    private fun isPriorityAredarAction(action: Action): Boolean =
+        action is PlayAction && action.creator?.let {
+            CardTimingPolicy.isAredarBrute(it) && it.cost in 0..AREDAR_BRUTE_PRIORITY_MAX_COST
+        } == true
+
+    /**
+     * Narrow override: confirmed lethal face damage already on board wins
+     * over forcing the Brute first. Taunt-blocked face damage is not lethal.
+     */
+    private fun hasConfirmedLethalFaceDamage(war: War): Boolean {
+        val rivalHero = war.rival.playArea.hero ?: return false
+        val remainingLife = (rivalHero.bloodLimit() - rivalHero.damage).coerceAtLeast(0)
+        return remainingLife > 0 &&
+            PirateLethalAttackPolicy.legalFaceDamage(war) >= remainingLife
+    }
+
     /**
      * Hard sequencing, not a prior: if a legal priority action exists, the
      * current search node is restricted to that action. The first-turn quest
@@ -338,13 +367,13 @@ object PirateWarriorMctsModel : MctsDecisionModel {
      * requirement on turn one; Cannon remains P0 once that deadline is clear.
      */
     override fun isMandatoryAction(action: Action, war: War): Boolean {
+        // Zero-cost Brute keeps its original top slot, ahead of quest
+        // reward; confirmed lethal is the only override.
         val zeroCostAredar = war.me.handArea.cards.firstOrNull {
             CardTimingPolicy.isAredarBrute(it) && isPlayable(it, war) && it.cost == 0
         }
-        if (zeroCostAredar != null) {
-            return action is PlayAction && action.creator?.let {
-                CardTimingPolicy.isAredarBrute(it) && it.cost == 0
-            } == true
+        if (zeroCostAredar != null && !hasConfirmedLethalFaceDamage(war)) {
+            return isPriorityAredarAction(action)
         }
 
         // Nu Ling Naga must remain the last friendly-minion attacker. Keep
@@ -386,6 +415,14 @@ object PirateWarriorMctsModel : MctsDecisionModel {
         }
         if (isFirstTurn(war) && quest != null) {
             return action is PlayAction && action.creator?.let { isCard(it, QUESTLINE) } == true
+        }
+
+        // Aredar Brute at current cost 1..4 is mandatory before ordinary
+        // hand plays (e.g. Prince Renathal), Cannon and Distributor.
+        // Overrides kept narrow: opening sequence, quest reward and
+        // first-turn quest above, plus confirmed lethal face damage.
+        if (priorityAredarBrute(war) != null && !hasConfirmedLethalFaceDamage(war)) {
+            return isPriorityAredarAction(action)
         }
 
         val cannon = war.me.handArea.cards.firstOrNull { isCannonPlayable(it, war) }
@@ -549,15 +586,15 @@ object PirateWarriorMctsModel : MctsDecisionModel {
     }
 
     override fun actionFilterReason(action: Action, war: War): String? {
-        val zeroCostAredar = war.me.handArea.cards.any {
-            CardTimingPolicy.isAredarBrute(it) && isPlayable(it, war) && it.cost == 0
-        }
-        if (zeroCostAredar &&
-            !(action is PlayAction && action.creator?.let {
-                CardTimingPolicy.isAredarBrute(it) && it.cost == 0
-            } == true)
+        val priorityBrute = priorityAredarBrute(war)
+        if (priorityBrute != null && !isPriorityAredarAction(action) &&
+            !hasConfirmedLethalFaceDamage(war)
         ) {
-            return "aredar-zero-cost-priority-before-opponent-board-changes"
+            return if (priorityBrute.cost == 0) {
+                "aredar-zero-cost-priority-before-opponent-board-changes"
+            } else {
+                "aredar-brute-priority-cost-le-4-before-opponent-board-changes"
+            }
         }
         if (PirateAttackOrderPolicy.isUnkillableTauntMinionAttack(action, war, ::attackDamage)) {
             return "TAUNT_ATTACK_BLOCKED reason=friendly-minion-cannot-kill-and-would-be-sacrificed"
