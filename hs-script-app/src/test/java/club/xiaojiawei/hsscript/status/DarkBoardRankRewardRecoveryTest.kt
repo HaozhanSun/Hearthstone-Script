@@ -1,5 +1,10 @@
 package club.xiaojiawei.hsscript.status
 
+import javax.imageio.ImageIO
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -8,6 +13,70 @@ import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 class DarkBoardRankRewardRecoveryTest {
+    @Test
+    fun `saved v970 frame reaches production rank consumer only with terminal proof`() {
+        val image = requireNotNull(javaClass.getResourceAsStream(
+            "/offline-ocr/result-flow/beta-v970-ranked-defeat/defeat-continue.png",
+        )).use(ImageIO::read)
+        assertEquals("RANK_PROGRESS_CONTINUATION", UpstreamScreenStateRecovery.classifyImageForResultFixture(image))
+        val visual = assertNotNull(ScreenStateRecovery.fastResultVisualForFixture(image),
+            ScreenStateRecovery.resultVisualEvidenceForFixture(image))
+        assertTrue(visual.rankProgressVisible)
+        assertTrue(visual.continueControlVisible)
+
+        for (proof in listOf(true, false)) {
+            val observer = Executors.newSingleThreadScheduledExecutor()
+            val input = Executors.newSingleThreadScheduledExecutor()
+            val dispatched = CountDownLatch(1)
+            val stopped = CountDownLatch(1)
+            val dispatches = AtomicInteger()
+            val controller = TerminalResultSequenceController(
+                observerExecutor = observer,
+                inputExecutor = input,
+                initialInputCount = 0,
+                initialRetryIntervalMillis = 0L,
+                retryIntervalMillis = { 60_000L },
+                observerIntervalMillis = 1_500L,
+                monitorIntervalMillis = 10L,
+                maxDurationMillis = 1_000L,
+                observe = {
+                    ResultScreenObservation(
+                        resultVisible = visual.resultVisible,
+                        captureAuthorized = true,
+                        rankProgressVisible = visual.rankProgressVisible,
+                        continueControlVisible = visual.continueControlVisible,
+                        capturedAtNanos = System.nanoTime(),
+                    )
+                },
+                terminalProofValid = { proof },
+                paused = { false },
+                sameGame = { true },
+                dispatchContinue = { page, _, _, _ ->
+                    assertEquals(TerminalResultSequenceController.Page.RANK_PROGRESS, page)
+                    dispatches.incrementAndGet()
+                    dispatched.countDown()
+                    TerminalResultSequenceController.DispatchOutcome(attempted = true, dispatchAccepted = true)
+                },
+                confirmDestination = { false },
+                onStopped = { _, _ -> stopped.countDown() },
+            )
+            try {
+                controller.start()
+                if (proof) {
+                    assertTrue(dispatched.await(3, TimeUnit.SECONDS), "rank Continue must reach the bounded consumer")
+                    assertEquals(1, dispatches.get())
+                } else {
+                    assertTrue(stopped.await(3, TimeUnit.SECONDS), "unproven episode must stop")
+                    assertEquals(0, dispatches.get())
+                }
+            } finally {
+                controller.cancel("test-cleanup")
+                observer.shutdownNow()
+                input.shutdownNow()
+            }
+        }
+    }
+
     @Test
     fun `v970 defeat reward observations reach bounded rank continuation`() {
         val frames = listOf(

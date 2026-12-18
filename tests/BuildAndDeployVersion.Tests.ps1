@@ -137,6 +137,7 @@ $requiredFocusedRegressionTests = @(
     'TerminalCleanupIncidentFixtureTest',
     'GameResultScreenshotTest',
     'ResultPageEvidencePolicyTest',
+    'DarkBoardRankRewardRecoveryTest',
     'EventQuestOverlayRecoveryPolicyTest',
     'StartupQuestOverlayDismissPolicyTest',
     'BetaStartupFailureRecoveryPolicyTest',
