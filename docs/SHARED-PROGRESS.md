@@ -17,6 +17,7 @@ separate from source publication.
 
 | Task | Status | Evidence and next action |
 | --- | --- | --- |
+| 2026-12-17 · Documentation organization | Reviewed | Grouped 18 documents by purpose and added a documentation index. Executable module paths and independently used build wrappers remain unchanged. |
 | 2026-12-17 · Shared progress | Published with this change | This file replaces scattered handoff summaries as the repository's shared task index. Update and sync it at each meaningful handoff. |
 | 2026-12-17 · Stuck ranked defeat screen | Deployed, online gate pending | Recognition fix 3631e1ff and release regression 5777902a. Beta v4.16.971 manifest matches source 5777902a; release build and three shortcuts verified. The app was paused by F2 at 19:12. Resume online verification only when authorized and capture fresh result-to-Start evidence. |
 | 2026-12-17 · 50% response-time target | Unmet | 41dbb54d reduced redundant startup waiting, d2621106 improved lossless encoding, 61df9646 measured capture phases. 26 probes had median total 3086.5 ms and capture 2159 ms; about 1041.5 ms of capture was unattributed. Profile the residual and verify end-to-end before claiming 50%. |
