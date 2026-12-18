@@ -17,6 +17,7 @@ separate from source publication.
 
 | Task | Status | Evidence and next action |
 | --- | --- | --- |
+| 2026-12-17 · Whole-project organization | Audit complete, migration pending | [Dependency audit](audits/2026/project-layout-dependency-audit-20261217.md) identifies 11 modules, path consumers and duplicate groups. Next requires a scoped implementation worker. |
 | 2026-12-17 · Documentation organization | Reviewed | Grouped 18 documents by purpose and added a documentation index. Executable module paths and independently used build wrappers remain unchanged. |
 | 2026-12-17 · Shared progress | Published with this change | This file replaces scattered handoff summaries as the repository's shared task index. Update and sync it at each meaningful handoff. |
 | 2026-12-17 · Stuck ranked defeat screen | Deployed, online gate pending | Recognition fix 3631e1ff and release regression 5777902a. Beta v4.16.971 manifest matches source 5777902a; release build and three shortcuts verified. The app was paused by F2 at 19:12. Resume online verification only when authorized and capture fresh result-to-Start evidence. |
@@ -26,8 +27,6 @@ separate from source publication.
 | 2026-12-16 · Cancellation diagnostics | Source published | 62047004 and 294adc59 correlate cancellation and isolate diagnostic snapshots. Focused offline tests passed; fresh deployed trace verification remains separate. |
 | 2026-12-16 · Result capture measurement | Source published | 61df9646 records per-probe capture phases. The measured residual needs attribution before selecting another optimization. |
 | 2026-12-08 · Late action confirmation | Source published | b351b937 adds bounded, entity-specific late confirmation. Beta and RC focused tests passed; online evidence remains a separate gate. |
-| 2026-12-07 · Portable transfer | Source published; rehearsal only | 47523d03 includes runtime scripts and synthetic restore checks. A rehearsal is not a final new-computer online validation. |
-| 2026-12-07 · Saved-progress recovery | Source published | fbaa8829 adds guarded recovery for the exact saved-progress screen. Focused Beta tests passed; deployment and fresh runtime evidence must be checked by the release owner. |
 
 ## Current release checkpoint
 
