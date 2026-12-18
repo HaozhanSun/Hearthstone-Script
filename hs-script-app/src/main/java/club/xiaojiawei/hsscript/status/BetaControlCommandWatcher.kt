@@ -42,6 +42,10 @@ object BetaControlCommandWatcher {
     const val REQUEST_FILE_NAME = "beta-control.request"
     const val RESPONSE_FILE_NAME = "beta-control.response"
     private const val UI_TIMEOUT_MS = 5_000L
+    // SetDebugRun arms the external hard-cap watchdog on the FX thread; its
+    // READY handshake budget alone is 10s, so the generic 5s UI timeout
+    // reported operation-outcome-unknown for successful enables.
+    private const val DEBUG_RUN_UI_TIMEOUT_MS = 20_000L
     private val started = AtomicBoolean(false)
     private val mapper = ObjectMapper()
     private val seenRequestIds = object : LinkedHashMap<String, Long>(256, .75f, true) {
@@ -118,7 +122,10 @@ object BetaControlCommandWatcher {
             result.complete(runCatching { apply(request) }.getOrDefault(false to ""))
         }
         val (accepted, payload) = try {
-            result.get(UI_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            result.get(
+                if (request.operation == BetaControlOperation.SET_DEBUG_RUN) DEBUG_RUN_UI_TIMEOUT_MS else UI_TIMEOUT_MS,
+                TimeUnit.MILLISECONDS,
+            )
         } catch (_: TimeoutException) {
             write(BetaControlResponse(request.requestId, false, "operation-outcome-unknown", identity, safeState()))
             return
