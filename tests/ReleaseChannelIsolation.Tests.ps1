@@ -24,15 +24,15 @@ if (-not $selectorHelper.Contains("ValidateSet('CASUAL', 'WILD')") -or
     -not $selectorPolicy.Contains('request.runMode !in BetaSelectorAllowlist.runModes')) {
     throw 'Beta selector release contract does not explicitly allow only the supported Casual/WILD modes'
 }
-if (-not $selectorHelper.Contains('[string]$manifest.releaseChannel -cne ''beta''') -or
-    -not $selectorHelper.Contains('[string]$buildInfo.channel -cne ''beta''')) {
-    throw 'Beta WILD selector helper must remain bound to exact Beta manifest/JAR identity'
+if (-not $selectorHelper.Contains('Assert-HsChannelIdentity -Channel $Channel') -or
+    -not $selectorHelper.Contains('channel-bridge.psm1')) {
+    throw 'Selector helper must remain bound to exact channel manifest/JAR identity'
 }
 $controlScript = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/resources/bat/beta-control.ps1') -Raw
 $controlProtocol = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaControlCommand.kt') -Raw
 $controlWatcher = Get-Content -LiteralPath (Join-Path $projectRoot 'hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/BetaControlCommandWatcher.kt') -Raw
 if (-not $controlScript.Contains("ValidateSet('GetState','Start','Pause'") -or
-    -not $controlScript.Contains('[string]$manifest.releaseChannel -cne ''beta''') -or
+    -not $controlScript.Contains('Assert-HsChannelIdentity -Channel $Channel') -or
     -not $controlProtocol.Contains('const val GET_STATE = "GET_STATE"') -or
     -not $controlWatcher.Contains('request-replayed')) {
     throw 'Beta control bridge must remain explicitly allowlisted and Beta-identity bound'
