@@ -1,6 +1,9 @@
 package club.xiaojiawei.hsscript.status
 
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import java.util.Base64
 
 data class BetaControlRuntimeIdentity(
     val channel: String,
@@ -28,6 +31,30 @@ data class BetaControlRequest(
     val startTime: String,
     val endTime: String,
     val expectedRuleToken: String,
+    // Schema 2 (group B) fields. Defaults keep older call sites compiling;
+    // the wire codec always carries every field explicitly.
+    val settingsTab: String = "",
+    val configKey: String = "",
+    val configValue: String = "",
+    val presetName: String = "",
+    val copyFromPresetId: String = "",
+    val jitterSeconds: Int? = null,
+    val deckPos: String = "",
+    val dayIndex: Int? = null,
+    val statsStart: String = "",
+    val statsEnd: String = "",
+    val statsStrategyId: String = "",
+    val statsRunMode: String = "",
+    val statsNonSurrenderOnly: Boolean? = null,
+    val statsKnownSurrenderOnly: Boolean? = null,
+    val statsExcludePractice: Boolean? = null,
+    val statsResult: String = "",
+    /** Statistics mode: "", "summary", "filter" or "both". */
+    val statsMode: String = "",
+    /** TimeRuleCreate: copy this rule index instead of creating fresh. */
+    val copyFromRuleIndex: Int? = null,
+    /** TimePresetDelete: clear weekday mappings in the same clone. */
+    val clearWeekdays: Boolean = false,
 )
 
 data class BetaControlSafeState(
@@ -61,6 +88,12 @@ data class BetaControlSafeState(
     val updateLatestVersion: String = "",
     val updateCheckResult: String = "",
     val updateLastCheckedAtEpochMs: Long = 0L,
+    /** Digest of the tier-1 config values; also folded into [stateToken]. */
+    val configDigest: String = "",
+    /** Base64 JSON object of tier-1 config key to canonical value. */
+    val configSnapshot: String = "",
+    /** Base64 JSON object: presets (id/name/jitter/rule count) + weekday ids. */
+    val timeSnapshot: String = "",
 )
 
 data class BetaControlResponse(
@@ -70,6 +103,8 @@ data class BetaControlResponse(
     val identity: BetaControlRuntimeIdentity?,
     val state: BetaControlSafeState?,
     val processId: Long = ProcessHandle.current().pid(),
+    /** Base64 JSON operation payload (statistics summary, created ids). */
+    val payload: String = "",
 )
 
 object BetaControlOperation {
@@ -92,17 +127,51 @@ object BetaControlOperation {
     const val RESET_STATS = "RESET_STATS"
     const val OPEN_VERSION = "OPEN_VERSION"
     const val CLEAR_LOG = "CLEAR_LOG"
+    // Schema 2 (group B), group C generic-op contract: PascalCase client
+    // names OpenSettingsTab/GetConfig/SetConfig/Statistics/TimePreset*/
+    // TimeRule* with arguments in the paramsJsonB64 field.
+    const val OPEN_SETTINGS_TAB = "OPEN_SETTINGS_TAB"
+    const val GET_CONFIG = "GET_CONFIG"
+    const val SET_CONFIG = "SET_CONFIG"
+    const val STATISTICS = "STATISTICS"
+    const val TIME_PRESET_LIST = "TIME_PRESET_LIST"
+    const val TIME_PRESET_CREATE = "TIME_PRESET_CREATE"
+    const val TIME_PRESET_UPDATE = "TIME_PRESET_UPDATE"
+    const val TIME_PRESET_DELETE = "TIME_PRESET_DELETE"
+    const val TIME_RULE_LIST = "TIME_RULE_LIST"
+    const val TIME_RULE_CREATE = "TIME_RULE_CREATE"
+    const val TIME_RULE_UPDATE = "TIME_RULE_UPDATE"
+    const val TIME_RULE_DELETE = "TIME_RULE_DELETE"
+
+    val genericValues = setOf(
+        OPEN_SETTINGS_TAB, GET_CONFIG, SET_CONFIG, STATISTICS,
+        TIME_PRESET_LIST, TIME_PRESET_CREATE, TIME_PRESET_UPDATE,
+        TIME_PRESET_DELETE, TIME_RULE_LIST, TIME_RULE_CREATE,
+        TIME_RULE_UPDATE, TIME_RULE_DELETE,
+        RESUME, CHECK_UPDATE, RESET_STATS, OPEN_VERSION, CLEAR_LOG,
+    )
 
     val values = setOf(
         GET_STATE, START, PAUSE, SELECT, SAVE_DEFAULT_DECK, SET_AUTO_START,
         SET_DEBUG_RUN, SET_SCHEDULE_RULE, SET_SCHEDULE_PRIORITY, SHOW_LOG,
         HIDE_LOG, OPEN_SETTINGS, OPEN_STATISTICS, OPEN_TIME_SETTINGS,
         RESUME, CHECK_UPDATE, RESET_STATS, OPEN_VERSION, CLEAR_LOG,
+        OPEN_SETTINGS_TAB, GET_CONFIG, SET_CONFIG, STATISTICS,
+        TIME_PRESET_LIST, TIME_PRESET_CREATE, TIME_PRESET_UPDATE,
+        TIME_PRESET_DELETE, TIME_RULE_LIST, TIME_RULE_CREATE,
+        TIME_RULE_UPDATE, TIME_RULE_DELETE,
+    )
+
+    /** Settings tabs the bridge may open, by WindowEnum name. */
+    val settingsTabs = setOf(
+        "INIT_SETTINGS", "ADVANCED_SETTINGS", "PLUGIN_SETTINGS",
+        "STRATEGY_SETTINGS", "CARD_GROUP_SETTINGS", "DEVELOPER_SETTINGS",
+        "ABOUT",
     )
 }
 
 object BetaControlCommandCodec {
-    const val SCHEMA = "1"
+    const val SCHEMA = "2"
     private const val MAX_BYTES = 24 * 1024
     private val KEY = Regex("[A-Za-z][A-Za-z0-9]*")
     private val ID = Regex("[A-Za-z0-9-]{1,96}")
@@ -116,7 +185,7 @@ object BetaControlCommandCodec {
             val key = line.substring(0, split)
             val value = line.substring(split + 1)
             require(KEY.matches(key)) { "malformed-request-key" }
-            require(value.length <= 1024 && !value.contains('\r') && !value.contains('\n')) { "malformed-request-value" }
+            require(value.length <= (if (key == "paramsJsonB64") 16384 else 1024) && !value.contains('\r') && !value.contains('\n')) { "malformed-request-value" }
             require(fields.put(key, value) == null) { "duplicate-request-field" }
         }
         val required = setOf(
@@ -125,7 +194,11 @@ object BetaControlCommandCodec {
             "expectedStateToken", "runMode", "strategyId", "deckSlot", "enabled", "minutes",
             "presetId", "ruleIndex", "startTime", "endTime", "expectedRuleToken",
         )
-        require(fields.keys == required) { "unexpected-request-fields" }
+        // Generic (group B/C) operations carry arguments in paramsJsonB64;
+        // it is the only optional field and no other field may appear.
+        require(fields.keys == required || fields.keys == required + "paramsJsonB64") {
+            "unexpected-request-fields"
+        }
         require(fields.getValue("schema") == SCHEMA) { "unsupported-schema" }
         require(ID.matches(fields.getValue("requestId"))) { "invalid-request-id" }
         val operation = fields.getValue("operation")
@@ -142,7 +215,7 @@ object BetaControlCommandCodec {
         require(fields.getValue("minutes").isBlank() || minutes != null) { "invalid-minutes" }
         val ruleIndex = fields.getValue("ruleIndex").takeIf(String::isNotBlank)?.toIntOrNull()
         require(fields.getValue("ruleIndex").isBlank() || ruleIndex != null) { "invalid-rule-index" }
-        return BetaControlRequest(
+        val base = BetaControlRequest(
             requestId = fields.getValue("requestId"),
             identity = BetaControlRuntimeIdentity(
                 fields.getValue("channel"), fields.getValue("version"), fields.getValue("buildTimestampPacific"),
@@ -163,6 +236,162 @@ object BetaControlCommandCodec {
             endTime = fields.getValue("endTime"),
             expectedRuleToken = fields.getValue("expectedRuleToken"),
         )
+        val paramsB64 = fields["paramsJsonB64"].orEmpty()
+        if (paramsB64.isEmpty()) return base
+        require(operation in BetaControlOperation.genericValues) { "params-not-allowed" }
+        return applyParams(base, paramsB64)
+    }
+
+    private val mapper = ObjectMapper()
+
+    private val paramKeys = setOf(
+        "tab", "settingsTab", "key", "configKey", "value", "configValue",
+        "name", "presetName", "preset", "presetId", "id", "copyFromPresetId",
+        "copyFrom", "jitterSeconds", "jitter", "ruleIndex", "copyFromRuleIndex",
+        "expectedRuleToken", "startTime", "endTime", "start", "end",
+        "runMode", "strategyId", "enabled", "deckPos", "dayIndex", "weekday",
+        "clearWeekdays", "mode", "applyFilter", "statsStart", "statsEnd",
+        "statsStrategyId", "statsRunMode", "nonSurrenderOnly",
+        "statsNonSurrenderOnly", "knownSurrenderOnly",
+        "statsKnownSurrenderOnly", "excludePractice", "statsExcludePractice",
+        "result", "statsResult",
+    )
+
+    private fun JsonNode?.textOrNull(): String? = when {
+        this == null || isNull -> null
+        isTextual -> asText()
+        isBoolean || isNumber -> asText()
+        else -> throw IllegalArgumentException("invalid-params-value")
+    }
+
+    private fun JsonNode?.boolOrNull(): Boolean? = when {
+        this == null || isNull -> null
+        isBoolean -> asBoolean()
+        isTextual -> asText().toBooleanStrictOrNull()
+            ?: throw IllegalArgumentException("invalid-params-value")
+        else -> throw IllegalArgumentException("invalid-params-value")
+    }
+
+    private fun JsonNode?.intOrNull(): Int? = when {
+        this == null || isNull -> null
+        isIntegralNumber -> asInt()
+        isTextual -> asText().toIntOrNull()
+            ?: throw IllegalArgumentException("invalid-params-value")
+        else -> throw IllegalArgumentException("invalid-params-value")
+    }
+
+    /** Decode paramsJsonB64 (group C contract) into typed request fields. */
+    private fun applyParams(base: BetaControlRequest, paramsB64: String): BetaControlRequest {
+        val json = runCatching {
+            String(Base64.getDecoder().decode(paramsB64), Charsets.UTF_8)
+        }.getOrElse { throw IllegalArgumentException("invalid-paramsJsonB64") }
+        require(json.toByteArray(Charsets.UTF_8).size <= 8192) { "params-too-large" }
+        val root = runCatching { mapper.readTree(json) }
+            .getOrElse { throw IllegalArgumentException("invalid-params-json") }
+        require(root.isObject) { "invalid-params-json" }
+        val keys = root.fieldNames().asSequence().toSet()
+        require(keys.all { it in paramKeys }) { "unknown-params-key" }
+        fun node(vararg names: String): JsonNode? =
+            names.firstNotNullOfOrNull { name -> root.get(name)?.takeUnless { it.isNull } }
+        fun text(vararg names: String): String? = node(*names).textOrNull()
+        val deckPosNode = node("deckPos")
+        val deckPos = when {
+            deckPosNode == null -> base.deckPos
+            deckPosNode.isArray -> deckPosNode.joinToString(",") {
+                it.intOrNull()?.toString()
+                    ?: throw IllegalArgumentException("invalid-params-value")
+            }
+            else -> deckPosNode.textOrNull().orEmpty()
+        }
+        val isStatistics = base.operation == BetaControlOperation.STATISTICS
+        val tabRaw = text("tab", "settingsTab").orEmpty()
+        val tab = when (tabRaw.uppercase().replace('-', '_')) {
+            "", "INIT", "INIT_SETTINGS" -> if (tabRaw.isEmpty()) "" else "INIT_SETTINGS"
+            "ADVANCED", "ADVANCED_SETTINGS" -> "ADVANCED_SETTINGS"
+            "PLUGIN", "PLUGIN_SETTINGS" -> "PLUGIN_SETTINGS"
+            "STRATEGY", "STRATEGY_SETTINGS" -> "STRATEGY_SETTINGS"
+            "CARD_GROUP", "CARD_GROUP_SETTINGS" -> "CARD_GROUP_SETTINGS"
+            "DEVELOPER", "DEVELOPER_SETTINGS" -> "DEVELOPER_SETTINGS"
+            "ABOUT" -> "ABOUT"
+            else -> tabRaw.uppercase()
+        }
+        val modeRaw = text("mode").orEmpty().lowercase()
+        val applyFilter = node("applyFilter").boolOrNull()
+        return base.copy(
+            runMode = text("runMode") ?: base.runMode,
+            strategyId = text("strategyId") ?: base.strategyId,
+            enabled = node("enabled").boolOrNull() ?: base.enabled,
+            presetId = text("presetId", "preset", "id") ?: base.presetId,
+            ruleIndex = node("ruleIndex").intOrNull() ?: base.ruleIndex,
+            startTime = if (isStatistics) base.startTime
+                else text("startTime", "start") ?: base.startTime,
+            endTime = if (isStatistics) base.endTime
+                else text("endTime", "end") ?: base.endTime,
+            expectedRuleToken = text("expectedRuleToken") ?: base.expectedRuleToken,
+            settingsTab = tab,
+            configKey = text("configKey", "key").orEmpty().uppercase(),
+            configValue = text("configValue", "value").orEmpty(),
+            presetName = text("presetName", "name").orEmpty(),
+            copyFromPresetId = text("copyFromPresetId", "copyFrom").orEmpty(),
+            jitterSeconds = node("jitterSeconds", "jitter").intOrNull(),
+            deckPos = deckPos,
+            dayIndex = node("dayIndex", "weekday").intOrNull(),
+            statsStart = text("statsStart", "start").orEmpty(),
+            statsEnd = text("statsEnd", "end").orEmpty(),
+            statsStrategyId = text("statsStrategyId")
+                ?: if (isStatistics) text("strategyId").orEmpty() else "",
+            statsRunMode = text("statsRunMode")
+                ?: if (isStatistics) text("runMode").orEmpty() else "",
+            statsNonSurrenderOnly = node("statsNonSurrenderOnly", "nonSurrenderOnly").boolOrNull(),
+            statsKnownSurrenderOnly = node("statsKnownSurrenderOnly", "knownSurrenderOnly").boolOrNull(),
+            statsExcludePractice = node("statsExcludePractice", "excludePractice").boolOrNull(),
+            statsResult = text("statsResult", "result").orEmpty(),
+            statsMode = when {
+                modeRaw.isNotEmpty() -> modeRaw
+                applyFilter == true -> "filter"
+                else -> ""
+            },
+            copyFromRuleIndex = node("copyFromRuleIndex").intOrNull(),
+            clearWeekdays = node("clearWeekdays").boolOrNull() ?: false,
+        )
+    }
+
+    /** Encode typed generic-op fields back into paramsJsonB64. */
+    private fun paramsJsonB64(request: BetaControlRequest): String {
+        if (request.operation !in BetaControlOperation.genericValues) return ""
+        val params = linkedMapOf<String, Any?>()
+        fun put(key: String, value: Any?) {
+            if (value != null && value != "") params[key] = value
+        }
+        put("tab", request.settingsTab)
+        put("key", request.configKey)
+        put("value", request.configValue)
+        put("name", request.presetName)
+        put("presetId", request.presetId)
+        put("copyFromPresetId", request.copyFromPresetId)
+        put("jitterSeconds", request.jitterSeconds)
+        put("ruleIndex", request.ruleIndex)
+        put("copyFromRuleIndex", request.copyFromRuleIndex)
+        put("expectedRuleToken", request.expectedRuleToken)
+        put("startTime", request.startTime)
+        put("endTime", request.endTime)
+        put("runMode", request.runMode)
+        put("strategyId", request.strategyId)
+        put("enabled", request.enabled)
+        put("deckPos", request.deckPos)
+        put("dayIndex", request.dayIndex)
+        if (request.clearWeekdays) params["clearWeekdays"] = true
+        put("mode", request.statsMode)
+        put("statsStart", request.statsStart)
+        put("statsEnd", request.statsEnd)
+        put("statsStrategyId", request.statsStrategyId)
+        put("statsRunMode", request.statsRunMode)
+        put("nonSurrenderOnly", request.statsNonSurrenderOnly)
+        put("knownSurrenderOnly", request.statsKnownSurrenderOnly)
+        put("excludePractice", request.statsExcludePractice)
+        put("result", request.statsResult)
+        val json = mapper.writeValueAsString(params)
+        return Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
     }
 
     fun encodeRequest(request: BetaControlRequest): String = buildString {
@@ -188,6 +417,7 @@ object BetaControlCommandCodec {
         appendLine("startTime=${request.startTime}")
         appendLine("endTime=${request.endTime}")
         appendLine("expectedRuleToken=${request.expectedRuleToken}")
+        appendLine("paramsJsonB64=${paramsJsonB64(request)}")
     }
 
     fun encodeResponse(response: BetaControlResponse): String = buildString {
@@ -228,6 +458,10 @@ object BetaControlCommandCodec {
         appendLine("updateLatestVersion=${response.state?.updateLatestVersion.orEmpty()}")
         appendLine("updateCheckResult=${response.state?.updateCheckResult.orEmpty()}")
         appendLine("updateLastCheckedAtEpochMs=${response.state?.updateLastCheckedAtEpochMs ?: ""}")
+        appendLine("configDigest=${response.state?.configDigest.orEmpty()}")
+        appendLine("configSnapshot=${response.state?.configSnapshot.orEmpty()}")
+        appendLine("timeSnapshot=${response.state?.timeSnapshot.orEmpty()}")
+        appendLine("payload=${response.payload}")
     }
 }
 
@@ -239,6 +473,9 @@ object BetaControlCommandPolicy {
         BetaControlOperation.OPEN_SETTINGS, BetaControlOperation.OPEN_STATISTICS,
         BetaControlOperation.OPEN_TIME_SETTINGS, BetaControlOperation.OPEN_VERSION,
         BetaControlOperation.CLEAR_LOG,
+        BetaControlOperation.OPEN_SETTINGS_TAB, BetaControlOperation.GET_CONFIG,
+        BetaControlOperation.STATISTICS,
+        BetaControlOperation.TIME_PRESET_LIST, BetaControlOperation.TIME_RULE_LIST,
     )
 
     fun validateIdentity(
@@ -262,12 +499,10 @@ object BetaControlCommandPolicy {
     ): String? {
         if (request.operation !in BetaControlOperation.values) return "operation-not-allowlisted"
         if (request.operation !in safeUiOperations && request.expectedStateToken != state.stateToken) return "state-token-mismatch"
-        if (request.operation in safeUiOperations) return null
-        // RESUME mirrors the UI Start toggle for an already-live game, so it
-        // requires the paused state (state-token guarded above) but must not
-        // inherit START's idle fence. CHECK_UPDATE only dispatches an async
-        // version check, so it is token-guarded without the idle fence.
-        // Every other mutation keeps the full idle fence, START included.
+        if (request.operation in safeUiOperations) return validateSafeOperation(request)
+        // RESUME mirrors the UI Start toggle for an already-live game: paused-only,
+        // no idle fence. CHECK_UPDATE/PAUSE: token-guarded, no fence. Every other
+        // mutation (START, SET_CONFIG, TIME_* CRUD, ...) keeps the full idle fence.
         when (request.operation) {
             BetaControlOperation.PAUSE, BetaControlOperation.CHECK_UPDATE -> Unit
             BetaControlOperation.RESUME -> if (!state.paused) return "paused-required"
@@ -309,8 +544,123 @@ object BetaControlCommandPolicy {
                     RunModeEnum.valueOf(request.runMode) !in strategyModes[request.strategyId].orEmpty()) return "schedule-selection-invalid"
                 if (request.enabled == null) return "enabled-required"
             }
+            BetaControlOperation.SET_CONFIG ->
+                BetaControlConfigAllowlist.validate(request.configKey, request.configValue)
+                    ?.let { return it }
+            BetaControlOperation.TIME_PRESET_CREATE -> {
+                if (!BetaControlTimeModel.validPresetName(request.presetName)) return "preset-name-invalid"
+                if (request.jitterSeconds != null &&
+                    request.jitterSeconds !in 0..BetaControlTimeModel.MAX_JITTER_SECONDS
+                ) return "jitter-out-of-range"
+            }
+            BetaControlOperation.TIME_PRESET_UPDATE -> {
+                // With dayIndex this assigns/clears a weekday preset
+                // (blank presetId clears); otherwise rename/jitter.
+                if (request.dayIndex != null) {
+                    if (request.dayIndex !in 0 until BetaControlTimeModel.WEEKDAY_COUNT) {
+                        return "day-index-out-of-range"
+                    }
+                } else {
+                    if (request.presetId.isBlank()) return "preset-id-required"
+                    if (request.presetName.isNotEmpty() &&
+                        !BetaControlTimeModel.validPresetName(request.presetName)
+                    ) return "preset-name-invalid"
+                    if (request.jitterSeconds != null &&
+                        request.jitterSeconds !in 0..BetaControlTimeModel.MAX_JITTER_SECONDS
+                    ) return "jitter-out-of-range"
+                    if (request.presetName.isEmpty() && request.jitterSeconds == null) {
+                        return "preset-update-empty"
+                    }
+                }
+            }
+            BetaControlOperation.TIME_PRESET_DELETE ->
+                if (request.presetId.isBlank()) return "preset-id-required"
+            BetaControlOperation.TIME_RULE_CREATE, BetaControlOperation.TIME_RULE_UPDATE -> {
+                if (request.presetId.isBlank()) return "preset-id-required"
+                if (request.operation == BetaControlOperation.TIME_RULE_CREATE &&
+                    request.copyFromRuleIndex != null
+                ) {
+                    // Copy form: CAS on the source rule, no fresh fields.
+                    if (request.copyFromRuleIndex !in
+                        0 until BetaControlTimeModel.MAX_RULES_PER_PRESET ||
+                        request.expectedRuleToken.isBlank()
+                    ) return "schedule-cas-required"
+                } else if (request.operation == BetaControlOperation.TIME_RULE_UPDATE &&
+                    (request.ruleIndex !in 0 until BetaControlTimeModel.MAX_RULES_PER_PRESET ||
+                        request.expectedRuleToken.isBlank())
+                ) return "schedule-cas-required"
+                val copyForm = request.operation == BetaControlOperation.TIME_RULE_CREATE &&
+                    request.copyFromRuleIndex != null
+                if (!copyForm) {
+                    if (!time.matches(request.startTime) || !time.matches(request.endTime)) {
+                        return "schedule-time-invalid"
+                    }
+                    if (request.runMode !in BetaSelectorAllowlist.runModes ||
+                        request.strategyId !in loadedStrategyIds ||
+                        RunModeEnum.valueOf(request.runMode) !in
+                        strategyModes[request.strategyId].orEmpty()
+                    ) return "schedule-selection-invalid"
+                    if (BetaControlTimeModel.parseDeckPos(request.deckPos) == null) {
+                        return "deck-pos-invalid"
+                    }
+                    if (request.enabled == null) return "enabled-required"
+                }
+            }
+            BetaControlOperation.TIME_RULE_DELETE -> {
+                if (request.presetId.isBlank() ||
+                    request.ruleIndex !in 0 until BetaControlTimeModel.MAX_RULES_PER_PRESET ||
+                    request.expectedRuleToken.isBlank()
+                ) return "schedule-cas-required"
+            }
             else -> Unit
         }
         return null
+    }
+
+    /** Parameter validation for read-only / UI-only operations. */
+    private fun validateSafeOperation(request: BetaControlRequest): String? = when (request.operation) {
+        BetaControlOperation.OPEN_SETTINGS_TAB ->
+            if (request.settingsTab in BetaControlOperation.settingsTabs) {
+                null
+            } else {
+                "settings-tab-not-allowlisted"
+            }
+        BetaControlOperation.GET_CONFIG ->
+            if (request.configKey.isEmpty() ||
+                request.configKey in BetaControlConfigAllowlist.byKey
+            ) {
+                null
+            } else {
+                "config-key-not-allowlisted"
+            }
+        BetaControlOperation.STATISTICS ->
+            if (request.statsMode !in setOf("", "summary", "filter", "both")) {
+                "statistics-mode-invalid"
+            } else {
+                val filter = statisticsFilter(request)
+                if (filter == null) {
+                    "statistics-range-invalid"
+                } else {
+                    BetaControlStatistics.validate(filter)
+                }
+            }
+        BetaControlOperation.TIME_PRESET_LIST, BetaControlOperation.TIME_RULE_LIST -> null
+        else -> null
+    }
+
+    /** Builds the statistics filter from request fields, or null if unparseable. */
+    fun statisticsFilter(request: BetaControlRequest): BetaControlStatistics.Filter? {
+        val start = BetaControlStatistics.parseDateTime(request.statsStart) ?: return null
+        val end = BetaControlStatistics.parseDateTime(request.statsEnd) ?: return null
+        return BetaControlStatistics.Filter(
+            startInclusive = start,
+            endExclusive = end,
+            strategyId = request.statsStrategyId,
+            runMode = request.statsRunMode,
+            nonSurrenderOnly = request.statsNonSurrenderOnly ?: false,
+            knownSurrenderOnly = request.statsKnownSurrenderOnly ?: false,
+            excludePractice = request.statsExcludePractice ?: false,
+            result = request.statsResult,
+        )
     }
 }

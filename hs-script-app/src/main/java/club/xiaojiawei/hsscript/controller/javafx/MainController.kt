@@ -15,6 +15,7 @@ import club.xiaojiawei.hsscript.core.Core
 import club.xiaojiawei.hsscript.component.ConfigCheckBox
 import club.xiaojiawei.hsscript.component.UrlLabel
 import club.xiaojiawei.hsscript.component.WorkTimeItem
+import club.xiaojiawei.hsscript.controller.javafx.settings.SettingsController
 import club.xiaojiawei.hsscript.controller.javafx.view.MainView
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.WindowEnum
@@ -116,6 +117,14 @@ class MainController : MainView() {
     internal fun betaControlOpenSettings(): Boolean = runCatching {
         openSettings()
         true
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenSettingsTab(tab: String): Boolean = runCatching {
+        val window = WindowEnum.valueOf(tab)
+        openSettings()
+        val settings = WindowUtil.getController(WindowEnum.SETTINGS) as? SettingsController
+            ?: return@runCatching false
+        settings.showTab(window) && settings.selectedTabWindow() == window
     }.getOrDefault(false)
 
     internal fun betaControlOpenStatistics(): Boolean = runCatching {

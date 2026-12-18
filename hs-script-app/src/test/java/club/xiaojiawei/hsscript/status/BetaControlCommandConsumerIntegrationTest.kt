@@ -23,10 +23,10 @@ class BetaControlCommandConsumerIntegrationTest {
         assertTrue(watcher.contains("Platform.runLater"))
         assertTrue(watcher.contains("seenRequestIds"))
         assertTrue(watcher.contains("operation-outcome-unknown"))
-        for (callback in listOf("betaControlSelect", "betaControlSaveDefaultDeck", "betaControlSetAutoStart", "betaControlSetDebugRun", "betaControlSetSchedulePriority", "applyScheduleRule", "betaControlResume", "betaControlCheckUpdate", "betaControlResetStatistics", "betaControlOpenVersion", "betaControlClearLog")) {
+        for (callback in listOf("betaControlSelect", "betaControlSaveDefaultDeck", "betaControlSetAutoStart", "betaControlSetDebugRun", "betaControlSetSchedulePriority", "applyScheduleRule", "betaControlResume", "betaControlCheckUpdate", "betaControlResetStatistics", "betaControlOpenVersion", "betaControlClearLog", "betaControlOpenSettingsTab", "applySetConfig", "applyTimeCrud", "statisticsSummaryPayload", "applyStatisticsFilter", "refreshSettingsUiIfOpen", "refreshTimeUiIfOpen", "BetaControlConfigAllowlist", "BetaControlTimeModel", "storeFileLogLevel")) {
             assertTrue(watcher.contains(callback), "missing consumer callback $callback")
         }
-        for (callback in listOf("betaControlSelect", "betaControlSaveDefaultDeck", "betaControlSetAutoStart", "betaControlSetDebugRun", "betaControlSetSchedulePriority", "betaControlShowLog", "betaControlHideLog", "betaControlOpenSettings", "betaControlOpenStatistics", "betaControlOpenTimeSettings", "betaControlResume", "betaControlCheckUpdate", "betaControlResetStatistics", "betaControlOpenVersion", "betaControlClearLog")) {
+        for (callback in listOf("betaControlSelect", "betaControlSaveDefaultDeck", "betaControlSetAutoStart", "betaControlSetDebugRun", "betaControlSetSchedulePriority", "betaControlShowLog", "betaControlHideLog", "betaControlOpenSettings", "betaControlOpenStatistics", "betaControlOpenTimeSettings", "betaControlResume", "betaControlCheckUpdate", "betaControlResetStatistics", "betaControlOpenVersion", "betaControlClearLog", "betaControlOpenSettingsTab")) {
             assertTrue(controller.contains(callback), "missing controller-owned action $callback")
         }
         val versionListener = Files.readString(moduleRoot.resolve("src/main/java/club/xiaojiawei/hsscript/listener/VersionListener.kt"))
@@ -42,5 +42,7 @@ class BetaControlCommandConsumerIntegrationTest {
         assertFalse(watcher.contains("MouseUtil"))
         assertFalse(watcher.contains("ProcessBuilder"))
         assertFalse(watcher.contains("Runtime.getRuntime"))
+        assertFalse(watcher.contains("OperateEnum"))
+        assertFalse(watcher.contains("SHUTDOWN"))
     }
 }
