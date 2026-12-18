@@ -30,3 +30,23 @@ control <op> | selector <action> | window <action>
   wraps set-beta-selector.ps1 -AsJson with marker-PID identity.
 
 Tests: `python3 -m unittest test_hs_debug` (offline; SSH mocked).
+
+Configuration (environment overrides; defaults are the frontier laptop):
+`HS_DEBUG_SSH`, `HS_DEBUG_OUT`, `HS_DEBUG_OUTPUTS_PARENT` (parent of the
+per-channel runtime dirs), `HS_DEBUG_PWSH`. No credentials belong in this
+tool or its config.
+
+Coverage: resume, bounded debug-run (1-30 min hard cap), schedule-rule
+full-rule CAS edit, deck-slot select/save-default, settings tabs, tier-1
+get/set config, statistics summary/filter, time preset/rule CRUD,
+selector lease/cancel, check-update, open-version, clear-log, and
+reset-stats (confirm-gated) are implemented app-side (schema=2,
+paramsJsonB64) and bridged for stable/beta/release-candidate. Remaining
+gaps by design: surrender/queue-cancel/in-game actions, force-close/
+restart/launch, config keys outside the tier-1 allowlist, card-group CRUD.
+
+Safety: read-only commands never launch, pause, resume, or kill anything.
+Control mutations require explicit operator authorization; restore original
+state after reversible drills. Never deploy or kill a live run from this
+tool; channel promotion follows the evidence gate (see
+`collect_evidence.py` on main, which builds the Beta->RC evidence JSON).

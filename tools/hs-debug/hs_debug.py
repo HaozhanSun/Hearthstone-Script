@@ -18,10 +18,16 @@ for all of them. SetDebugRun is Beta-only.
 """
 import argparse, base64, datetime, hashlib, io, contextlib, json, os, subprocess, sys
 
-SSH = os.path.expanduser("~/workspace/hearthstone/ssh-laptop.sh")
-OUT = os.path.expanduser("~/workspace/hearthstone/debug/out")
-OUTPUTS_PARENT = r"C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs"
-PWSH = r"D:\Workspace\Tooling\PowerShell-7.7.0\pwsh.exe"
+def _env(name, default=""):
+    return os.environ.get(name, default)
+
+
+SSH = os.path.expanduser(_env("HS_DEBUG_SSH", "~/workspace/hearthstone/ssh-laptop.sh"))
+OUT = os.path.expanduser(_env("HS_DEBUG_OUT", "~/workspace/hearthstone/debug/out"))
+OUTPUTS_PARENT = _env(
+    "HS_DEBUG_OUTPUTS_PARENT",
+    r"C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs")
+PWSH = _env("HS_DEBUG_PWSH", r"D:\Workspace\Tooling\PowerShell-7.7.0\pwsh.exe")
 
 CHANNELS = {
     "stable": {"runtime_dir": "Hearthstone Script", "diag_dir": "Stable", "window_title": "hs-script"},
