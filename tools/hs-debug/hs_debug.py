@@ -15,8 +15,17 @@ plus, for schedule-rule, the full current rule fields merged with overrides
 get-config/set-config/statistics/time-preset-*/time-rule-*) are forwarded
 as operation + paramsJsonB64 (schema=2); app-side handlers are implemented
 for all of them. SetDebugRun is Beta-only.
+
+Channel skew: deployed bridge ps1s differ per channel/deployment (older
+stable/RC builds may not declare -Channel/-AsJson, or ship no bridge at
+all). Before invoking a bridge, a capability preflight reads the target
+ps1's AST param block on the laptop and -Channel/-AsJson are emitted only
+when declared; results are cached per (channel, script, deploymentId).
+A missing bridge is a clear error naming channel/script/expected path --
+never a silent fallback to another channel's bridge, and never a guessed
+emit/omit when the preflight itself fails.
 """
-import argparse, base64, datetime, hashlib, io, contextlib, json, os, subprocess, sys
+import argparse, base64, datetime, hashlib, io, contextlib, json, os, re, subprocess, sys
 
 def _env(name, default=""):
     return os.environ.get(name, default)
@@ -147,11 +156,140 @@ def pwsh_encoded(inner):
     return f'& "{PWSH}" -NoProfile -EncodedCommand {enc}'
 
 
-def bridge_inner(channel, script, operation, extra=""):
+class BridgeMissingError(RuntimeError):
+    """Target channel runtime has no such bridge ps1 deployed."""
+
+
+# Capability cache: (channel, script, deploymentId) -> frozenset of declared
+# param names (lowercased), or a BridgeMissingError for a missing bridge.
+# _CAP_LATEST remembers the last deploymentId seen per (channel, script) so
+# repeat calls in one CLI invocation skip the preflight round-trip; a caller
+# that knows a newer deploymentId passes it and misses the stale entry.
+_CAP_CACHE = {}
+_CAP_LATEST = {}
+_NO_POINTER = object()
+
+
+def clear_capability_cache():
+    _CAP_CACHE.clear(); _CAP_LATEST.clear()
+
+
+def _validate_script(script):
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*\.ps1", script or ""):
+        raise ValueError(f"invalid bridge script name {script!r}")
+
+
+def _normalize_caps(caps):
+    return frozenset(str(c).strip().lower() for c in caps if str(c).strip())
+
+
+def _preflight_inner(channel, script):
+    """PowerShell: report bridge existence, manifest deploymentId, and the
+    ps1's declared param names from its AST (never executes the bridge)."""
+    return (r"""
+$root='__ROOT__'; $scriptPath="$root\__SCRIPT__"
+$deploymentId=$null
+try { $deploymentId=(Get-Content "$root\deployment-manifest.json" -Raw -ErrorAction Stop | ConvertFrom-Json).deploymentId } catch {}
+if (-not (Test-Path -LiteralPath $scriptPath -PathType Leaf)) {
+  [pscustomobject]@{exists=$false; deploymentId=$deploymentId; params=@(); parseErrors=@()} | ConvertTo-Json -Compress
+  return
+}
+$tokens=$null; $parseErrors=$null
+$ast=[System.Management.Automation.Language.Parser]::ParseFile($scriptPath,[ref]$tokens,[ref]$parseErrors)
+$params=@()
+if ($ast.ParamBlock) { $params=@($ast.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath }) }
+[pscustomobject]@{exists=$true; deploymentId=$deploymentId; params=@($params);
+  parseErrors=@($parseErrors | ForEach-Object { $_.Message })} | ConvertTo-Json -Compress -Depth 4
+""".replace("__ROOT__", runtime_root(channel)).replace("__SCRIPT__", script))
+
+
+def _as_list(value):
+    if value is None:
+        return []
+    return value if isinstance(value, list) else [value]
+
+
+def _parse_preflight(out, channel, script):
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            obj = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(obj, dict) or "exists" not in obj:
+            continue
+        deployment_id = obj.get("deploymentId") or None
+        if not obj["exists"]:
+            exc = BridgeMissingError(
+                f"missing bridge: channel={channel} script={script} expected at "
+                f"{runtime_root(channel)}\\{script} "
+                f"(deploymentId={deployment_id or 'unknown'}); this {channel} runtime "
+                f"has no {script} deployed -- deploy/promote a build that ships it or "
+                f"use a channel that has it; refusing to fall back to another "
+                f"channel's bridge")
+            exc.deployment_id = deployment_id
+            raise exc
+        errors = _as_list(obj.get("parseErrors"))
+        if errors:
+            raise RuntimeError(
+                f"bridge script {script} for channel={channel} failed AST parse, "
+                f"refusing to guess its parameters: {errors[0]}")
+        return deployment_id, _normalize_caps(_as_list(obj.get("params")))
+    raise RuntimeError(
+        f"capability preflight for channel={channel} script={script} returned no "
+        f"parseable result; refusing to guess -Channel/-AsJson support: "
+        f"{(out or '')[-300:]!r}")
+
+
+def bridge_capabilities(channel, script, deployment_id=None, refresh=False):
+    """Declared param names (lowercased frozenset) of channel's bridge ps1.
+
+    Cached per (channel, script, deploymentId). Raises BridgeMissingError
+    when the script is not deployed in that channel root, RuntimeError when
+    the preflight itself cannot be read (fail closed, not cached)."""
+    channel = normalize_channel(channel); _validate_script(script)
+    if not refresh:
+        key_id = deployment_id if deployment_id is not None else _CAP_LATEST.get(
+            (channel, script), _NO_POINTER)
+        if key_id is not _NO_POINTER and (channel, script, key_id) in _CAP_CACHE:
+            cached = _CAP_CACHE[(channel, script, key_id)]
+            if isinstance(cached, BridgeMissingError):
+                raise BridgeMissingError(str(cached))
+            return cached
+    out = ps(pwsh_encoded(_preflight_inner(channel, script)))
+    try:
+        found_id, caps = _parse_preflight(out, channel, script)
+    except BridgeMissingError as exc:
+        _CAP_CACHE[(channel, script, exc.deployment_id)] = exc
+        _CAP_LATEST[(channel, script)] = exc.deployment_id
+        raise
+    _CAP_CACHE[(channel, script, found_id)] = caps
+    _CAP_LATEST[(channel, script)] = found_id
+    return caps
+
+
+def _resolve_caps(channel, script, caps):
+    return bridge_capabilities(channel, script) if caps is None else _normalize_caps(caps)
+
+
+def _reject_owned_flags(extra, script):
+    if re.search(r"(?i)(?<![\w-])-(Channel|AsJson)\b", extra or ""):
+        raise ValueError(f"-Channel/-AsJson are owned by capability preflight for "
+                         f"{script}; do not pass them in extra")
+
+
+def bridge_inner(channel, script, operation, extra="", caps=None):
     """Invoke a runtime bridge with marker PID (never first-javaw) + manifest
-    deploymentId + explicit -Channel assertion at the ps1 layer."""
+    deploymentId. -Channel is emitted only if the target ps1 declares it
+    (capability preflight, cached); caps overrides the preflight (tests)."""
+    channel = normalize_channel(channel)
+    caps = _resolve_caps(channel, script, caps)
+    _reject_owned_flags(extra, script)
     root = runtime_root(channel)
-    return (f"& '{root}\\{script}' -Operation {operation} -Channel {channel} "
+    channel_part = f" -Channel {channel}" if "channel" in caps else ""
+    return (f"& '{root}\\{script}' -Operation {operation}{channel_part} "
             f"-ProcessId (Get-Content '{root}\\hs-script.pid.json' -Raw | ConvertFrom-Json).processId "
             f"-DeploymentId (Get-Content '{root}\\deployment-manifest.json' -Raw | ConvertFrom-Json).deploymentId "
             f"-RuntimeRoot '{root}' {extra}")
@@ -312,9 +450,15 @@ def cmd_control(args):
 SELECTOR_STRATEGIES = ("ElementalMageMcts", "PirateWarriorMcts", "PirateDemonHunterMcts")
 
 
-def selector_inner(channel, args):
+def selector_inner(channel, args, caps=None):
+    """-Channel/-AsJson emitted only if set-beta-selector.ps1 declares them
+    (capability preflight, cached); caps overrides the preflight (tests)."""
+    channel = normalize_channel(channel)
+    caps = _resolve_caps(channel, "set-beta-selector.ps1", caps)
     root = runtime_root(channel)
-    parts = [f"& '{root}\\set-beta-selector.ps1' -Channel {channel} -RuntimeRoot '{root}' -AsJson",
+    channel_part = f" -Channel {channel}" if "channel" in caps else ""
+    asjson_part = " -AsJson" if "asjson" in caps else ""
+    parts = [f"& '{root}\\set-beta-selector.ps1'{channel_part} -RuntimeRoot '{root}'{asjson_part}",
              f"-Mode {args.mode} -Strategy {args.strategy}"]
     if args.action == "lease":
         parts.append(f"-ManualTestLease -ManualTestLeaseMinutes {args.minutes}")
@@ -421,4 +565,7 @@ def build_parser():
 
 if __name__ == "__main__":
     a = build_parser().parse_args()
-    a.fn(a)
+    try:
+        a.fn(a)
+    except BridgeMissingError as exc:
+        raise SystemExit(str(exc))

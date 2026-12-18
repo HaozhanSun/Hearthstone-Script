@@ -1,6 +1,16 @@
-import base64, json, sys, unittest
+import argparse, base64, json, sys, unittest
 sys.path.insert(0, __file__.rsplit('/',1)[0] if '/' in __file__ else '.')
 import hs_debug as h
+
+def decoded(cmd):
+    return base64.b64decode(cmd.split()[-1]).decode('utf-16-le')
+
+def preflight_json(params, deployment_id='dep-1', exists=True, parse_errors=None):
+    return json.dumps({"exists": exists, "deploymentId": deployment_id,
+                       "params": params, "parseErrors": parse_errors or []})
+
+NEW_PARAMS = ["Operation", "Channel", "ProcessId", "DeploymentId", "RuntimeRoot", "AsJson"]
+OLD_PARAMS = ["Operation", "ProcessId", "DeploymentId", "RuntimeRoot"]
 
 class ChannelTest(unittest.TestCase):
     def test_runtime_key_beta_matches_known(self):
@@ -11,7 +21,7 @@ class ChannelTest(unittest.TestCase):
         self.assertIn('\\Stable\\', h.log_root('stable'))
         self.assertIn('\\ReleaseCandidate\\', h.art_root('rc'))
     def test_bridge_uses_marker_not_first_javaw(self):
-        inner = h.bridge_inner('stable', 'beta-control.ps1', 'GetState')
+        inner = h.bridge_inner('stable', 'beta-control.ps1', 'GetState', caps={'Channel'})
         self.assertIn('hs-script.pid.json', inner); self.assertIn('-Channel stable', inner)
         self.assertNotIn('Get-Process javaw', inner)
 
@@ -31,17 +41,23 @@ class ScheduleTest(unittest.TestCase):
         with self.assertRaises(SystemExit):
             h.build_schedule_rule_extra(self.state(), 'nope', 0, {})
     def test_control_op_attaches_snapshot_token_once(self):
-        seen = {}
+        seen = []
         orig_ps, orig_state = h.ps, h.get_state
-        h.ps = lambda cmd: seen.setdefault('cmd', cmd) or '{}'
+        def fake_ps(cmd):
+            seen.append(cmd)
+            return preflight_json(NEW_PARAMS) if 'ParseFile' in decoded(cmd) else '{}'
+        h.ps = fake_ps
         h.get_state = lambda ch='beta': (_ for _ in ()).throw(AssertionError('refetch'))
+        h.clear_capability_cache()
         try:
             h.control_op('beta', 'schedule-rule', '-PresetId p1', state=self.state())
         finally:
             h.ps, h.get_state = orig_ps, orig_state
-        decoded = base64.b64decode(seen['cmd'].split()[-1]).decode('utf-16-le')
-        self.assertIn("-ExpectedStateToken 'tok123'", decoded)
-        self.assertEqual(decoded.count('ExpectedStateToken'), 1)
+            h.clear_capability_cache()
+        invocation = decoded([c for c in seen if 'ParseFile' not in decoded(c)][0])
+        self.assertIn("-ExpectedStateToken 'tok123'", invocation)
+        self.assertEqual(invocation.count('ExpectedStateToken'), 1)
+        self.assertIn('-Channel beta', invocation)
 
 class GenericOpsTest(unittest.TestCase):
     def test_all_named_ops_present(self):
@@ -50,17 +66,138 @@ class GenericOpsTest(unittest.TestCase):
                    "time-preset-create","time-rule-delete"):
             self.assertIn(op, h.CONTROL_OPS)
     def test_debug_run_beta_only(self):
-        import argparse
         with self.assertRaises(SystemExit):
             h.cmd_control(argparse.Namespace(channel='stable', op='debug-run',
                                              enabled=True, minutes=1))
     def test_selector_lease_inner(self):
-        import argparse
         a = argparse.Namespace(action='lease', mode='CASUAL',
                                strategy='PirateWarriorMcts', minutes=15)
-        inner = h.selector_inner('beta', a)
+        inner = h.selector_inner('beta', a, caps={'Channel', 'AsJson'})
         self.assertIn('-ManualTestLease', inner); self.assertIn('-AsJson', inner)
         self.assertIn('-Channel beta', inner)
+
+class CapabilityPreflightTest(unittest.TestCase):
+    """Channel skew: -Channel/-AsJson emitted only if the deployed ps1
+    declares them (AST preflight, mocked SSH); missing bridge = clear error."""
+    def setUp(self):
+        self.orig_ps = h.ps
+        self.calls = []
+        h.clear_capability_cache()
+    def tearDown(self):
+        h.ps = self.orig_ps
+        h.clear_capability_cache()
+    def mock_ps(self, response):
+        """response: preflight JSON string, or callable(decoded_cmd)->str."""
+        def fake(cmd):
+            self.calls.append(cmd)
+            return response(decoded(cmd)) if callable(response) else response
+        h.ps = fake
+    def selector_args(self):
+        return argparse.Namespace(action='lease', mode='CASUAL',
+                                  strategy='PirateWarriorMcts', minutes=15)
+
+    def test_new_bridge_emits_channel_and_asjson(self):
+        self.mock_ps(preflight_json(NEW_PARAMS))
+        inner = h.bridge_inner('beta', 'beta-control.ps1', 'GetState')
+        self.assertIn('-Channel beta', inner)
+        # Preflight read the AST param block, did not execute the bridge.
+        probe = decoded(self.calls[0])
+        self.assertIn('Parser]::ParseFile', probe); self.assertIn('ParamBlock', probe)
+        self.assertIn('beta-control.ps1', probe); self.assertNotIn('-Operation', probe)
+        sel = h.selector_inner('beta', self.selector_args())
+        self.assertIn('-Channel beta', sel); self.assertIn('-AsJson', sel)
+
+    def test_old_bridge_omits_undeclared_flags(self):
+        self.mock_ps(preflight_json(OLD_PARAMS, deployment_id='dep-old'))
+        inner = h.bridge_inner('stable', 'beta-control.ps1', 'GetState')
+        self.assertNotIn('-Channel', inner)
+        self.assertIn('hs-script.pid.json', inner)  # identity binding kept
+        self.assertIn('-RuntimeRoot', inner)
+        sel = h.selector_inner('stable', self.selector_args())
+        self.assertNotIn('-Channel', sel); self.assertNotIn('-AsJson', sel)
+        self.assertIn('-ManualTestLease', sel)
+
+    def test_mixed_declarations_gate_independently(self):
+        sel = h.selector_inner('rc', self.selector_args(), caps={'Channel'})
+        self.assertIn('-Channel release-candidate', sel); self.assertNotIn('-AsJson', sel)
+        sel = h.selector_inner('rc', self.selector_args(), caps={'AsJson'})
+        self.assertNotIn('-Channel', sel); self.assertIn('-AsJson', sel)
+        inner = h.bridge_inner('rc', 'beta-control.ps1', 'GetState', caps=set())
+        self.assertNotIn('-Channel', inner)
+
+    def test_param_names_case_insensitive(self):
+        self.mock_ps(preflight_json(['channel', 'ASJSON']))
+        sel = h.selector_inner('beta', self.selector_args())
+        self.assertIn('-Channel beta', sel); self.assertIn('-AsJson', sel)
+
+    def test_missing_bridge_stable_clear_error(self):
+        self.mock_ps(preflight_json([], deployment_id='dep-stable', exists=False))
+        with self.assertRaises(h.BridgeMissingError) as cm:
+            h.bridge_inner('stable', 'beta-control.ps1', 'GetState')
+        msg = str(cm.exception)
+        self.assertIn('missing bridge', msg); self.assertIn('channel=stable', msg)
+        self.assertIn('beta-control.ps1', msg); self.assertIn('dep-stable', msg)
+        self.assertIn(h.runtime_root('stable'), msg)
+        self.assertIn('refusing to fall back', msg)
+
+    def test_missing_selector_rc_clear_error_and_cached(self):
+        self.mock_ps(preflight_json([], deployment_id=None, exists=False))
+        for _ in range(2):
+            with self.assertRaises(h.BridgeMissingError) as cm:
+                h.selector_inner('rc', self.selector_args())
+        self.assertIn('channel=release-candidate', str(cm.exception))
+        self.assertIn('set-beta-selector.ps1', str(cm.exception))
+        self.assertEqual(len(self.calls), 1)  # missing result cached
+
+    def test_cache_per_channel_script_deployment(self):
+        self.mock_ps(preflight_json(NEW_PARAMS, deployment_id='dep-1'))
+        h.bridge_inner('beta', 'beta-control.ps1', 'GetState')
+        h.bridge_inner('beta', 'beta-control.ps1', 'Pause')
+        self.assertEqual(len(self.calls), 1)  # repeat call: cache hit
+        h.selector_inner('beta', self.selector_args())
+        self.assertEqual(len(self.calls), 2)  # different script: new probe
+        h.bridge_capabilities('beta', 'beta-control.ps1', deployment_id='dep-1')
+        self.assertEqual(len(self.calls), 2)  # known deploymentId: hit
+        h.bridge_capabilities('beta', 'beta-control.ps1', deployment_id='dep-2')
+        self.assertEqual(len(self.calls), 3)  # new deploymentId: re-probe
+        h.bridge_capabilities('beta', 'beta-control.ps1', refresh=True)
+        self.assertEqual(len(self.calls), 4)  # explicit refresh
+        h.bridge_inner('stable', 'beta-control.ps1', 'GetState')
+        self.assertEqual(len(self.calls), 5)  # different channel: new probe
+
+    def test_preflight_garbage_fails_closed_not_cached(self):
+        responses = iter(['ssh noise, no json', preflight_json(NEW_PARAMS)])
+        self.mock_ps(lambda cmd: next(responses))
+        with self.assertRaises(RuntimeError):
+            h.bridge_inner('beta', 'beta-control.ps1', 'GetState')
+        inner = h.bridge_inner('beta', 'beta-control.ps1', 'GetState')  # retried
+        self.assertIn('-Channel beta', inner)
+        self.assertEqual(len(self.calls), 2)
+
+    def test_ast_parse_error_fails_closed(self):
+        self.mock_ps(preflight_json([], parse_errors=['Missing closing )']))
+        with self.assertRaises(RuntimeError) as cm:
+            h.bridge_capabilities('beta', 'beta-control.ps1')
+        self.assertIn('AST parse', str(cm.exception))
+
+    def test_extra_cannot_smuggle_owned_flags(self):
+        with self.assertRaises(ValueError):
+            h.bridge_inner('beta', 'beta-control.ps1', 'GetState',
+                           extra='-Channel stable', caps={'Channel'})
+        with self.assertRaises(ValueError):
+            h.bridge_inner('beta', 'beta-control.ps1', 'GetState',
+                           extra='-AsJson', caps=set())
+
+    def test_control_op_old_bridge_no_channel(self):
+        seen = []
+        def fake(cmd):
+            seen.append(decoded(cmd))
+            return preflight_json(OLD_PARAMS) if 'ParseFile' in seen[-1] else '{}'
+        h.ps = fake
+        h.control_op('stable', 'pause')
+        invocation = [c for c in seen if 'ParseFile' not in c][0]
+        self.assertIn('-Operation Pause', invocation)
+        self.assertNotIn('-Channel', invocation)
 
 if __name__ == '__main__':
     unittest.main()

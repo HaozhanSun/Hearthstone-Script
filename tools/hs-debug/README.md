@@ -6,6 +6,12 @@ channel runtime's `hs-script.pid.json` marker (never first-javaw);
 deploymentId from its manifest; log/artifact roots from the computed
 runtimeKey. Bridges assert `-Channel` against root leaf,
 `release-channel.json`, manifest, JAR hash, `build.info`, pid marker.
+Capability preflight: before invoking a bridge, the CLI reads the target
+ps1's AST param block (cached per channel/script/deploymentId) and emits
+`-Channel`/`-AsJson` only when declared -- older stable/RC deployments
+without those params still work. A channel root with no bridge ps1 is a
+clear `missing bridge` error (channel/script/expected path), never a
+fallback to another channel.
 
 Commands: status | state | log | shots | fetch | capture | bundle |
 control <op> | selector <action> | window <action>
