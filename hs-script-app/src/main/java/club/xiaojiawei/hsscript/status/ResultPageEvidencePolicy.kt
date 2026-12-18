@@ -395,7 +395,14 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.25..0.30 &&
             centerDarkRatio in 0.30..0.34 &&
             bannerWarmRatio in 0.47..0.53
-        return capturedRankProgressSignature || establishedRankProgressSignature ||
+        // v970's 18:32–18:37 ranked defeat reward retained the Continue
+        // band over a dark board. The saved frames measured approximately
+        // .040 / .484–.534 / .69 / .419–.454 in these four regions.
+        val liveDarkBoardRankReward = continueGrayLightRatio in 0.037..0.043 &&
+            bannerLowSaturationRatio in 0.48..0.54 &&
+            centerDarkRatio in 0.67..0.71 &&
+            bannerWarmRatio in 0.41..0.46
+        return liveDarkBoardRankReward || capturedRankProgressSignature || establishedRankProgressSignature ||
             coolBoardGoldRewardSignature || largeGoldMedalRewardSignature ||
             incidentCoolBoardRewardSignature || incidentWarmBannerRewardSignature ||
             liveRankNineRewardSignature || liveRankNineCoolBoardSignature ||
