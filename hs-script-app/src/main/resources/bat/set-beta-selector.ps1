@@ -18,7 +18,12 @@ param(
     [string]$SchedulePresetId,
     [int]$ScheduleRuleIndex = -1,
     [string]$ExpectedStartTime,
-    [string]$ExpectedEndTime
+    [string]$ExpectedEndTime,
+    [ValidateSet('stable', 'beta', 'release-candidate', 'rc')]
+    [string]$Channel = 'beta',
+    [int]$ProcessId = 0,
+    [string]$DeploymentId = '',
+    [switch]$AsJson
 )
 
 $ErrorActionPreference = 'Stop'
@@ -37,17 +42,13 @@ if ($SetActiveScheduleRuleCasual) {
     $PSBoundParameters.ContainsKey('ExpectedStartTime') -or $PSBoundParameters.ContainsKey('ExpectedEndTime')) {
     throw 'Schedule rule identity fields require SetActiveScheduleRuleCasual'
 }
-$root = [System.IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
-$manifestPath = Join-Path $root 'deployment-manifest.json'
-if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-    throw "Beta deployment manifest is missing: $manifestPath"
-}
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ([string]$manifest.releaseChannel -cne 'beta' -or
-    [string]$manifest.runtimeDirectoryName -cne 'Hearthstone Script Beta' -or
-    [string]::IsNullOrWhiteSpace([string]$manifest.deploymentId)) {
-    throw 'Refusing selector request for a non-Beta or incomplete runtime manifest'
-}
+# Identity hardening to the control-bridge standard: root leaf,
+# release-channel.json, manifest, JAR hash, build.info, pid marker.
+Import-Module (Join-Path $PSScriptRoot 'channel-bridge.psm1') -Force
+$identity = Assert-HsChannelIdentity -Channel $Channel -RuntimeRoot $RuntimeRoot -DeploymentId $DeploymentId
+$root = $identity.RuntimeRoot; $manifest = $identity.Manifest; $buildInfo = $identity.BuildInfo
+$Channel = $identity.Channel
+$markerPid = Assert-HsPidMarker -Identity $identity -ProcessId $ProcessId
 
 $strategyIds = @{
     ElementalMageMcts = 'e71234fa-12-elemental-mage-mcts-v1-2-9b1f-4d29-8f4f'
@@ -56,32 +57,6 @@ $strategyIds = @{
 }
 $strategyId = [string]$strategyIds[$Strategy]
 if ([string]::IsNullOrWhiteSpace($strategyId)) { throw "Unknown allowlisted strategy: $Strategy" }
-
-# The running JAR is the authority for version, channel, artifact ID and
-# build timestamp. The manifest must agree, so a request cannot target an old
-# JAR merely by copying a current-looking request file into the runtime root.
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-$jarPath = Join-Path $root ([string]$manifest.appJar)
-if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) { throw "Beta app JAR is missing: $jarPath" }
-$zip = [System.IO.Compression.ZipFile]::OpenRead($jarPath)
-try {
-    $entry = $zip.GetEntry('build.info')
-    if ($null -eq $entry) { throw "build.info is missing from $jarPath" }
-    $reader = [System.IO.StreamReader]::new($entry.Open())
-    try { $buildInfoText = $reader.ReadToEnd() } finally { $reader.Dispose() }
-} finally { $zip.Dispose() }
-$buildInfo = @{}
-foreach ($line in ($buildInfoText -split "`r?`n")) {
-    if ($line -match '^([^=]+)=(.*)$') { $buildInfo[$Matches[1]] = $Matches[2] }
-}
-foreach ($key in @('version', 'buildTimestampPacific', 'artifactId', 'channel')) {
-    if ([string]::IsNullOrWhiteSpace([string]$buildInfo[$key])) { throw "build.info is missing $key" }
-}
-if ([string]$buildInfo.channel -cne 'beta' -or
-    [string]$buildInfo.channel -cne [string]$manifest.releaseChannel -or
-    [string]$buildInfo.buildTimestampPacific -cne [string]$manifest.buildTimestampPacific) {
-    throw 'Manifest and embedded build.info identity do not match'
-}
 
 $requestId = [guid]::NewGuid().ToString('N')
 $operation = if ($CancelManualTestLease) {
@@ -108,7 +83,7 @@ $responsePath = Join-Path $root 'beta-selector.response'
 $lockPath = Join-Path $root 'beta-selector.lock'
 $temporaryPath = Join-Path $root ".beta-selector.request.$requestId.tmp"
 if (Test-Path -LiteralPath $requestPath -PathType Leaf) {
-    throw "Beta selector request slot is occupied: $requestPath"
+    throw "Selector request slot is occupied: $requestPath"
 }
 $lockStream = $null
 try {
@@ -120,7 +95,7 @@ try {
     # friendly early failure; it cannot protect the request slot from a
     # concurrent caller that observed the same empty slot.
     if (Test-Path -LiteralPath $requestPath -PathType Leaf) {
-        throw "Beta selector request slot is occupied: $requestPath"
+        throw "Selector request slot is occupied: $requestPath"
     }
     Remove-Item -LiteralPath $responsePath -Force -ErrorAction SilentlyContinue
     $request = @(
@@ -156,9 +131,9 @@ try {
             }
             if ([string]$fields.requestId -ceq $requestId) {
                 if ([string]$fields.accepted -ine 'true') {
-                    throw "Beta selector rejected: $([string]$fields.reason)"
+                    throw "Selector rejected: $([string]$fields.reason)"
                 }
-                $identityMismatch = [string]$fields.channel -cne 'beta' -or
+                $identityMismatch = [string]$fields.channel -cne $Channel -or
                     [string]$fields.version -cne [string]$buildInfo.version -or
                     [string]$fields.buildTimestampPacific -cne [string]$buildInfo.buildTimestampPacific -or
                     [string]$fields.artifactId -cne [string]$buildInfo.artifactId -or
@@ -185,9 +160,9 @@ try {
                     (-not $ResumeManualTestLease) -and (-not $PauseManualTestLease) -and
                     [string]$fields.manualTestLeaseState -cne 'NONE'
                 if ($identityMismatch -or $selectionMismatch -or $scheduleMismatch -or $leaseMismatch -or $resumeMismatch -or $cancelMismatch -or $normalMismatch) {
-                    throw 'Beta selector acknowledgement failed identity/readback validation'
+                    throw 'Selector acknowledgement failed identity/readback validation'
                 }
-                [pscustomobject]@{
+                $result = [pscustomobject]@{
                     RequestId = $requestId
                     Accepted = $true
                     Operation = $operation
@@ -205,13 +180,16 @@ try {
                     ManualTestLeaseState = [string]$fields.manualTestLeaseState
                     ManualTestLeaseExpiresAtEpochMs = [string]$fields.manualTestLeaseExpiresAtEpochMs
                     DeploymentId = [string]$fields.deploymentId
-                } | Format-List
+                    Channel = $Channel
+                    ProcessId = $markerPid
+                }
+                if ($AsJson) { $result | ConvertTo-Json -Compress | Write-Output } else { $result | Format-List }
                 return
             }
         }
         Start-Sleep -Milliseconds 100
     }
-    throw "Timed out waiting for Beta selector acknowledgement: $responsePath"
+    throw "Timed out waiting for selector acknowledgement: $responsePath"
 } finally {
     if ($null -ne $lockStream) { $lockStream.Dispose() }
     Remove-Item -LiteralPath $temporaryPath -Force -ErrorAction SilentlyContinue

@@ -1,0 +1,413 @@
+#!/usr/bin/env python3
+"""Hearthstone Script debug/control CLI via SSH to the frontier laptop.
+
+Channels: stable | beta (default) | release-candidate (alias rc).
+Identity is never guessed from "first javaw": PID comes from the channel
+runtime's hs-script.pid.json marker, deploymentId from its manifest, and
+log/artifact roots from the computed runtimeKey (SHA256 of the lowercased
+canonical runtime root, first 24 hex chars, uppercase) -- the same key the
+launcher/diagnostic-retention policy computes.
+
+Mutating control ops fetch ONE GetState snapshot and send its stateToken
+plus, for schedule-rule, the full current rule fields merged with overrides
+(the app rejects partial rules and stale tokens). Generic ops
+(resume/check-update/reset-stats/open-version/clear-log/open-settings-tab/
+get-config/set-config/statistics/time-preset-*/time-rule-*) are forwarded
+as operation + paramsJsonB64 so they light up when the app-side handlers
+land; against an older app they fail closed with a rejection.
+"""
+import argparse, base64, datetime, hashlib, io, contextlib, json, os, subprocess, sys
+
+SSH = os.path.expanduser("~/workspace/hearthstone/ssh-laptop.sh")
+OUT = os.path.expanduser("~/workspace/hearthstone/debug/out")
+OUTPUTS_PARENT = r"C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs"
+PWSH = r"D:\Workspace\Tooling\PowerShell-7.7.0\pwsh.exe"
+
+CHANNELS = {
+    "stable": {"runtime_dir": "Hearthstone Script", "diag_dir": "Stable", "window_title": "hs-script"},
+    "beta": {"runtime_dir": "Hearthstone Script Beta", "diag_dir": "Beta", "window_title": "hs-script-beta"},
+    "release-candidate": {"runtime_dir": "Hearthstone Script Release Candidate",
+                          "diag_dir": "ReleaseCandidate", "window_title": "hs-script-release-candidate"},
+}
+ALIASES = {"rc": "release-candidate", "releasecandidate": "release-candidate"}
+
+
+def normalize_channel(name):
+    c = (name or "beta").strip().lower()
+    c = ALIASES.get(c, c)
+    if c not in CHANNELS:
+        raise SystemExit(f"unsupported channel {name!r} (stable|beta|release-candidate)")
+    return c
+
+
+def runtime_root(channel):
+    channel = normalize_channel(channel)
+    return OUTPUTS_PARENT + "\\" + CHANNELS[channel]["runtime_dir"]
+
+
+def runtime_key(channel):
+    return hashlib.sha256(runtime_root(channel).lower().encode()).hexdigest()[:24].upper()
+
+
+def log_root(channel):
+    channel = normalize_channel(channel)
+    return rf"D:\HearthstoneScriptLogs\{CHANNELS[channel]['diag_dir']}\{runtime_key(channel)}"
+
+
+def art_root(channel):
+    channel = normalize_channel(channel)
+    return rf"D:\HearthstoneScriptArtifacts\{CHANNELS[channel]['diag_dir']}\{runtime_key(channel)}"
+
+
+# Back-compat names (beta defaults).
+BETA_ROOT = runtime_root("beta")
+LOG_BETA = log_root("beta")
+ART_BETA = art_root("beta")
+
+
+def ps(cmd):
+    r = subprocess.run([SSH, cmd], capture_output=True, text=True, errors="replace", timeout=180)
+    if r.returncode != 0:
+        sys.stderr.write(r.stderr[-2000:])
+    return r.stdout
+
+
+def newest(root, pattern="*", depth=0, n=10):
+    rec = f"-Recurse -Depth {depth}" if depth else ""
+    return ps(f"Get-ChildItem '{root}' {rec} -File -Filter '{pattern}' -ErrorAction SilentlyContinue | "
+              f"Sort-Object LastWriteTime -Descending | Select-Object -First {n} | "
+              f"ForEach-Object {{ \"$($_.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss')) $($_.Length) $($_.FullName)\" }}")
+
+
+def channel_of(args):
+    return normalize_channel(getattr(args, "channel", None) or "beta")
+
+
+def cmd_status(args):
+    ch = channel_of(args); root = runtime_root(ch)
+    print(ps(f"""
+$r='{root}'; $m=Get-Content "$r\\deployment-manifest.json" -Raw | ConvertFrom-Json
+"channel=$($m.releaseChannel) deploymentId=$($m.deploymentId) runtimeKey={runtime_key(ch)}"
+"source=$($m.sourceBranch)@$($m.sourceCommit) generated=$($m.generatedAt)"
+"appJar=$($m.appJar) sha256=$($m.appJarSha256)"
+$mk=Get-Content "$r\\hs-script.pid.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+if ($mk) {{ "marker pid=$($mk.processId) channel=$($mk.releaseChannel) deploymentId=$($mk.deploymentId) start=$($mk.processStartTimeUtc)" }} else {{ 'marker missing' }}
+Get-Process javaw,Hearthstone -ErrorAction SilentlyContinue | ForEach-Object {{ "proc $($_.ProcessName) pid=$($_.Id) session=$($_.SessionId) start=$($_.StartTime)" }}
+"""))
+    print("== latest app logs"); print(newest(log_root(ch) + r"\app", "*.log", 0, 5))
+    print("== latest debug screenshots"); print(newest(art_root(ch) + r"\debug-screenshots", "*.png", 0, 5))
+    print("== guardian"); print(ps(f"Get-Content '{log_root(ch)}\\guardian-state.json' -Raw -ErrorAction SilentlyContinue"))
+
+
+def latest_log_path(channel="beta"):
+    out = newest(log_root(channel) + r"\app", "hs_script*.log", 0, 3).strip().splitlines()
+    for line in out:
+        p = line.split(" ", 3)
+        if len(p) == 4 and int(p[2]) > 0:
+            return p[3]
+    return out[0].split(" ", 3)[3] if out else None
+
+
+def cmd_log(args):
+    path = latest_log_path(channel_of(args)); print(f"# {path}")
+    if args.grep:
+        print(ps(f"Select-String -Path '{path}' -Pattern '{args.grep}' | Select-Object -Last {args.n} | ForEach-Object {{ $_.Line }}"))
+    else:
+        print(ps(f"Get-Content '{path}' -Tail {args.n}"))
+
+
+def cmd_shots(args):
+    print(newest(art_root(channel_of(args)) + "\\" + args.category, "*.png", 3, args.n))
+
+
+def fetch(remote):
+    os.makedirs(OUT, exist_ok=True)
+    b64 = ps(f"[Convert]::ToBase64String([IO.File]::ReadAllBytes('{remote}'))").strip()
+    data = base64.b64decode(b64)
+    local = os.path.join(OUT, remote.split("\\")[-1])
+    open(local, "wb").write(data); print(f"{local} {len(data)} bytes"); return local
+
+
+def cmd_fetch(args):
+    if args.path:
+        fetch(args.path)
+    else:
+        out = newest(art_root(channel_of(args)) + "\\" + args.category, "*.png", 3, 1).strip()
+        fetch(out.split(" ", 3)[3])
+
+
+def pwsh_encoded(inner):
+    enc = base64.b64encode(inner.encode("utf-16-le")).decode()
+    return f'& "{PWSH}" -NoProfile -EncodedCommand {enc}'
+
+
+def bridge_inner(channel, script, operation, extra=""):
+    """Invoke a runtime bridge with marker PID (never first-javaw) + manifest
+    deploymentId + explicit -Channel assertion at the ps1 layer."""
+    root = runtime_root(channel)
+    return (f"& '{root}\\{script}' -Operation {operation} -Channel {channel} "
+            f"-ProcessId (Get-Content '{root}\\hs-script.pid.json' -Raw | ConvertFrom-Json).processId "
+            f"-DeploymentId (Get-Content '{root}\\deployment-manifest.json' -Raw | ConvertFrom-Json).deploymentId "
+            f"-RuntimeRoot '{root}' {extra}")
+
+
+def get_state(channel="beta"):
+    out = ps(pwsh_encoded(bridge_inner(channel, "beta-control.ps1", "GetState")))
+    for line in out.splitlines():
+        line = line.strip()
+        if line.startswith("{"):
+            return json.loads(line)
+    raise RuntimeError("no state json: " + out[-500:])
+
+
+def cmd_state(args):
+    print(ps(pwsh_encoded(bridge_inner(channel_of(args), "beta-control.ps1", "GetState"))))
+
+
+def cmd_capture(args):
+    ch = channel_of(args)
+    # SSH is session 0; app window lives in session 1. Use interactive scheduled
+    # task HsDebugCapture (helper: D:\Workspace\Tooling\hs-debug\capture-helper.ps1).
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    out_png = rf"D:\HearthstoneScriptArtifacts\{ch}-window-{stamp}.png"
+    print(ps(rf"""
+'{out_png}' | Set-Content 'D:\HearthstoneScriptArtifacts\hs-debug-capture-request.txt'
+Remove-Item 'D:\HearthstoneScriptArtifacts\hs-debug-capture-result.txt' -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName HsDebugCapture
+for ($i=0; $i -lt 30; $i++) {{ Start-Sleep 1; if (Test-Path 'D:\HearthstoneScriptArtifacts\hs-debug-capture-result.txt') {{ break }} }}
+Get-Content 'D:\HearthstoneScriptArtifacts\hs-debug-capture-result.txt' -ErrorAction SilentlyContinue
+Get-Item '{out_png}' -ErrorAction SilentlyContinue | ForEach-Object {{ "png $($_.Length) $($_.FullName)" }}
+"""))
+
+
+# --- control ---------------------------------------------------------------
+GENERIC_OPS = {
+    "resume": "Resume", "check-update": "CheckUpdate", "reset-stats": "ResetStats",
+    "open-version": "OpenVersion", "clear-log": "ClearLog",
+    "open-settings-tab": "OpenSettingsTab", "get-config": "GetConfig",
+    "set-config": "SetConfig", "statistics": "Statistics",
+    "time-preset-list": "TimePresetList", "time-preset-create": "TimePresetCreate",
+    "time-preset-update": "TimePresetUpdate", "time-preset-delete": "TimePresetDelete",
+    "time-rule-list": "TimeRuleList", "time-rule-create": "TimeRuleCreate",
+    "time-rule-update": "TimeRuleUpdate", "time-rule-delete": "TimeRuleDelete",
+}
+# Ops the app treats as safe-UI (no state token). Everything else must carry
+# the token from a single fresh GetState snapshot.
+SAFE_UI_OPS = {"getstate", "pause", "show-log", "hide-log", "open-settings",
+               "open-statistics", "open-time"}
+
+
+def control_op(channel, op, extra="", state=None):
+    """Send one control op. Unless op is safe-UI, attach ExpectedStateToken
+    from `state` (fetched once here if not supplied by the caller, so a
+    schedule-rule edit uses the SAME snapshot for token + rule fields)."""
+    if op not in SAFE_UI_OPS and "-ExpectedStateToken" not in extra:
+        st = state if state is not None else get_state(channel)
+        if not st.get("stateToken"):
+            raise RuntimeError("GetState snapshot has no stateToken; refusing stale/partial op")
+        extra += f" -ExpectedStateToken '{st['stateToken']}'"
+    out = ps(pwsh_encoded(bridge_inner(channel, "beta-control.ps1", _ps_op(op), extra)))
+    print(out.strip()[-2000:])
+    return out
+
+
+def _ps_op(op):
+    return {
+        "getstate": "GetState", "start": "Start", "pause": "Pause", "select": "Select",
+        "save-default": "SaveDefaultDeck", "auto-start": "SetAutoStart",
+        "debug-run": "SetDebugRun", "schedule-priority": "SetSchedulePriority",
+        "schedule-rule": "SetScheduleRule", "show-log": "ShowLog", "hide-log": "HideLog",
+        "open-settings": "OpenSettings", "open-statistics": "OpenStatistics",
+        "open-time": "OpenTimeSettings", **GENERIC_OPS,
+    }[op]
+
+
+def build_schedule_rule_extra(state, preset, rule_index, overrides):
+    """Merge overrides onto the snapshot's full current rule. The app policy
+    requires start/end/runMode/strategyId/enabled all present and the CAS
+    expectedRuleToken; partial sends were the state-token-mismatch bug."""
+    rules = json.loads(base64.b64decode(state["scheduleSnapshot"]))
+    match = [r for r in rules if r["presetId"] == preset and r["ruleIndex"] == rule_index]
+    if not match:
+        raise SystemExit(f"schedule rule not in snapshot: preset={preset} rule={rule_index} "
+                         f"(have {[(r['presetId'], r['ruleIndex']) for r in rules]})")
+    rule = dict(match[0])
+    for key, val in overrides.items():
+        if val is not None:
+            rule[key] = val
+    return (f"-PresetId '{rule['presetId']}' -RuleIndex {rule['ruleIndex']} "
+            f"-ExpectedRuleToken '{match[0]['expectedRuleToken']}' "
+            f"-RunMode {rule['runMode']} -StrategyId '{rule['strategyId']}' "
+            f"-StartTime '{rule['startTime']}' -EndTime '{rule['endTime']}' "
+            f"-Enabled {str(rule['enabled']).lower()}")
+
+
+def generic_params(args):
+    params = {}
+    if getattr(args, "params", None):
+        params.update(json.loads(args.params))
+    for key in ("tab", "key", "value", "preset", "name"):
+        val = getattr(args, key, None)
+        if val is not None:
+            params[key] = val
+    if getattr(args, "rule", None) is not None:
+        params["ruleIndex"] = args.rule
+    return params
+
+
+def cmd_control(args):
+    ch = channel_of(args); op = args.op
+    if op == "debug-run" and ch != "beta":
+        raise SystemExit("debug-run is Beta-only; refusing on " + ch)
+    if op == "getstate":
+        st = get_state(ch)
+        keep = {k: st.get(k) for k in ("paused", "working", "inWar", "activeMatchmaking", "gameAlive",
+                "runMode", "strategyId", "strategyName", "deckSlot", "autoStart",
+                "debugRunState", "schedulePriority", "version", "reason", "channel")}
+        print(keep)
+    elif op == "start":
+        control_op(ch, op)
+    elif op == "pause":
+        control_op(ch, op)
+    elif op == "select":
+        extra = f"-StrategyId '{args.strategy}'"
+        if args.mode: extra += f" -RunMode {args.mode}"
+        if args.slot: extra += f" -DeckSlot {args.slot}"
+        control_op(ch, op, extra)
+    elif op == "save-default":
+        extra = f"-StrategyId '{args.strategy}'" + (f" -DeckSlot {args.slot}" if args.slot else "")
+        control_op(ch, op, extra)
+    elif op == "auto-start":
+        control_op(ch, op, f"-Enabled {str(args.enabled).lower()}")
+    elif op == "debug-run":
+        extra = f"-Enabled {str(args.enabled).lower()}" + (f" -Minutes {args.minutes}" if args.enabled else "")
+        control_op(ch, op, extra)
+    elif op == "schedule-priority":
+        control_op(ch, op, f"-Enabled {str(args.enabled).lower()}")
+    elif op == "schedule-rule":
+        state = get_state(ch)  # single snapshot: token + full rule fields
+        extra = build_schedule_rule_extra(state, args.preset, args.rule, {
+            "runMode": args.mode, "strategyId": args.strategy,
+            "startTime": args.start, "endTime": args.end, "enabled": args.enabled})
+        control_op(ch, op, extra, state=state)
+    elif op in GENERIC_OPS:
+        params_b64 = base64.b64encode(json.dumps(generic_params(args)).encode()).decode()
+        control_op(ch, op, f"-ParamsJsonB64 '{params_b64}'")
+    elif op in SAFE_UI_OPS:
+        control_op(ch, op)
+
+
+# --- selector lease ----------------------------------------------------------
+SELECTOR_STRATEGIES = ("ElementalMageMcts", "PirateWarriorMcts", "PirateDemonHunterMcts")
+
+
+def selector_inner(channel, args):
+    root = runtime_root(channel)
+    parts = [f"& '{root}\\set-beta-selector.ps1' -Channel {channel} -RuntimeRoot '{root}' -AsJson",
+             f"-Mode {args.mode} -Strategy {args.strategy}"]
+    if args.action == "lease":
+        parts.append(f"-ManualTestLease -ManualTestLeaseMinutes {args.minutes}")
+    elif args.action == "cancel-lease":
+        parts.append("-CancelManualTestLease")
+    elif args.action == "resume-lease":
+        parts.append("-ResumeManualTestLease")
+    elif args.action == "pause-lease":
+        parts.append("-PauseManualTestLease")
+    elif args.action == "schedule-casual":
+        parts.append(f"-SetActiveScheduleRuleCasual -SchedulePresetId '{args.preset}' "
+                     f"-ScheduleRuleIndex {args.rule} -ExpectedStartTime '{args.start}' "
+                     f"-ExpectedEndTime '{args.end}'")
+    return " ".join(parts)
+
+
+def cmd_selector(args):
+    print(ps(pwsh_encoded(selector_inner(channel_of(args), args))).strip()[-2000:])
+
+
+def window_action(action, arg=""):
+    req = "D:\\HearthstoneScriptArtifacts\\hs-debug-window-request.txt"
+    res = "D:\\HearthstoneScriptArtifacts\\hs-debug-window-result.txt"
+    out = ps(f"""
+@('{action}','{arg}') | Set-Content '{req}'
+Remove-Item '{res}' -ErrorAction SilentlyContinue
+Start-ScheduledTask -TaskName HsDebugWindow
+for ($i=0; $i -lt 30; $i++) {{ Start-Sleep 1; if (Test-Path '{res}') {{ break }} }}
+Get-Content '{res}' -ErrorAction SilentlyContinue
+""")
+    print(out.strip()); return out
+
+
+def cmd_window(args):
+    if args.action == "desktop":
+        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        path = rf"D:\HearthstoneScriptArtifacts\desktop-{stamp}.png"
+        window_action("desktop", path); print("remote:", path)
+    else:
+        window_action(args.action, args.arg or "")
+
+
+def cmd_bundle(args):
+    ch = channel_of(args)
+    stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+    d = os.path.join(OUT, f"bundle-{ch}-{stamp}"); os.makedirs(d, exist_ok=True)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        cmd_status(argparse.Namespace(channel=ch))
+        cmd_log(argparse.Namespace(channel=ch, grep=None, n=500))
+        cmd_shots(argparse.Namespace(channel=ch, category="debug-screenshots", n=10))
+    open(os.path.join(d, "status-and-log.txt"), "w").write(buf.getvalue())
+    out = newest(art_root(ch) + r"\debug-screenshots", "*.png", 0, 1).strip()
+    if out:
+        remote = out.split(" ", 3)[3]
+        b64 = ps(f"[Convert]::ToBase64String([IO.File]::ReadAllBytes('{remote}'))").strip()
+        open(os.path.join(d, remote.split("\\")[-1]), "wb").write(base64.b64decode(b64))
+    print(d)
+
+
+CONTROL_OPS = (["getstate", "start", "pause", "select", "save-default", "auto-start",
+                "debug-run", "schedule-priority", "schedule-rule", "show-log", "hide-log",
+                "open-settings", "open-statistics", "open-time"] + sorted(GENERIC_OPS))
+
+
+def build_parser():
+    ap = argparse.ArgumentParser(description=__doc__)
+    ap.add_argument("--channel", default="beta", help="stable|beta|release-candidate (rc)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name):
+        p = sub.add_parser(name)
+        p.add_argument("--channel", default=argparse.SUPPRESS, help="override global --channel")
+        return p
+
+    add("status").set_defaults(fn=cmd_status)
+    add("state").set_defaults(fn=cmd_state)
+    p = add("log"); p.add_argument("-n", type=int, default=100); p.add_argument("--grep"); p.set_defaults(fn=cmd_log)
+    p = add("shots"); p.add_argument("--category", default="debug-screenshots"); p.add_argument("-n", type=int, default=10); p.set_defaults(fn=cmd_shots)
+    p = add("fetch"); p.add_argument("--category", default="debug-screenshots"); p.add_argument("--path"); p.set_defaults(fn=cmd_fetch)
+    add("capture").set_defaults(fn=cmd_capture)
+    add("bundle").set_defaults(fn=cmd_bundle)
+    p = add("control"); p.add_argument("op", choices=CONTROL_OPS)
+    p.add_argument("--mode"); p.add_argument("--strategy"); p.add_argument("--slot", type=int)
+    p.add_argument("--enabled", type=lambda x: x.lower() == "true")
+    p.add_argument("--minutes", type=int, default=1)
+    p.add_argument("--preset"); p.add_argument("--rule", type=int)
+    p.add_argument("--start"); p.add_argument("--end")
+    p.add_argument("--tab"); p.add_argument("--key"); p.add_argument("--value"); p.add_argument("--name")
+    p.add_argument("--params", help="JSON object merged into generic-op params")
+    p.set_defaults(fn=cmd_control)
+    p = add("selector")
+    p.add_argument("action", choices=["select", "lease", "cancel-lease", "resume-lease",
+                                      "pause-lease", "schedule-casual"])
+    p.add_argument("--mode", default="CASUAL", choices=["CASUAL", "WILD"])
+    p.add_argument("--strategy", default="PirateWarriorMcts", choices=list(SELECTOR_STRATEGIES))
+    p.add_argument("--minutes", type=int, default=15)
+    p.add_argument("--preset"); p.add_argument("--rule", type=int, default=-1)
+    p.add_argument("--start"); p.add_argument("--end")
+    p.set_defaults(fn=cmd_selector)
+    p = add("window"); p.add_argument("action", choices=["list", "desktop", "close", "focus", "click", "key", "close-nonmain", "close-game"]); p.add_argument("--arg"); p.set_defaults(fn=cmd_window)
+    return ap
+
+
+if __name__ == "__main__":
+    a = build_parser().parse_args()
+    a.fn(a)

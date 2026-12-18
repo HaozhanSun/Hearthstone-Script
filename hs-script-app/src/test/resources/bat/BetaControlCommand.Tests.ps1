@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..')).Path
-$script = Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\beta-control.ps1') -Raw
+$script = (Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\beta-control.ps1') -Raw) + (Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\channel-bridge.psm1') -Raw)
 $protocol = Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\java\club\xiaojiawei\hsscript\status\BetaControlCommand.kt') -Raw
 $watcher = Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\java\club\xiaojiawei\hsscript\status\BetaControlCommandWatcher.kt') -Raw
 foreach ($operation in @('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')) {

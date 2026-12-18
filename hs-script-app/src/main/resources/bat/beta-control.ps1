@@ -1,6 +1,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')][string]$Operation,
+    [ValidateSet('stable','beta','release-candidate','rc')][string]$Channel = 'beta',
     [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ProcessId,
     [Parameter(Mandatory)][string]$DeploymentId,
     [string]$ExpectedStateToken = '',
@@ -39,35 +40,23 @@ param(
     [ValidateRange(1,30)][int]$TimeoutSeconds = 10
 )
 $ErrorActionPreference = 'Stop'
-$root = [System.IO.Path]::GetFullPath($RuntimeRoot).TrimEnd('\')
-$manifestPath = Join-Path $root 'deployment-manifest.json'
-if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'Beta manifest unavailable.' }
-$manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-if ([string]$manifest.releaseChannel -cne 'beta' -or [string]$manifest.runtimeDirectoryName -cne 'Hearthstone Script Beta' -or [string]$manifest.deploymentId -cne $DeploymentId) { throw 'Beta deployment identity mismatch.' }
-$jarPath = [System.IO.Path]::GetFullPath((Join-Path $root ([string]$manifest.appJar)))
-if (-not (Test-Path -LiteralPath $jarPath -PathType Leaf)) { throw 'Manifest-selected Beta JAR unavailable.' }
-$jarHash = (Get-FileHash -LiteralPath $jarPath -Algorithm SHA256).Hash.ToLowerInvariant()
-if ($jarHash -cne ([string]$manifest.appJarSha256).ToLowerInvariant()) { throw 'manifest-app-hash-mismatch' }
-$zip = [System.IO.Compression.ZipFile]::OpenRead($jarPath)
-try {
-    $entry = $zip.GetEntry('build.info'); if ($null -eq $entry) { throw 'Embedded build.info missing.' }
-    $reader = [System.IO.StreamReader]::new($entry.Open())
-    try { $build = @{}; foreach ($line in ($reader.ReadToEnd() -split "`r?`n")) { if ($line -match '^([^=]+)=(.*)$') { $build[$Matches[1]] = $Matches[2] } } }
-    finally { $reader.Dispose() }
-} finally { $zip.Dispose() }
-if ([string]$build.channel -cne 'beta' -or [string]::IsNullOrWhiteSpace([string]$build.version) -or [string]::IsNullOrWhiteSpace([string]$build.artifactId) -or [string]$build.buildTimestampPacific -cne [string]$manifest.buildTimestampPacific) { throw 'Embedded Beta BuildInfo mismatch.' }
-$process = Get-CimInstance Win32_Process -Filter "ProcessId = $ProcessId" -ErrorAction SilentlyContinue
-if ($null -eq $process -or [string]$process.Name -notin @('java.exe','javaw.exe')) { throw 'Requested PID is not a live Java Beta process.' }
+Import-Module (Join-Path $PSScriptRoot 'channel-bridge.psm1') -Force
+$identity = Assert-HsChannelIdentity -Channel $Channel -RuntimeRoot $RuntimeRoot -DeploymentId $DeploymentId
+$root = $identity.RuntimeRoot; $manifest = $identity.Manifest; $build = $identity.BuildInfo; $jarHash = $identity.JarHash
+$Channel = $identity.Channel
+if ($Operation -eq 'SetDebugRun' -and $Channel -cne 'beta') { throw 'SetDebugRun is Beta-only.' }
+$null = Assert-HsPidMarker -Identity $identity -ProcessId $ProcessId
 $requestId = [guid]::NewGuid().ToString('N')
 $requestPath = Join-Path $root 'beta-control.request'; $responsePath = Join-Path $root 'beta-control.response'; $lockPath = Join-Path $root 'beta-control.lock'
-if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Beta control request slot is busy.' }
+if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Control request slot is busy.' }
 $op = @{ GetState='GET_STATE'; Start='START'; Pause='PAUSE'; Select='SELECT'; SaveDefaultDeck='SAVE_DEFAULT_DECK'; SetAutoStart='SET_AUTO_START'; SetDebugRun='SET_DEBUG_RUN'; SetScheduleRule='SET_SCHEDULE_RULE'; SetSchedulePriority='SET_SCHEDULE_PRIORITY'; ShowLog='SHOW_LOG'; HideLog='HIDE_LOG'; OpenSettings='OPEN_SETTINGS'; OpenStatistics='OPEN_STATISTICS'; OpenTimeSettings='OPEN_TIME_SETTINGS'; Resume='RESUME'; CheckUpdate='CHECK_UPDATE'; ResetStats='RESET_STATS'; OpenVersion='OPEN_VERSION'; ClearLog='CLEAR_LOG'; OpenSettingsTab='OPEN_SETTINGS_TAB'; GetConfig='GET_CONFIG'; SetConfig='SET_CONFIG'; Statistics='STATISTICS'; TimePresetList='TIME_PRESET_LIST'; TimePresetCreate='TIME_PRESET_CREATE'; TimePresetUpdate='TIME_PRESET_UPDATE'; TimePresetDelete='TIME_PRESET_DELETE'; TimeRuleList='TIME_RULE_LIST'; TimeRuleCreate='TIME_RULE_CREATE'; TimeRuleUpdate='TIME_RULE_UPDATE'; TimeRuleDelete='TIME_RULE_DELETE' }[$Operation]
 if ($Operation -in @('Select','SaveDefaultDeck','SetScheduleRule') -and [string]::IsNullOrWhiteSpace($StrategyId) -and $Operation -ne 'SetScheduleRule') { throw "$Operation requires -StrategyId." }
 if ($Operation -eq 'SetDebugRun' -and $Enabled -eq 'true' -and $Minutes -le 0) { throw 'Enabling Debug Run requires bounded -Minutes 1..30.' }
-if ($Operation -eq 'SetScheduleRule' -and ($RuleIndex -lt 0 -or [string]::IsNullOrWhiteSpace($PresetId) -or [string]::IsNullOrWhiteSpace($ExpectedRuleToken))) { throw 'SetScheduleRule requires preset, rule index, and expected CAS token.' }
-if ($Operation -in @('Resume','CheckUpdate','ResetStats') -and [string]::IsNullOrWhiteSpace($ExpectedStateToken)) { throw "$Operation requires -ExpectedStateToken from GetState." }
+if ($Operation -eq 'SetScheduleRule' -and ($RuleIndex -lt 0 -or [string]::IsNullOrWhiteSpace($PresetId) -or [string]::IsNullOrWhiteSpace($ExpectedRuleToken) -or [string]::IsNullOrWhiteSpace($RunMode) -or [string]::IsNullOrWhiteSpace($StrategyId) -or [string]::IsNullOrWhiteSpace($StartTime) -or [string]::IsNullOrWhiteSpace($EndTime) -or [string]::IsNullOrWhiteSpace($Enabled))) { throw 'SetScheduleRule requires the FULL rule from one GetState snapshot: preset, rule index, CAS token, runMode, strategyId, startTime, endTime, enabled (partial rules rejected).' }
 if ($Operation -eq 'ResetStats' -and -not $Confirm) { throw 'ResetStats requires -Confirm.' }
 if ($Operation -eq 'SaveDefaultDeck' -and $DeckSlot -le 0) { throw 'SaveDefaultDeck requires -DeckSlot 1..9.' }
+$safeUiOps = @('GetState','Pause','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','Statistics','TimePresetList','TimeRuleList')
+if ($Operation -notin $safeUiOps -and [string]::IsNullOrWhiteSpace($ExpectedStateToken)) { throw "$Operation requires -ExpectedStateToken from a single fresh GetState snapshot (stale/missing token rejected)." }
 $genericOps = @('Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')
 if ($ParamsJsonB64 -and $ParamsJsonB64 -notmatch '^[A-Za-z0-9+/=]+$') { throw 'ParamsJsonB64 must be base64 JSON.' }
 if (-not $ParamsJsonB64) {
@@ -114,11 +103,11 @@ if (-not $ParamsJsonB64) {
     }
 }
 $enabledField = if ($Operation -eq 'ResetStats') { if ($Confirm) { 'true' } else { 'false' } } elseif ($Enabled) { $Enabled } else { '' }; $minutesField = if ($Minutes -gt 0) { $Minutes } else { '' }; $slotField = if ($DeckSlot -gt 0) { $DeckSlot } else { '' }; $ruleField = if ($RuleIndex -ge 0) { $RuleIndex } else { '' }
-$request = @("schema=2", "requestId=$requestId", "channel=beta", "version=$([string]$build.version)", "buildTimestampPacific=$([string]$build.buildTimestampPacific)", "artifactId=$([string]$build.artifactId)", "deploymentId=$DeploymentId", "appJarSha256=$jarHash", "processId=$ProcessId", "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds([Math]::Min($TimeoutSeconds,30)).ToUnixTimeMilliseconds())", "operation=$op", "expectedStateToken=$ExpectedStateToken", "runMode=$RunMode", "strategyId=$StrategyId", "deckSlot=$slotField", "enabled=$enabledField", "minutes=$minutesField", "presetId=$PresetId", "ruleIndex=$ruleField", "startTime=$StartTime", "endTime=$EndTime", "expectedRuleToken=$ExpectedRuleToken", "paramsJsonB64=$ParamsJsonB64") -join "`n"
+$request = @("schema=2", "requestId=$requestId", "channel=$Channel", "version=$([string]$build.version)", "buildTimestampPacific=$([string]$build.buildTimestampPacific)", "artifactId=$([string]$build.artifactId)", "deploymentId=$DeploymentId", "appJarSha256=$jarHash", "processId=$ProcessId", "expiresAtEpochMs=$([DateTimeOffset]::UtcNow.AddSeconds([Math]::Min($TimeoutSeconds,30)).ToUnixTimeMilliseconds())", "operation=$op", "expectedStateToken=$ExpectedStateToken", "runMode=$RunMode", "strategyId=$StrategyId", "deckSlot=$slotField", "enabled=$enabledField", "minutes=$minutesField", "presetId=$PresetId", "ruleIndex=$ruleField", "startTime=$StartTime", "endTime=$EndTime", "expectedRuleToken=$ExpectedRuleToken", "paramsJsonB64=$ParamsJsonB64") -join "`n"
 $lock = $null
 try {
     $lock = [System.IO.File]::Open($lockPath,[System.IO.FileMode]::OpenOrCreate,[System.IO.FileAccess]::ReadWrite,[System.IO.FileShare]::None)
-    if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Beta control request slot became busy.' }
+    if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Control request slot became busy.' }
     Remove-Item -LiteralPath $responsePath -Force -ErrorAction SilentlyContinue
     $temp = Join-Path $root ".beta-control.request.$requestId.tmp"
     [System.IO.File]::WriteAllText($temp,$request+"`n",[System.Text.UTF8Encoding]::new($false))
@@ -132,8 +121,8 @@ while ([DateTimeOffset]::UtcNow -lt $deadline) {
     }
     Start-Sleep -Milliseconds 100
 }
-if ($null -eq $response) { throw "Beta control timed out; PID $ProcessId did not acknowledge request." }
-if ([string]$response.processId -and [int64]$response.processId -ne $ProcessId) { throw 'Beta response PID mismatch.' }
-if ([string]$response.deploymentId -cne $DeploymentId -or [string]$response.appJarSha256 -cne $jarHash) { throw 'Beta response artifact identity mismatch.' }
-if ([string]$response.accepted -cne 'true') { throw "Beta control rejected ${Operation}: $([string]$response.reason)" }
+if ($null -eq $response) { throw "Control timed out; PID $ProcessId did not acknowledge request." }
+if ([string]$response.processId -and [int64]$response.processId -ne $ProcessId) { throw 'Control response PID mismatch.' }
+if ([string]$response.deploymentId -cne $DeploymentId -or [string]$response.appJarSha256 -cne $jarHash -or ([string]$response.channel -and [string]$response.channel -cne $Channel)) { throw 'Control response artifact/channel identity mismatch.' }
+if ([string]$response.accepted -cne 'true') { throw "Control rejected ${Operation}: $([string]$response.reason)" }
 $response | ConvertTo-Json -Compress | Write-Output

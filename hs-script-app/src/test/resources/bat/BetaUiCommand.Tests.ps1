@@ -10,7 +10,7 @@ $deployPath = Join-Path $root 'build-and-deploy.ps1'
 foreach ($path in @($commandPath, $modulePath, $watcherPath, $protocolPath, $deployPath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required Beta UI command source is missing: $path" }
 }
-$command = Get-Content -LiteralPath $commandPath -Raw
+$command = (Get-Content -LiteralPath $commandPath -Raw) + (Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\channel-bridge.psm1') -Raw)
 $module = Get-Content -LiteralPath $modulePath -Raw
 $watcher = Get-Content -LiteralPath $watcherPath -Raw
 $protocol = Get-Content -LiteralPath $protocolPath -Raw
@@ -25,7 +25,7 @@ foreach ($required in @('GetWindowThreadProcessId', 'PrintWindow', 'IsWindowVisi
     if (-not $module.Contains($required)) { throw "Exact-window capture contract missing: $required" }
 }
 if ($command.Contains('$manifest.version')) { throw 'Beta UI command must not require a version field absent from the deployment manifest.' }
-if (-not $command.Contains('Assert-HsScriptBetaBuildIdentity')) { throw 'Beta UI command must validate the embedded build identity using the shared policy.' }
+if (-not $command.Contains('Assert-HsChannelIdentity')) { throw 'UI command must validate channel identity using the shared channel-bridge policy.' }
 Import-Module $modulePath -Force
 $realShapeManifest = [pscustomobject][ordered]@{
     schema = 1; releaseChannel = 'beta'; runtimeDirectoryName = 'Hearthstone Script Beta'

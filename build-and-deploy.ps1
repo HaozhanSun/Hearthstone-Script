@@ -69,6 +69,8 @@ $betaUiCommandSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\
 $betaUiCaptureModuleSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\beta-ui-window-capture.psm1'
 $betaUiCommandTest = Join-Path $projectRoot 'hs-script-app\src\test\resources\bat\BetaUiCommand.Tests.ps1'
 $betaControlCommandSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\beta-control.ps1'
+$channelBridgeModuleSource = Join-Path $projectRoot 'hs-script-app\src\main\resources\bat\channel-bridge.psm1'
+$channelBridgeTest = Join-Path $projectRoot 'hs-script-app\src\test\resources\bat\ChannelBridge.Tests.ps1'
 $betaControlCommandTest = Join-Path $projectRoot 'hs-script-app\src\test\resources\bat\BetaControlCommand.Tests.ps1'
 $paddleXConfigUtilsSource = Join-Path $projectRoot 'paddlex-config-utils.ps1'
 $betaDeploymentProcessUtilsSource = Join-Path $projectRoot 'beta-deployment-process-utils.ps1'
@@ -76,7 +78,7 @@ $manifestPath = Join-Path $runtimeRoot 'deployment-manifest.json'
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 . (Join-Path $projectRoot 'build-version-utils.ps1')
 
-foreach ($requiredSource in @($deploymentContractSource, $launcherGuardianPolicySource, $betaTempPolicySource, $diagnosticRetentionSource, $paddleXConfigUtilsSource, $betaDeploymentProcessUtilsSource, $debugRunnerDiagnosticsSource, $debugRunnerHardCapWatchdogSource, $debugRunnerHardCapLauncherSource)) {
+foreach ($requiredSource in @($channelBridgeModuleSource, $betaSelectorCommandSource, $betaUiCommandSource, $betaUiCaptureModuleSource, $betaControlCommandSource, $deploymentContractSource, $launcherGuardianPolicySource, $betaTempPolicySource, $diagnosticRetentionSource, $paddleXConfigUtilsSource, $betaDeploymentProcessUtilsSource, $debugRunnerDiagnosticsSource, $debugRunnerHardCapWatchdogSource, $debugRunnerHardCapLauncherSource)) {
     if (-not (Test-Path -LiteralPath $requiredSource -PathType Leaf)) {
         throw "Required deployment source is missing: $requiredSource"
     }
@@ -387,12 +389,14 @@ try {
     Copy-Item -LiteralPath $diagnosticRetentionSource -Destination (Join-Path $runtimeRoot 'diagnostic-retention.ps1') -Force
     Copy-Item -LiteralPath $deploymentContractSource -Destination (Join-Path $runtimeRoot 'deployment-contract.ps1') -Force
     Copy-Item -LiteralPath $channelConfigPath -Destination (Join-Path $runtimeRoot 'release-channel.json') -Force
-    if ($Channel -eq 'beta') {
-        Copy-Item -LiteralPath $betaSelectorCommandSource -Destination (Join-Path $runtimeRoot 'set-beta-selector.ps1') -Force
-        Copy-Item -LiteralPath $betaUiCommandSource -Destination (Join-Path $runtimeRoot 'beta-ui-command.ps1') -Force
-        Copy-Item -LiteralPath $betaUiCaptureModuleSource -Destination (Join-Path $runtimeRoot 'beta-ui-window-capture.psm1') -Force
-        Copy-Item -LiteralPath $betaControlCommandSource -Destination (Join-Path $runtimeRoot 'beta-control.ps1') -Force
-    }
+    # Bridges ship to EVERY channel; each asserts -Channel against root leaf,
+    # release-channel.json, manifest, JAR hash, build.info and pid marker.
+    # SetDebugRun stays Beta-only inside beta-control.ps1.
+    Copy-Item -LiteralPath $channelBridgeModuleSource -Destination (Join-Path $runtimeRoot 'channel-bridge.psm1') -Force
+    Copy-Item -LiteralPath $betaSelectorCommandSource -Destination (Join-Path $runtimeRoot 'set-beta-selector.ps1') -Force
+    Copy-Item -LiteralPath $betaUiCommandSource -Destination (Join-Path $runtimeRoot 'beta-ui-command.ps1') -Force
+    Copy-Item -LiteralPath $betaUiCaptureModuleSource -Destination (Join-Path $runtimeRoot 'beta-ui-window-capture.psm1') -Force
+    Copy-Item -LiteralPath $betaControlCommandSource -Destination (Join-Path $runtimeRoot 'beta-control.ps1') -Force
 } finally {
     if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
 }
