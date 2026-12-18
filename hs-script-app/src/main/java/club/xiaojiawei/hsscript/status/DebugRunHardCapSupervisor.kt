@@ -348,7 +348,7 @@ internal object DebugRunHardCapSupervisor {
             lease.runId == plan.runId && lease.deploymentId == plan.deploymentId &&
             lease.startEpochMillis == plan.startEpochMillis &&
             lease.endEpochMillis == plan.deadlineUtc.toEpochMilli() &&
-            lease.processId == plan.processId && lease.processStartUtc == plan.processStartUtc
+            lease.processId == plan.processId && lease.processStartUtc?.equals(plan.processStartUtc) == true
 
     private fun String.matchesJsonString(field: String, value: String): Boolean =
         Regex("\\\"${Regex.escape(field)}\\\"\\s*:\\s*\\\"${Regex.escape(value)}\\\"").containsMatchIn(this)

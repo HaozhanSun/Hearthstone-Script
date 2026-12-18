@@ -37,7 +37,7 @@ internal object GuardianRunStateReader {
         val heartbeatText = root["heartbeatAtUtc"]?.jsonPrimitive?.contentOrNull ?: return null
         val heartbeat = Instant.parse(heartbeatText)
         val identityMatches = pid == expectedPid &&
-            runCatching { Instant.parse(processStart) == expectedStartTime }.getOrDefault(false) &&
+            runCatching { Instant.parse(processStart).equals(expectedStartTime) }.getOrDefault(false) &&
             deploymentId == expectedDeploymentId
         Snapshot(
             identityMatches = identityMatches,
