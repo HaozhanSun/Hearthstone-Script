@@ -325,13 +325,13 @@ function Assert-ShortcutContract {
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "$Label shortcut is missing: $path" }
         $expectedPaths += [System.IO.Path]::GetFullPath($path)
         $shortcut = Read-ShortcutContract -Path $path
-        if (-not $expectedTarget.Equals([System.IO.Path]::GetFullPath($shortcut.TargetPath), [StringComparison]::OrdinalIgnoreCase)) {
+        if ([string]::IsNullOrWhiteSpace($shortcut.TargetPath) -or -not $expectedTarget.Equals([System.IO.Path]::GetFullPath($shortcut.TargetPath), [StringComparison]::OrdinalIgnoreCase)) {
             throw "$Label shortcut target $path mismatch: expected '$expectedTarget', actual '$($shortcut.TargetPath)'"
         }
         if (-not $expectedArguments.Equals($shortcut.Arguments, [StringComparison]::OrdinalIgnoreCase)) {
             throw "$Label shortcut arguments $path mismatch: expected '$expectedArguments', actual '$($shortcut.Arguments)'"
         }
-        $workingDirectory = [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\')
+        $workingDirectory = if ([string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) { '' } else { [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') }
         if (-not $Root.TrimEnd('\').Equals($workingDirectory, [StringComparison]::OrdinalIgnoreCase)) {
             throw "$Label shortcut working directory $path mismatch: expected '$Root', actual '$workingDirectory'"
         }
@@ -346,7 +346,8 @@ function Assert-ShortcutContract {
         foreach ($candidate in @(Get-ChildItem -LiteralPath $directory -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
             $candidateFullPath = [System.IO.Path]::GetFullPath($candidate.FullName)
             $shortcut = Read-ShortcutContract -Path $candidate.FullName
-            $sameRuntime = ([System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') -ieq $runtimeMarker) -or
+            $candidateWorkingDirectory = if ([string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) { '' } else { [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') }
+            $sameRuntime = ($candidateWorkingDirectory -ieq $runtimeMarker) -or
                 $shortcut.Arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0
             if ($sameRuntime -and $expectedPaths -notcontains $candidateFullPath) { $stale += $candidate.FullName }
         }
