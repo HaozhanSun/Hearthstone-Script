@@ -115,3 +115,32 @@ worktree); live drills by source tasks wait for promotion settle.
 Merge queue order: 1 agent-coordination, 2 kotlin-instant,
 3 evidence-automation, 4 bridge-fixes (largest, schema change, last).
 V3.3 strategy: beta lineage, promotion gate, not main queue yet.
+
+## Prevention gates (from PREVENTION-LEDGER.md, 2026-12-18)
+
+Every correct user correction/steer appends a ledger row same turn:
+correction, wrong direction, root cause, prevention action, owner/
+status, verification evidence. Automatable prevention becomes a gate
+below, never a note only. Tick only with evidence.
+
+- [ ] Correction intake: ledger row + action + owner same turn.
+- [ ] Dispatch gate: lane, locks claimed, file partition, base SHA,
+      status-board row before first mutation.
+- [ ] Merge gate: queue holder only; rebase latest main/beta; green
+      tests+package AFTER rebase; direct merge, no draft PR; verify
+      main, record merge SHA, release lock. Red = fix, never merge.
+- [ ] Promotion identity+evidence gate: before launch/promote verify
+      manifest channel, sourceBranch/Commit, artifactName+SHA256,
+      installed JAR hash, build.info, PID marker match source
+      channel; evidence JSON PASS (games≥3, markers≥3, stable PID,
+      screenshot) + PREFLIGHT_OK; one controller; final screenshot.
+      Mismatch/insufficient = stop, screenshot, report. Override only
+      on explicit user words, recorded, never silent repeat.
+- [ ] Heartbeat screenshot gate: state + log tail + whole-Windows
+      desktop screenshot fetched and viewed every run; check
+      Battle.net frozen, channel/version identity, stuck dialogs;
+      capture failure = alert + restore helper, never silent pass.
+- [ ] Board gate: upsert on dispatch, milestone, lock/queue change,
+      completion; stale >10m flagged; honest last-reported status.
+- [ ] Completion gate: locks released, temp cleaned, tested work
+      promoted to GitHub or promotion path stated, ledger updated.
