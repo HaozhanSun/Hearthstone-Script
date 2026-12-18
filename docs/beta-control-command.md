@@ -1,8 +1,10 @@
 # Beta control command
 
-`beta-control.ps1` is a Beta-only local diagnostic bridge. It writes one
-short-lived, one-use request to the app's authenticated runtime directory; the
-Beta watcher verifies the manifest-selected JAR, SHA-256, embedded `build.info`,
+`beta-control.ps1` is a channel-scoped (stable/beta/release-candidate,
+`-Channel`) local diagnostic bridge; `SetDebugRun` remains Beta-only. It
+writes one short-lived, one-use request to the app's authenticated runtime
+directory; the watcher verifies the channel against root leaf, manifest
+`releaseChannel`/`runtimeDirectoryName`, and embedded `build.info`, plus the manifest-selected JAR, SHA-256, embedded `build.info`,
 deployment id, process id, and a bounded expiry before dispatching an
 allowlisted controller action on the JavaFX thread. It is caller-identity and
 artifact bound, not a remote cryptographic authentication mechanism; keep the

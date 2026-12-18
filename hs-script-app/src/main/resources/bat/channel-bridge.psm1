@@ -5,7 +5,7 @@
 $script:HsChannelTable = [ordered]@{
     stable = @{ RuntimeDirectoryName = 'Hearthstone Script'; DiagnosticDirectory = 'Stable'; WindowTitle = 'hs-script' }
     beta = @{ RuntimeDirectoryName = 'Hearthstone Script Beta'; DiagnosticDirectory = 'Beta'; WindowTitle = 'hs-script-beta' }
-    'release-candidate' = @{ RuntimeDirectoryName = 'Hearthstone Script Release Candidate'; DiagnosticDirectory = 'ReleaseCandidate'; WindowTitle = 'hs-script-release-candidate' }
+    'release-candidate' = @{ RuntimeDirectoryName = 'Hearthstone Script Release Candidate'; DiagnosticDirectory = 'ReleaseCandidate'; WindowTitle = 'HS Script Release Candidate' }
 }
 
 function Resolve-HsChannel([string]$Channel) {

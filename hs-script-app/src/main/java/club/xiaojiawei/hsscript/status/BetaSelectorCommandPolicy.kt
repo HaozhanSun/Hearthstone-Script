@@ -36,8 +36,9 @@ object BetaSelectorCommandPolicy {
         strategies: Collection<BetaSelectorStrategyDescriptor>,
         nowEpochMs: Long = System.currentTimeMillis(),
     ): Decision {
-        if (expectedIdentity.channel != "beta" || request.identity.channel != "beta") {
-            return Decision(false, "beta-channel-required")
+        if (expectedIdentity.channel !in setOf("stable", "beta", "release-candidate") ||
+            request.identity.channel != expectedIdentity.channel) {
+            return Decision(false, "channel-identity-mismatch")
         }
         if (listOf(
                 expectedIdentity.version,

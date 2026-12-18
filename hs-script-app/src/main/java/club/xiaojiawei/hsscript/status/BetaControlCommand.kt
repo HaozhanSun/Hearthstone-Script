@@ -484,7 +484,10 @@ object BetaControlCommandPolicy {
         currentPid: Long,
         nowEpochMs: Long,
     ): String? = when {
-        request.identity != expected || expected.channel != "beta" -> "runtime-identity-mismatch"
+        expected.channel !in setOf("stable", "beta", "release-candidate") ||
+            request.identity != expected -> "runtime-identity-mismatch"
+        request.operation == BetaControlOperation.SET_DEBUG_RUN &&
+            expected.channel != "beta" -> "debug-run-beta-only"
         request.processId != currentPid -> "process-id-mismatch"
         request.expiresAtEpochMs <= nowEpochMs -> "request-expired"
         request.expiresAtEpochMs - nowEpochMs > 30_000L -> "request-expiry-too-long"

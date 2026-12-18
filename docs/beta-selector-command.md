@@ -101,8 +101,9 @@ reachable from this protocol. If the response times out before the FX
 callback claims its lease, the callback is discarded and the request is fail
 closed.
 
-The command is intentionally Beta-only. Stable and Release Candidate do not
-start the watcher and their deployment paths do not install this helper.
+The watcher runs on stable, beta, and release-candidate; channel identity
+(root leaf, manifest, `build.info`, pid marker) is asserted at every layer
+and a cross-channel request is rejected (`channel-identity-mismatch`).
 
 ## Change a scheduled rule's mode
 
@@ -124,7 +125,7 @@ when a preset itself must change:
 Changing the mode cell updates the in-memory schedule model; **保存** persists
 it through the normal `WorkTimeStatus.storeWorkTimeSchedule` and
 `ConfigExUtil.storeWorkTimeRuleSet` path. When the elevated UI cannot be used,
-the Beta-only selector helper also supports a single guarded WILD-to-CASUAL
+the selector helper also supports a single guarded WILD-to-CASUAL
 update for the currently active scheduled row. It requires the preset ID,
 zero-based row index, expected start/end, and the allowlisted strategy ID; the
 running app confirms the preset/day mapping, current active row, expected

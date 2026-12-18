@@ -17,7 +17,11 @@ control <op> | selector <action> | window <action>
   set-config, statistics, time-preset-{list,create,update,delete},
   time-rule-{list,create,update,delete} (`--params '{...}'`, `--tab/--key/
   --value/--name/--preset/--rule`). Generic ops forward operation +
-  paramsJsonB64; they fail closed until app-side handlers land.
+  paramsJsonB64 (schema=2); app-side handlers for all ops above are
+  implemented (groups A/B/C integrated). SetDebugRun is Beta-only;
+  control/selector/UI bridges run on stable, beta, and release-candidate
+  with channel identity asserted at every layer. Window titles: stable
+  `hs-script`, beta `hs-script-beta`, RC `HS Script Release Candidate`.
 - schedule-rule: one GetState snapshot supplies stateToken + full current
   rule; overrides (`--mode/--strategy/--start/--end/--enabled`) merge onto
   it. Partial/stale sends are rejected by CLI and bridge.

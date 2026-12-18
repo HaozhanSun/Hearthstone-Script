@@ -13,8 +13,8 @@ plus, for schedule-rule, the full current rule fields merged with overrides
 (the app rejects partial rules and stale tokens). Generic ops
 (resume/check-update/reset-stats/open-version/clear-log/open-settings-tab/
 get-config/set-config/statistics/time-preset-*/time-rule-*) are forwarded
-as operation + paramsJsonB64 so they light up when the app-side handlers
-land; against an older app they fail closed with a rejection.
+as operation + paramsJsonB64 (schema=2); app-side handlers are implemented
+for all of them. SetDebugRun is Beta-only.
 """
 import argparse, base64, datetime, hashlib, io, contextlib, json, os, subprocess, sys
 
@@ -27,7 +27,7 @@ CHANNELS = {
     "stable": {"runtime_dir": "Hearthstone Script", "diag_dir": "Stable", "window_title": "hs-script"},
     "beta": {"runtime_dir": "Hearthstone Script Beta", "diag_dir": "Beta", "window_title": "hs-script-beta"},
     "release-candidate": {"runtime_dir": "Hearthstone Script Release Candidate",
-                          "diag_dir": "ReleaseCandidate", "window_title": "hs-script-release-candidate"},
+                          "diag_dir": "ReleaseCandidate", "window_title": "HS Script Release Candidate"},
 }
 ALIASES = {"rc": "release-candidate", "releasecandidate": "release-candidate"}
 
@@ -194,7 +194,9 @@ GENERIC_OPS = {
 # Ops the app treats as safe-UI (no state token). Everything else must carry
 # the token from a single fresh GetState snapshot.
 SAFE_UI_OPS = {"getstate", "pause", "show-log", "hide-log", "open-settings",
-               "open-statistics", "open-time"}
+               "open-statistics", "open-time", "open-version", "clear-log",
+               "open-settings-tab", "get-config", "statistics",
+               "time-preset-list", "time-rule-list"}
 
 
 def control_op(channel, op, extra="", state=None):
@@ -292,7 +294,10 @@ def cmd_control(args):
         control_op(ch, op, extra, state=state)
     elif op in GENERIC_OPS:
         params_b64 = base64.b64encode(json.dumps(generic_params(args)).encode()).decode()
-        control_op(ch, op, f"-ParamsJsonB64 '{params_b64}'")
+        extra = f"-ParamsJsonB64 '{params_b64}'"
+        if op == "reset-stats":
+            extra += " -Confirm"
+        control_op(ch, op, extra)
     elif op in SAFE_UI_OPS:
         control_op(ch, op)
 

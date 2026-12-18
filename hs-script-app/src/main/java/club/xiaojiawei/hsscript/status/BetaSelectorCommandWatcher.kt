@@ -37,7 +37,7 @@ object BetaSelectorCommandWatcher {
     }
 
     fun start() {
-        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return
+        if (!BuildChannel.isBridgeChannel(BuildInfo.RELEASE_CHANNEL)) return
         if (!started.compareAndSet(false, true)) return
         executor = Executors.newSingleThreadScheduledExecutor { runnable ->
             Thread(runnable, "Beta Selector Command Watcher").apply { isDaemon = true }
@@ -212,9 +212,14 @@ object BetaSelectorCommandWatcher {
     )
 
     private fun identity(): BetaSelectorRuntimeIdentity {
+        val channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)
         val deploymentId = runCatching {
-            ObjectMapper().readTree(Path.of(ROOT_PATH, "deployment-manifest.json").toFile())
-                .path("deploymentId").asText("")
+            val root = Path.of(ROOT_PATH).toRealPath()
+            require(root.fileName.toString() == BuildChannel.runtimeDirectoryName(channel)) { "channel-root-mismatch" }
+            val manifest = ObjectMapper().readTree(root.resolve("deployment-manifest.json").toFile())
+            require(manifest.path("releaseChannel").asText() == channel) { "channel-manifest-mismatch" }
+            require(manifest.path("runtimeDirectoryName").asText() == BuildChannel.runtimeDirectoryName(channel)) { "channel-manifest-root-mismatch" }
+            manifest.path("deploymentId").asText("")
         }.getOrDefault("")
         return BetaSelectorRuntimeIdentity(
             channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL),

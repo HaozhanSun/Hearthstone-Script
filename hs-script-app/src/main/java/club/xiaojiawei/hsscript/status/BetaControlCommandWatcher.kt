@@ -37,7 +37,7 @@ import java.util.concurrent.TimeoutException
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.zip.ZipFile
 
-/** Beta-only authenticated command bridge. It invokes controller/policy paths, never shell or game input. */
+/** Channel-scoped (stable/beta/RC) authenticated command bridge; SetDebugRun stays Beta-only. It invokes controller/policy paths, never shell or game input. */
 object BetaControlCommandWatcher {
     const val REQUEST_FILE_NAME = "beta-control.request"
     const val RESPONSE_FILE_NAME = "beta-control.response"
@@ -49,7 +49,7 @@ object BetaControlCommandWatcher {
     }
 
     fun start() {
-        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" || !started.compareAndSet(false, true)) return
+        if (!BuildChannel.isBridgeChannel(BuildInfo.RELEASE_CHANNEL) || !started.compareAndSet(false, true)) return
         Executors.newSingleThreadScheduledExecutor { task ->
             Thread(task, "Beta Control Command Watcher").apply { isDaemon = true }
         }.scheduleWithFixedDelay(::poll, 250, 250, TimeUnit.MILLISECONDS)
@@ -583,10 +583,13 @@ object BetaControlCommandWatcher {
     }
 
     private fun runtimeIdentity(): BetaControlRuntimeIdentity? = runCatching {
-        require(BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta")
+        val channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)
+        require(BuildChannel.isBridgeChannel(channel)) { "channel-not-bridge-eligible" }
         val root = Path.of(ROOT_PATH).toRealPath()
+        require(root.fileName.toString() == BuildChannel.runtimeDirectoryName(channel)) { "channel-root-mismatch" }
         val manifest = mapper.readTree(Files.readAllBytes(root.resolve("deployment-manifest.json")))
-        require(manifest.path("releaseChannel").asText() == "beta")
+        require(manifest.path("releaseChannel").asText() == channel) { "channel-manifest-mismatch" }
+        require(manifest.path("runtimeDirectoryName").asText() == BuildChannel.runtimeDirectoryName(channel)) { "channel-manifest-root-mismatch" }
         require(manifest.path("buildTimestampPacific").asText() == BuildInfo.BUILD_TIMESTAMP_PACIFIC)
         val jar = root.resolve(manifest.path("appJar").asText()).toRealPath()
         val loaded = Path.of(BetaControlCommandWatcher::class.java.protectionDomain.codeSource.location.toURI()).toRealPath()
@@ -599,8 +602,8 @@ object BetaControlCommandWatcher {
         val hash = digest.digest().joinToString("") { "%02x".format(it) }
         require(hash.equals(manifest.path("appJarSha256").asText(), true)) { "manifest-app-hash-mismatch" }
         val embedded = Properties().also { p -> ZipFile(jar.toFile()).use { z -> z.getInputStream(requireNotNull(z.getEntry("build.info"))).use(p::load) } }
-        require(embedded.getProperty("channel") == "beta" && embedded.getProperty("version") == BuildInfo.VERSION && embedded.getProperty("artifactId") == BuildInfo.ARTIFACT_ID)
-        BetaControlRuntimeIdentity("beta", BuildInfo.VERSION, BuildInfo.BUILD_TIMESTAMP_PACIFIC, BuildInfo.ARTIFACT_ID, manifest.path("deploymentId").asText(), hash)
+        require(embedded.getProperty("channel") == channel && embedded.getProperty("version") == BuildInfo.VERSION && embedded.getProperty("artifactId") == BuildInfo.ARTIFACT_ID)
+        BetaControlRuntimeIdentity(channel, BuildInfo.VERSION, BuildInfo.BUILD_TIMESTAMP_PACIFIC, BuildInfo.ARTIFACT_ID, manifest.path("deploymentId").asText(), hash)
     }.getOrElse { log.warn(it) { "BETA_CONTROL_IDENTITY_REJECTED" }; null }
 
     private fun write(response: BetaControlResponse) {

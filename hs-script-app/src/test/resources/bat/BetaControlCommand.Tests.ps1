@@ -22,7 +22,7 @@ foreach ($required in @('Confirm','ExpectedStateToken','ResetStats requires -Con
 foreach ($stateField in @('effectiveDeckSlot','globalDeckSlot','debugRunRefusalReason','updateChecking','updateCheckResult')) {
     if ($protocol + $watcher -notmatch [regex]::Escape($stateField)) { throw "Missing reported state field $stateField" }
 }
-foreach ($casField in @('scheduleDigest','scheduleSnapshot','WORK_TIME_RULE_HIGH_PRIORITY','debugSnapshot.state.name','debugSnapshot.endEpochMillis','DebugRunController.snapshot().state.name','effectiveDeckSlot','globalDeckSlot','deckSlot','configDigest','configSnapshot','timeSnapshot')) {
+foreach ($casField in @('scheduleDigest','scheduleSnapshot','WORK_TIME_RULE_HIGH_PRIORITY','debugSnapshot.state.name','debugSnapshot.endEpochMillis','effectiveDeckSlot','globalDeckSlot','deckSlot','configDigest','configSnapshot','timeSnapshot')) {
     if ($watcher -notmatch [regex]::Escape($casField)) { throw "State token omits mutable CAS field $casField" }
 }
 
