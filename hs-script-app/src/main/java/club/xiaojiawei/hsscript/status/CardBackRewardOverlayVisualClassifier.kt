@@ -106,6 +106,8 @@ internal object FastResultOverlayRecoveryPolicy {
             captureAuthorized = true,
             visualOnlyResultEvidence = true,
             continueControlVisible = continueControlVisible,
+            continueBandVisible = continueControlVisible,
+            continueDispatchAuthorized = continueControlVisible,
             // This is a centered reward modal. It authorizes only the bounded
             // Continue path, never generic modal or Event Quest input.
             gameMenuOverlayVisible = true,

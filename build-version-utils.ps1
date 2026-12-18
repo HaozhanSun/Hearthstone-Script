@@ -37,15 +37,25 @@ function Get-ReleaseBuildMetadata(
     [string]$CurrentVersion,
     [string]$DeployedVersion,
     [datetime]$Now,
-    [string]$PacificZoneName
+    [string]$PacificZoneName,
+    [string]$VersionOverride = ''
 ) {
     if ($PacificZoneName -notin @('PDT', 'PST')) {
         throw "Unsupported Pacific timezone label: $PacificZoneName"
     }
 
-    $version = $CurrentVersion
-    if (-not [string]::IsNullOrWhiteSpace($DeployedVersion)) {
-        $version = Get-NextApplicationVersion $CurrentVersion $DeployedVersion $Now
+    if (-not [string]::IsNullOrWhiteSpace($VersionOverride)) {
+        # RC promotion identity: the exact Beta artifact version wins over a
+        # stale checked-in POM and over whatever the RC channel manifest
+        # last deployed. Validate the same strict shape as every other
+        # application version; never derive a per-channel successor here.
+        $null = Get-BaseVersion $VersionOverride.Trim()
+        $version = $VersionOverride.Trim()
+    } else {
+        $version = $CurrentVersion
+        if (-not [string]::IsNullOrWhiteSpace($DeployedVersion)) {
+            $version = Get-NextApplicationVersion $CurrentVersion $DeployedVersion $Now
+        }
     }
 
     return [pscustomobject]@{

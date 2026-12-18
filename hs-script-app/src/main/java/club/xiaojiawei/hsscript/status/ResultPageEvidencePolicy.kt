@@ -10,6 +10,15 @@ internal object ResultPageEvidencePolicy {
         val resultVisible: Boolean?,
         val rankProgressVisible: Boolean,
         val continueControlVisible: Boolean,
+        /** Raw calibrated Continue band, independent of dispatch authorization. */
+        val continueBandVisible: Boolean = continueControlVisible,
+        /**
+         * Visual evidence alone authorizes bounded Continue dispatch. An
+         * UNKNOWN result still needs the exact/fuzzy terminal ROI label, so
+         * the observer must upgrade this explicitly after OCR.
+         */
+        val continueDispatchAuthorized: Boolean =
+            continueControlVisible && (resultVisible == true || rankProgressVisible),
     )
 
     /**
@@ -46,6 +55,8 @@ internal object ResultPageEvidencePolicy {
             },
             rankProgressVisible = rankProgress,
             continueControlVisible = true,
+            continueBandVisible = true,
+            continueDispatchAuthorized = rankProgress || result,
         )
     }
 
@@ -60,12 +71,38 @@ internal object ResultPageEvidencePolicy {
         return text.contains("点击继续") || text.contains("忌而继续") || text.contains("clicktocontinue")
     }
 
-    /** A bright lower-center gameplay band is not a Continue button without result or exact label evidence. */
+    /**
+     * Bounded fuzzy fallback for the exact Continue ROI only.
+     *
+     * The v974 defeat frame garbled the fixed "点击继续" label while the
+     * calibrated band stayed visible. This predicate is deliberately not a
+     * generic text classifier: callers must prove they are the terminal
+     * result observer and that the raw Continue band is present in the same
+     * authorized frame. The normalized ROI text must be short (the real
+     * label is four characters) and contain 继续 or its transposed OCR form
+     * 击继; longer reward/quest text such as 奖励内容继续查看 is rejected.
+     */
+    fun looksLikeTerminalFuzzyContinueControlText(
+        ocrText: String,
+        continueBandVisible: Boolean,
+        terminalObserver: Boolean,
+    ): Boolean {
+        if (!continueBandVisible || !terminalObserver) return false
+        val text = ocrText.lowercase(Locale.ROOT)
+            .replace(Regex("[\\s\\p{Punct}]+"), "")
+        if (text.length !in 2..6) return false
+        if (listOf("取消", "关闭", "查看", "奖励").any(text::contains)) return false
+        return text.contains("继续") || text.contains("击继")
+    }
+
+    /** A bright lower-center gameplay band is not a Continue button without result or label evidence. */
     fun mayDispatchContinue(
         resultVisualVisible: Boolean?,
         rankProgressVisible: Boolean,
         exactContinueLabelVisible: Boolean,
-    ): Boolean = resultVisualVisible == true || rankProgressVisible || exactContinueLabelVisible
+        terminalFuzzyContinueLabelVisible: Boolean = false,
+    ): Boolean = resultVisualVisible == true || rankProgressVisible ||
+        exactContinueLabelVisible || terminalFuzzyContinueLabelVisible
 
     /**
      * A fresh terminal-authorized frame without a visible Continue control is
@@ -270,8 +307,21 @@ internal object ResultPageEvidencePolicy {
             bannerLowSaturationRatio in 0.40..0.43 &&
             centerDarkRatio in 0.20..0.23 &&
             bannerWarmRatio in 0.46..0.49
+        // Beta v974 stuck defeat (2026-12-18): continue=.040,
+        // low-saturation~.49, center-dark=.522, warm~.41. That center-dark
+        // value fell in the gap between the high-dark defeat variant
+        // (.41..45) and the dark-board rank reward (.67..71), so the
+        // observer treated a real defeat Continue as UNKNOWN and then
+        // zeroed it when the exact ROI OCR garbled. Keep this four-region
+        // cluster narrow; it only marks the terminal result observation.
+        val liveDefeatPlaqueV974Variant =
+            continueGrayLightRatio in 0.037..0.043 &&
+                bannerLowSaturationRatio in 0.47..0.51 &&
+                centerDarkRatio in 0.50..0.55 &&
+                bannerWarmRatio in 0.39..0.43
         return liveDefeatPlaqueVariant || lowCenterDarkDefeatPlaqueVariant ||
-            highCenterDarkDefeatPlaqueVariant || liveVictoryPlaqueVariant
+            highCenterDarkDefeatPlaqueVariant || liveVictoryPlaqueVariant ||
+            liveDefeatPlaqueV974Variant
     }
 
     /**
@@ -451,7 +501,9 @@ internal object TerminalResultRecoveryReentryConsumer {
             paused = paused,
             sameGame = sameGame,
             resultVisible = observation.resultVisible,
-            continueControlVisible = observation.continueControlVisible,
+            // Raw band alone must not re-enter the controller; the observer
+            // must have authorized dispatch for this exact frame.
+            continueControlVisible = observation.continueDispatchAuthorized,
         )
         return eligible && resumeBoundedController(observation)
     }

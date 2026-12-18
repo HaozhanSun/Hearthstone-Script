@@ -39,6 +39,8 @@ internal class TerminalResultSequenceController(
         val observationAgeMs: Long?,
         val actionable: Boolean?,
         val scheduled: Boolean?,
+        val continueBandVisible: Boolean? = continueControlVisible,
+        val continueDispatchAuthorized: Boolean? = continueControlVisible,
     )
 
     /** Separates an attempted input from the OS input API's dispatch result. */
@@ -165,8 +167,10 @@ internal class TerminalResultSequenceController(
                 "TERMINAL_RESULT_MENU_CONTINUE action=FRESH_VISIBLE_CONTINUE_BUTTON_CLICK input=BOUNDED",
             )
         }
+        // Destination veto uses raw pixel evidence; dispatch below uses the
+        // observer's separate authorization bit.
         val resultPageEvidenceVisible = observation.resultVisible == true ||
-            observation.rankProgressVisible || observation.continueControlVisible
+            observation.rankProgressVisible || observation.continueBandVisible
         val destinationConfirmed = FreshPostResultDestinationPolicy.isConfirmed(
             observation.destinationScreen,
             observation.destinationConfidence,
@@ -194,15 +198,21 @@ internal class TerminalResultSequenceController(
         val lastInputAt = lastInputAtNanos.get()
         val now = System.nanoTime()
         val actionable = TerminalResultSequenceTimingPolicy.actionable(observation, lastInputAt, now)
-        if (observation.continueControlVisible) {
+        if (observation.continueBandVisible) {
             val scheduled = actionable && scheduleInput(0L, plannedIntervalMillis)
             observeContinueBoundary(ContinueBoundaryTrace(
-                boundary = "observer-eligibility",
+                boundary = if (observation.continueDispatchAuthorized) {
+                    "observer-eligibility"
+                } else {
+                    "observer-band-unauthorized"
+                },
                 captureAuthorized = observation.captureAuthorized,
                 continueControlVisible = observation.continueControlVisible,
                 observationAgeMs = TimeUnit.NANOSECONDS.toMillis(now - observation.capturedAtNanos),
                 actionable = actionable,
                 scheduled = scheduled,
+                continueBandVisible = observation.continueBandVisible,
+                continueDispatchAuthorized = observation.continueDispatchAuthorized,
             ))
         }
     }
@@ -240,26 +250,30 @@ internal class TerminalResultSequenceController(
         // This is deliberately narrower than accepting UNKNOWN pixels alone:
         // the lower-center control must be visibly present in this frame.
         if (!TerminalResultSequenceTimingPolicy.actionable(observed, lastInputAt, System.nanoTime())) {
-            if (observed?.continueControlVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
+            if (observed?.continueBandVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
                 boundary = "input-recheck-rejected",
                 captureAuthorized = observed.captureAuthorized,
                 continueControlVisible = observed.continueControlVisible,
                 observationAgeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - observed.capturedAtNanos),
                 actionable = false,
                 scheduled = false,
+                continueBandVisible = observed.continueBandVisible,
+                continueDispatchAuthorized = observed.continueDispatchAuthorized,
             ))
             // Only a fresh authorized capture with the calibrated visible
             // Continue control can trigger an input. The next observer event
             // will reconsider; timer expiry never grants click authority.
             return
         }
-        if (observed?.continueControlVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
+        if (observed?.continueBandVisible == true) observeContinueBoundary(ContinueBoundaryTrace(
             boundary = "input-recheck-accepted",
             captureAuthorized = observed.captureAuthorized,
             continueControlVisible = observed.continueControlVisible,
             observationAgeMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - observed.capturedAtNanos),
             actionable = true,
             scheduled = true,
+            continueBandVisible = observed.continueBandVisible,
+            continueDispatchAuthorized = observed.continueDispatchAuthorized,
         ))
         when {
             stopped.get() || destinationDetected.get() -> return
@@ -307,5 +321,6 @@ internal class TerminalResultSequenceController(
 internal object TerminalResultMenuOverlayPolicy {
     fun shouldBlockContinue(observation: ResultScreenObservation): Boolean =
         observation.gameMenuOverlayVisible &&
-            (!observation.captureAuthorized || !observation.continueControlVisible || observation.resultVisible == false)
+            (!observation.captureAuthorized || !observation.continueControlVisible ||
+                !observation.continueDispatchAuthorized || observation.resultVisible == false)
 }

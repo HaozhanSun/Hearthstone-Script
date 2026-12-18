@@ -415,6 +415,8 @@ object UpstreamScreenStateRecovery {
                 captureAuthorized = authorizedCapture.foregroundVerified,
                 visualOnlyResultEvidence = true,
                 continueControlVisible = visual.continueControlVisible,
+                continueBandVisible = visual.continueBandVisible,
+                continueDispatchAuthorized = visual.continueDispatchAuthorized,
                 capturedAtNanos = capture.capturedAtNanos,
             )
         }
@@ -3023,6 +3025,8 @@ object UpstreamScreenStateRecovery {
         var ocrTimings = ResultProbeOcrTimings()
         var decisionMs = 0L
         var decisionPath = "CAPTURE_UNAVAILABLE"
+        var visualMetrics = "NA"
+        var continueOcrText: String? = null
         fun report(observation: ResultScreenObservation): ResultScreenObservation {
             log.info {
                 "SCREEN_RECOVERY_RESULT_PROBE_TIMING " +
@@ -3038,6 +3042,10 @@ object UpstreamScreenStateRecovery {
                         destinationScreen = observation.destinationScreen,
                         captureAuthorized = observation.captureAuthorized,
                         continueControlVisible = observation.continueControlVisible,
+                        continueBandVisible = observation.continueBandVisible,
+                        continueDispatchAuthorized = observation.continueDispatchAuthorized,
+                        visualMetrics = visualMetrics,
+                        continueOcrText = continueOcrText,
                     ) + " path=$decisionPath implementation=UPSTREAM"
             }
             return observation
@@ -3059,6 +3067,12 @@ object UpstreamScreenStateRecovery {
             phases = capturePhases,
         )
         val visual = authorizedCapture.capture.visual
+        visualMetrics = ResultScreenProbeTelemetry.formatVisualMetrics(
+            visual.resultContinueGrayLightRatio,
+            visual.resultBannerLowSaturationRatio,
+            visual.loadingCentralDarkRatio,
+            visual.resultBannerWarmRatio,
+        )
         if (ScreenWatchdog.hasVerifiedGameMenuOverlay(authorizedCapture.capture.image)) {
             decisionPath = "VERIFIED_GAME_MENU_OVERLAY"
             val continueVisible = ResultPageEvidencePolicy.continueControlVisible(visual.resultContinueGrayLightRatio)
@@ -3070,6 +3084,8 @@ object UpstreamScreenStateRecovery {
                 resultVisible = null,
                 captureAuthorized = true,
                 continueControlVisible = continueVisible,
+                continueBandVisible = continueVisible,
+                continueDispatchAuthorized = continueVisible,
                 gameMenuOverlayVisible = true,
                 capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
             ))
@@ -3165,23 +3181,27 @@ object UpstreamScreenStateRecovery {
                 decisionPath = "FAST_VISUAL_CONTINUE_OCR_DEFERRED"
                 log.info {
                     "SCREEN_RECOVERY_RESULT_OCR_SKIPPED reason=bounded-pre-result-transition " +
-                        "probe=$resultProbeNumber continueBand=true action=WAIT_FOR_FRESH_CAPTURE input=NONE"
+                        "probe=$resultProbeNumber continueBand=true continueDispatchAuthorized=false " +
+                        "metrics=[$visualMetrics] action=WAIT_FOR_FRESH_CAPTURE input=NONE"
                 }
                 return@runCatching report(ResultScreenObservation(
                     resultVisible = null,
                     captureAuthorized = authorizedCapture.foregroundVerified,
-                    continueControlVisible = false,
+                    continueControlVisible = true,
+                    continueBandVisible = true,
+                    continueDispatchAuthorized = false,
                     capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
                 ))
             }
-            val exactContinueLabel = if (fastVisual.resultVisible == true || fastVisual.rankProgressVisible) {
-                false
-            } else {
+            var exactContinueLabel = false
+            var fuzzyContinueLabel = false
+            if (fastVisual.resultVisible != true && !fastVisual.rankProgressVisible) {
                 val labelStartedAt = System.nanoTime()
                 val label = ScreenStateRecovery.readResultContinuePrompt(
                     authorizedCapture.capture.image,
                     File(TESS_DATA_PATH),
                 )
+                continueOcrText = label
                 val labelMs = ResultScreenProbeTelemetry.elapsedMs(labelStartedAt)
                 ocrTimings = ResultProbeOcrTimings(
                     targetedMs = labelMs,
@@ -3189,40 +3209,53 @@ object UpstreamScreenStateRecovery {
                     path = "FAST_VISUAL_SINGLE_CONTINUE_ROI_AUTHORIZATION",
                     totalMs = labelMs,
                 )
-                ResultPageEvidencePolicy.looksLikeExactContinueControlText(label).also { visible ->
-                    log.info {
-                        "SCREEN_RECOVERY_RESULT_CONTINUE_AUTHORITY exactRoi=$visible roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} " +
-                            "ocrMs=$labelMs resultVisual=${fastVisual.resultVisible ?: "UNKNOWN"} action=${if (visible) "ELIGIBLE" else "NO_INPUT"}"
-                    }
+                exactContinueLabel = ResultPageEvidencePolicy.looksLikeExactContinueControlText(label)
+                fuzzyContinueLabel = !exactContinueLabel &&
+                    ResultPageEvidencePolicy.looksLikeTerminalFuzzyContinueControlText(
+                        ocrText = label,
+                        continueBandVisible = fastVisual.continueBandVisible,
+                        terminalObserver = true,
+                    )
+                log.info {
+                    "SCREEN_RECOVERY_RESULT_CONTINUE_AUTHORITY exactRoi=$exactContinueLabel fuzzyRoi=$fuzzyContinueLabel " +
+                        "roi=${ScreenStateRoiSelector.RESULT_CONTINUE_ROI} ocrMs=$labelMs " +
+                        "continueOcr=${ResultScreenProbeTelemetry.formatContinueOcrForLog(label)} metrics=[$visualMetrics] " +
+                        "resultVisual=${fastVisual.resultVisible ?: "UNKNOWN"} " +
+                        "action=${if (exactContinueLabel || fuzzyContinueLabel) "ELIGIBLE" else "NO_INPUT"}"
                 }
             }
-            if (!ResultPageEvidencePolicy.mayDispatchContinue(
-                    fastVisual.resultVisible,
-                    fastVisual.rankProgressVisible,
-                    exactContinueLabel,
-                )
-            ) {
+            val dispatchAuthorized = ResultPageEvidencePolicy.mayDispatchContinue(
+                fastVisual.resultVisible,
+                fastVisual.rankProgressVisible,
+                exactContinueLabel,
+                fuzzyContinueLabel,
+            )
+            if (!dispatchAuthorized) {
                 decisionPath = "FAST_VISUAL_CONTINUE_UNCONFIRMED"
                 return@runCatching report(ResultScreenObservation(
                     resultVisible = null,
                     captureAuthorized = true,
-                    continueControlVisible = false,
+                    continueControlVisible = true,
+                    continueBandVisible = true,
+                    continueDispatchAuthorized = false,
                     ocrSkippedForFreshTransition = afterAcceptedClick,
                     capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
                 ))
             }
             log.info {
                 "SCREEN_RECOVERY_RESULT_FAST_VISUAL result=${fastVisual.resultVisible ?: "UNKNOWN"} " +
-                    "rankProgress=${fastVisual.rankProgressVisible} continueBand=true exactRoi=$exactContinueLabel " +
-                    "ocr=${if (exactContinueLabel) "targeted" else "skipped"}"
+                    "rankProgress=${fastVisual.rankProgressVisible} continueBand=true continueDispatchAuthorized=true " +
+                    "exactRoi=$exactContinueLabel fuzzyRoi=$fuzzyContinueLabel metrics=[$visualMetrics] " +
+                    "ocr=${if (exactContinueLabel || fuzzyContinueLabel) "targeted" else "skipped"}"
             }
             return@runCatching report(ResultScreenObservation(
                 resultVisible = fastVisual.resultVisible,
                 captureAuthorized = true,
                 visualOnlyResultEvidence = fastVisual.resultVisible == true && !fastVisual.rankProgressVisible,
                 rankProgressVisible = fastVisual.rankProgressVisible,
-                continueControlVisible = fastVisual.continueControlVisible &&
-                    (fastVisual.resultVisible == true || fastVisual.rankProgressVisible || exactContinueLabel),
+                continueControlVisible = true,
+                continueBandVisible = true,
+                continueDispatchAuthorized = true,
                 capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
             ))
         }
@@ -3233,6 +3266,7 @@ object UpstreamScreenStateRecovery {
                 authorizedCapture.capture.image,
                 File(TESS_DATA_PATH),
             )
+            continueOcrText = promptText
             val focusedOcrMs = ResultScreenProbeTelemetry.elapsedMs(focusedOcrStartedAt)
             ocrTimings = ResultProbeOcrTimings(
                 targetedMs = focusedOcrMs,
@@ -3251,6 +3285,8 @@ object UpstreamScreenStateRecovery {
                     resultVisible = null,
                     captureAuthorized = authorizedCapture.foregroundVerified,
                     continueControlVisible = true,
+                    continueBandVisible = true,
+                    continueDispatchAuthorized = true,
                     gameMenuOverlayVisible = true,
                     capturedAtNanos = authorizedCapture.capture.capturedAtNanos,
                 ))
@@ -3302,14 +3338,18 @@ object UpstreamScreenStateRecovery {
                 modalVisible = ScreenStateRecovery.hasCenteredModalPanel(authorizedCapture.capture.image),
             )
         }
+        val rawContinueBand = ResultPageEvidencePolicy.continueControlVisible(
+            authorizedCapture.capture.visual.resultContinueGrayLightRatio,
+        )
         report(ResultScreenObservation(
             resultVisible = resultPageVisibility(detection),
             captureAuthorized = true,
             visualOnlyResultEvidence = detection?.evidence == "result-fixed-continue-visual",
             rankProgressVisible = detection?.kind?.code == "RANK_PROGRESS_CONTINUATION",
-            continueControlVisible = ResultPageEvidencePolicy.continueControlVisible(
-                authorizedCapture.capture.visual.resultContinueGrayLightRatio,
-            ),
+            continueControlVisible = rawContinueBand,
+            continueBandVisible = rawContinueBand,
+            // Full-OCR terminal path: see ScreenStateRecovery observer.
+            continueDispatchAuthorized = rawContinueBand,
             destinationScreen = detection?.kind?.code?.takeIf { code -> POST_RESULT_DESTINATIONS.any { it.code == code } },
             destinationConfidence = detection?.confidence ?: 0,
             capturedAtNanos = authorizedCapture.capture.capturedAtNanos,

@@ -200,14 +200,21 @@ exact artifact version and the root `pom.xml`
 handles the checked-in build path's version propagation across module POMs;
 all other staged, unstaged, or untracked changes are rejected. It then
 creates or reuses a `beta/release-candidate-*` branch in a separate worktree,
-commits only Release Candidate channel metadata, and invokes that worktree's
-checked-in `build-and-deploy.ps1 -Channel release-candidate`. The build path
+commits Release Candidate channel metadata (including `promotionVersion`)
+plus POM version stamps at the exact Beta artifact version, and invokes that
+worktree's checked-in `build-and-deploy.ps1 -Channel release-candidate
+-VersionOverride <exact Beta version>`. The checked-in POM version is stale
+by design and the RC channel manifest must never derive a successor version:
+RC artifact, `build.info`, POM, `promotionVersion`, and manifest `appVersion`
+must all equal the promoted Beta version. The build path
 controls the isolated Release Candidate runtime, manifest, icon, and Desktop,
 Start Menu, and Taskbar shortcuts. It never copies a JAR into Beta or Stable.
 
 The generated manifests record `sourceBranch`/`sourceCommit` for the actual
-checkout and `promotionSourceBranch`/`promotionSourceCommit` for the Beta
-snapshot. A rerun with a matching Release Candidate manifest exits with
+checkout, `promotionSourceBranch`/`promotionSourceCommit`/`promotionVersion`
+for the Beta snapshot, and `appVersion` for the built artifact. A rerun with
+a matching Release Candidate manifest (including exact version equality)
+exits with
 `PROMOTION_ALREADY_COMPLETE` without rebuilding or touching the runtime.
 Missing source metadata, a dirty checkout, a branch/channel mismatch, an
 existing worktree at an unexpected path, a missing Beta manifest, a missing or

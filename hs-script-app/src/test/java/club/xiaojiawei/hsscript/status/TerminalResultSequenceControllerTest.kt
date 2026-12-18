@@ -72,11 +72,24 @@ class TerminalResultSequenceControllerTest {
             continueControlVisible = false,
             gameMenuOverlayVisible = true,
         )
-        val unauthorizedMenu = unknownMenu.copy(continueControlVisible = true, captureAuthorized = false)
+        val unauthorizedMenu = unknownMenu.copy(
+            continueControlVisible = true,
+            continueBandVisible = true,
+            continueDispatchAuthorized = true,
+            captureAuthorized = false,
+        )
         assertTrue(TerminalResultMenuOverlayPolicy.shouldBlockContinue(unknownMenu))
         assertTrue(TerminalResultMenuOverlayPolicy.shouldBlockContinue(unauthorizedMenu))
+        assertTrue(TerminalResultMenuOverlayPolicy.shouldBlockContinue(
+            unknownMenu.copy(continueControlVisible = true, continueBandVisible = true),
+        ), "raw band without dispatch authorization must remain blocked")
         assertFalse(TerminalResultMenuOverlayPolicy.shouldBlockContinue(
-            unknownMenu.copy(continueControlVisible = true, captureAuthorized = true),
+            unknownMenu.copy(
+                continueControlVisible = true,
+                continueBandVisible = true,
+                continueDispatchAuthorized = true,
+                captureAuthorized = true,
+            ),
         ))
     }
 

@@ -40,6 +40,10 @@ internal object ResultScreenProbeTelemetry {
         destinationScreen: String?,
         captureAuthorized: Boolean,
         continueControlVisible: Boolean,
+        continueBandVisible: Boolean = continueControlVisible,
+        continueDispatchAuthorized: Boolean = continueControlVisible,
+        visualMetrics: String = "NA",
+        continueOcrText: String? = null,
     ): String = "probeId=$probeId windowResolveMs=$windowResolveMs " +
         "authorizedCaptureMs=${capture.authorizedCaptureMs} screenshotSaveMs=${capture.screenshotSaveMs} " +
         "visualAnalysisMs=${capture.visualAnalysisMs} " +
@@ -49,7 +53,29 @@ internal object ResultScreenProbeTelemetry {
         "ocrTargetedMs=${ocr.targetedMs} ocrSecondaryMs=${ocr.secondaryMs} " +
         "decisionMs=$decisionMs totalMs=$totalMs result=${resultVisible ?: "UNKNOWN"} " +
         "rankProgress=$rankProgressVisible destination=${destinationScreen ?: "UNKNOWN"} " +
-        "captureAuthorized=$captureAuthorized continueBand=$continueControlVisible"
+        "captureAuthorized=$captureAuthorized continueBand=$continueBandVisible " +
+        "continueDispatchAuthorized=$continueDispatchAuthorized " +
+        "metrics=[$visualMetrics] continueOcr=${formatContinueOcrForLog(continueOcrText)}"
+
+    /** Bounded, single-token OCR evidence for probe logs; never used for decisions. */
+    fun formatContinueOcrForLog(ocrText: String?): String {
+        val normalized = ocrText?.replace(Regex("\\s+"), "")?.take(32).orEmpty()
+        return if (normalized.isEmpty()) "NA" else normalized.replace(Regex("[^\\p{L}\\p{N}]"), "_")
+    }
+
+    /** Four-region result metrics in the order used by ResultPageEvidencePolicy signatures. */
+    fun formatVisualMetrics(
+        continueGrayLightRatio: Double,
+        bannerLowSaturationRatio: Double,
+        centerDarkRatio: Double,
+        bannerWarmRatio: Double,
+    ): String = "continueGray=%.5f lowSat=%.5f centerDark=%.5f warm=%.5f".format(
+        java.util.Locale.ROOT,
+        continueGrayLightRatio,
+        bannerLowSaturationRatio,
+        centerDarkRatio,
+        bannerWarmRatio,
+    )
 
     fun formatScreenRecovery(
         probeId: Long,

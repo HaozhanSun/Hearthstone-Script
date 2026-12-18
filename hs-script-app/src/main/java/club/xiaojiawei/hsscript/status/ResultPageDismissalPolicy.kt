@@ -168,6 +168,7 @@ internal object TerminalResultSequenceTimingPolicy {
         // The pixel control is required here; OCR's destination label is
         // separately vetoed before it can confirm cleanup.
         if (!observation.captureAuthorized || !observation.continueControlVisible ||
+            !observation.continueBandVisible || !observation.continueDispatchAuthorized ||
             age !in 0..TimeUnit.MILLISECONDS.toNanos(25_000L)
         ) return false
         return lastInputAtNanos == Long.MIN_VALUE ||
@@ -197,8 +198,24 @@ internal data class ResultScreenObservation(
     val captureAuthorized: Boolean,
     val visualOnlyResultEvidence: Boolean = false,
     val rankProgressVisible: Boolean = false,
-    /** The calibrated lower-center Continue band is visibly rendered in the authorized frame. */
+    /**
+     * The calibrated lower-center Continue band is visibly rendered in the
+     * authorized frame. This is raw pixel evidence only; it must never be
+     * zeroed merely because dispatch is not yet authorized, and it must
+     * never by itself authorize input. Use [continueDispatchAuthorized]
+     * for every input/re-entry decision.
+     */
     val continueControlVisible: Boolean = false,
+    /** Raw Continue band; defaults preserve legacy constructors that only set [continueControlVisible]. */
+    val continueBandVisible: Boolean = continueControlVisible,
+    /**
+     * The terminal observer authorized bounded Continue dispatch for this
+     * exact frame (result/rank visual, exact ROI label, bounded terminal
+     * fuzzy ROI label, verified menu Continue, or the full-OCR terminal
+     * path). Defaults preserve legacy constructors; observers that see a
+     * raw band without authority must set this to false explicitly.
+     */
+    val continueDispatchAuthorized: Boolean = continueControlVisible,
     val destinationScreen: String? = null,
     val destinationConfidence: Int = 0,
     /** Verified game-menu overlay covers the result; its underlaid Continue button may authorize a fresh click. */

@@ -133,7 +133,7 @@ try {
 }
 '@
     [System.IO.File]::WriteAllText((Join-Path $project 'release-channel.json'), $config)
-    [System.IO.File]::WriteAllText((Join-Path $project 'build-and-deploy.ps1'), "param([string]`$Channel)`n")
+    [System.IO.File]::WriteAllText((Join-Path $project 'build-and-deploy.ps1'), "param([string]`$Channel, [string]`$VersionOverride)`n")
     [System.IO.File]::WriteAllText((Join-Path $project 'pom.xml'), @'
 <project>
   <version>v4.16.669</version>
@@ -177,17 +177,18 @@ try {
     } | ConvertTo-Json | Set-Content -LiteralPath $evidencePath -Encoding UTF8
 
 $fakeBuildText = @'
-param([string]$Channel)
+param([string]$Channel, [string]$VersionOverride)
 if ($Channel -cne 'release-candidate') { throw "wrong channel: $Channel" }
+if ([string]::IsNullOrWhiteSpace($VersionOverride)) { throw 'VersionOverride was not passed to the RC build' }
 $root = $env:PROMOTION_TEST_RC_ROOT
 $log = $env:PROMOTION_TEST_INVOCATION
-Add-Content -LiteralPath $log -Value (Get-Date).ToString('o')
+Add-Content -LiteralPath $log -Value ((Get-Date).ToString('o') + " version=$VersionOverride")
 New-Item -ItemType Directory -Path $root -Force | Out-Null
 $timestamp = '2026-10-23 16:00:00 PDT'
-$jar = Join-Path $root 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
+$jar = Join-Path $root "hs-script_$VersionOverride.jar"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::Open($jar, [System.IO.Compression.ZipArchiveMode]::Create)
-try { $entry = $archive.CreateEntry('build.info'); $writer = [System.IO.StreamWriter]::new($entry.Open()); try { $writer.Write("version=v4.16.670-local-20261022-225531PDT`nchannel=release-candidate`nbuildTimestampPacific=$timestamp`n") } finally { $writer.Dispose() } } finally { $archive.Dispose() }
+try { $entry = $archive.CreateEntry('build.info'); $writer = [System.IO.StreamWriter]::new($entry.Open()); try { $writer.Write("version=$VersionOverride`nchannel=release-candidate`nbuildTimestampPacific=$timestamp`n") } finally { $writer.Dispose() } } finally { $archive.Dispose() }
  [System.IO.File]::WriteAllText((Join-Path $root 'strategy-lib.jar'), 'strategy-artifact')
  Copy-Item -LiteralPath (Join-Path $root 'strategy-lib.jar') -Destination (Join-Path $root 'strategy-plugin.jar')
  [System.IO.File]::WriteAllText((Join-Path $root 'card-sdk.jar'), 'card-sdk-artifact')
@@ -206,9 +207,11 @@ $sourceBranch = ((& git branch --show-current) | Out-String).Trim()
   sourceCommit = $sourceCommit
   promotionSourceBranch = [string]$config.promotionSourceBranch
   promotionSourceCommit = [string]$config.promotionSourceCommit
+  promotionVersion = [string]$config.promotionVersion
+  appVersion = $VersionOverride
   buildTimestampPacific = $timestamp
   iconFile = 'hs-script-release-candidate.ico'
-  appJar = 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
+  appJar = "hs-script_$VersionOverride.jar"
   appJarSha256 = $hash
   strategyPluginLib = 'strategy-lib.jar'
   strategyPlugin = 'strategy-plugin.jar'
@@ -247,6 +250,20 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     $rcConfig = Get-Content -LiteralPath (Join-Path $rcWorktree 'release-channel.json') -Raw | ConvertFrom-Json
     if ($rcConfig.channel -ne 'release-candidate' -or $rcConfig.branch -ne 'beta/release-candidate-v4.16.670-local-20261022-225531PDT') { throw 'RC metadata was not isolated or branch-bound' }
     if ($rcConfig.promotionSourceCommit -ne $betaHead -or $rcConfig.promotionSourceBranch -ne 'beta/test-promotion') { throw 'RC promotion source metadata is incomplete' }
+    if ($rcConfig.promotionVersion -ne 'v4.16.670-local-20261022-225531PDT') { throw 'RC promotion version metadata does not match the Beta artifact version' }
+    foreach ($rcPom in @('pom.xml', 'hs-script-app\pom.xml')) {
+        $rcPomText = [System.IO.File]::ReadAllText((Join-Path $rcWorktree $rcPom))
+        if ($rcPomText -notmatch 'v4\.16\.670-local-20261022-225531PDT' -or $rcPomText -match 'v4\.16\.669') {
+            throw "RC POM was not stamped with the exact Beta version: $rcPom"
+        }
+    }
+    if ((Get-Content -LiteralPath $invocationLog -Raw) -notmatch 'version=v4\.16\.670-local-20261022-225531PDT') {
+        throw 'RC build was not invoked with the exact Beta VersionOverride'
+    }
+    $rcManifest = Get-Content -LiteralPath (Join-Path $rcRuntime 'deployment-manifest.json') -Raw | ConvertFrom-Json
+    if ($rcManifest.promotionVersion -ne 'v4.16.670-local-20261022-225531PDT' -or
+        $rcManifest.appVersion -ne 'v4.16.670-local-20261022-225531PDT' -or
+        $rcManifest.appJar -ne $jarName) { throw 'RC manifest version identity does not match the Beta artifact' }
     if ((Get-FileHash -LiteralPath $betaManifestPath -Algorithm SHA256).Hash -cne $betaManifestBefore) { throw 'Promotion modified the Beta manifest' }
     if ((Get-Content -LiteralPath (Join-Path $stableRuntime 'stable-marker.txt') -Raw) -cne $stableMarkerBefore) { throw 'Promotion modified the Stable runtime' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Initial promotion did not invoke the build path exactly once' }
@@ -266,6 +283,26 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     $repeatOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase
     if (($repeatOutput -join "`n") -notmatch 'PROMOTION_ALREADY_COMPLETE') { throw 'Repeat promotion was not idempotent' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Repeat promotion rebuilt an already-complete RC' }
+
+    # A same-source RC with the wrong version identity is not idempotent-complete.
+    $rcManifestPath = Join-Path $rcRuntime 'deployment-manifest.json'
+    $rcManifestText = [System.IO.File]::ReadAllText($rcManifestPath)
+    $wrongVersionManifest = $rcManifestText | ConvertFrom-Json
+    $wrongVersionManifest.promotionVersion = 'v4.16.999-local-20261022-225531PDT'
+    $wrongVersionManifest | ConvertTo-Json | Set-Content -LiteralPath $rcManifestPath -Encoding UTF8
+    Assert-Throws -Action {
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
+    } -MessageFragment 'deployed promotion version mismatch'
+    [System.IO.File]::WriteAllText($rcManifestPath, $rcManifestText)
+
+    $wrongJarManifest = $rcManifestText | ConvertFrom-Json
+    $wrongJarManifest.appJar = 'hs-script_v4.16.671-local-20261022-225531PDT.jar'
+    $wrongJarManifest | ConvertTo-Json | Set-Content -LiteralPath $rcManifestPath -Encoding UTF8
+    Assert-Throws -Action {
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
+    } -MessageFragment 'deployed version mismatch'
+    [System.IO.File]::WriteAllText($rcManifestPath, $rcManifestText)
+    if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Wrong-version RC validation invoked the build path' }
 
     [System.IO.File]::WriteAllText($modulePomPath, $moduleGeneratedPom.Replace('v4.16.670-local-20261022-225531PDT', 'v4.16.999-local-20261022-225531PDT'))
     Assert-Throws -Action {
@@ -385,9 +422,12 @@ $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
     Assert-Throws -Action { & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree (Join-Path $tempRoot 'unused-worktree-3') -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null } -MessageFragment 'Beta source channel mismatch'
 
     $buildText = Get-Content -LiteralPath (Join-Path $root 'build-and-deploy.ps1') -Raw
-    foreach ($field in @('sourceBranch', 'sourceCommit', 'promotionSourceBranch', 'promotionSourceCommit')) {
+    foreach ($field in @('sourceBranch', 'sourceCommit', 'promotionSourceBranch', 'promotionSourceCommit', 'promotionVersion', 'appVersion')) {
         if ($buildText -notmatch [regex]::Escape("$field =")) { throw "Build manifest source field is missing: $field" }
     }
+    if ($buildText -notmatch '\[string\]\$VersionOverride') { throw 'Build script must accept -VersionOverride for RC promotion identity' }
+    $promotionText = Get-Content -LiteralPath $promotionScript -Raw
+    if ($promotionText -notmatch '-VersionOverride \$Version') { throw 'Promotion must pass the exact Beta version to the RC build' }
     Write-Output 'PromoteBetaToReleaseCandidate.Tests: PASS (clean promotion, exact source snapshot, RC isolation, idempotent repeat, dirty/missing/mismatched refusal, Beta/Stable preservation)'
 } finally {
     Remove-Item Env:PROMOTION_TEST_RC_ROOT -ErrorAction SilentlyContinue

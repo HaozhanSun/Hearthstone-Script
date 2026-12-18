@@ -1,0 +1,7 @@
+# Beta v974 stuck defeat continue, 2026-12-18. No screenshot was checked in;
+# these are the measured four-region ratios reported from the live frame.
+defeat.continueGrayLightRatio=0.040
+defeat.bannerLowSaturationRatio=0.49
+defeat.centerDarkRatio=0.522
+defeat.bannerWarmRatio=0.41
+defeat.exactRoiOcrGarble=点去继续

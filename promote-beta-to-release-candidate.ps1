@@ -447,12 +447,44 @@ function Get-BetaDeployment {
     }
 }
 
+function Get-RootPomVersion {
+    param([Parameter(Mandatory = $true)][string]$Root)
+    $pomPath = Join-Path $Root 'pom.xml'
+    if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { throw "Root pom.xml is missing: $pomPath" }
+    $pomText = [System.IO.File]::ReadAllText($pomPath)
+    $match = [regex]::Match($pomText, '<version>(v\d+\.\d+\.\d+(?:-local-\d{8}-\d{6}(?:PDT|PST))?)</version>')
+    if (-not $match.Success) { throw 'Root pom.xml lacks a numeric application version' }
+    return $match.Groups[1].Value
+}
+
+function Set-RcPomVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    # The checked-in POM version is stale by design (Beta builds bump POMs
+    # only in the Beta worktree). Stamp the exact promoted Beta version into
+    # the RC snapshot so source, artifact, and manifest identity agree even
+    # before build-and-deploy applies -VersionOverride.
+    $currentVersion = Get-RootPomVersion -Root $Root
+    if ($currentVersion -ceq $Version) { return }
+    foreach ($pomFile in Get-ChildItem -LiteralPath $Root -Filter 'pom.xml' -File -Recurse) {
+        $content = [System.IO.File]::ReadAllText($pomFile.FullName)
+        $updated = $content.Replace("<version>$currentVersion</version>", "<version>$Version</version>")
+        if ($updated -ne $content) {
+            [System.IO.File]::WriteAllText($pomFile.FullName, $updated, $utf8NoBom)
+        }
+    }
+    Assert-Equals -Expected $Version -Actual (Get-RootPomVersion -Root $Root) -Label 'Release Candidate POM version'
+}
+
 function Set-RcMetadata {
     param(
         [Parameter(Mandatory = $true)][string]$Path,
         [Parameter(Mandatory = $true)][string]$Branch,
         [Parameter(Mandatory = $true)][string]$SourceBranch,
-        [Parameter(Mandatory = $true)][string]$SourceCommit
+        [Parameter(Mandatory = $true)][string]$SourceCommit,
+        [Parameter(Mandatory = $true)][string]$Version
     )
     $config = Read-JsonFile -Path $Path -Label 'Release Candidate channel metadata'
     $config.channel = 'release-candidate'
@@ -466,12 +498,15 @@ function Set-RcMetadata {
     else { $config.promotionSourceBranch = $SourceBranch }
     if ($null -eq $config.PSObject.Properties['promotionSourceCommit']) { $config | Add-Member -NotePropertyName promotionSourceCommit -NotePropertyValue $SourceCommit }
     else { $config.promotionSourceCommit = $SourceCommit }
+    if ($null -eq $config.PSObject.Properties['promotionVersion']) { $config | Add-Member -NotePropertyName promotionVersion -NotePropertyValue $Version }
+    else { $config.promotionVersion = $Version }
     $json = $config | ConvertTo-Json -Depth 10
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $utf8NoBom)
+    Set-RcPomVersion -Root (Split-Path -Parent $Path) -Version $Version
 }
 
 function Assert-RcMetadata {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Branch, [Parameter(Mandatory = $true)][string]$SourceBranch, [Parameter(Mandatory = $true)][string]$SourceCommit)
+    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Branch, [Parameter(Mandatory = $true)][string]$SourceBranch, [Parameter(Mandatory = $true)][string]$SourceCommit, [Parameter(Mandatory = $true)][string]$Version)
     $config = Read-JsonFile -Path (Join-Path $Root 'release-channel.json') -Label 'Release Candidate channel metadata'
     Assert-Equals -Expected 'release-candidate' -Actual (Get-PropertyText $config 'channel') -Label 'Release Candidate channel'
     Assert-Equals -Expected $Branch -Actual (Get-PropertyText $config 'branch') -Label 'Release Candidate branch metadata'
@@ -480,6 +515,8 @@ function Assert-RcMetadata {
     Assert-Equals -Expected 'hs-script-release-candidate.ico' -Actual (Get-PropertyText $config 'iconFileName') -Label 'Release Candidate icon identity'
     Assert-Equals -Expected $SourceBranch -Actual (Get-PropertyText $config 'promotionSourceBranch') -Label 'Release Candidate source branch'
     Assert-Equals -Expected $SourceCommit -Actual (Get-PropertyText $config 'promotionSourceCommit') -Label 'Release Candidate source commit'
+    Assert-Equals -Expected $Version -Actual (Get-PropertyText $config 'promotionVersion') -Label 'Release Candidate promotion version'
+    Assert-Equals -Expected $Version -Actual (Get-RootPomVersion -Root $Root) -Label 'Release Candidate POM version'
 }
 
 function Assert-RcDeployment {
@@ -488,6 +525,7 @@ function Assert-RcDeployment {
         [string]$SourceBranch = '',
         [string]$SourceCommit = '',
         [string]$ShortcutBase = '',
+        [string]$ExpectedVersion = '',
         [switch]$RequirePromotionSource
     )
     $manifestPath = Join-Path $Root 'deployment-manifest.json'
@@ -498,12 +536,28 @@ function Assert-RcDeployment {
     if ($RequirePromotionSource) {
         Assert-Equals -Expected $SourceBranch -Actual (Get-PropertyText $manifest 'promotionSourceBranch') -Label 'Release Candidate deployed source branch'
         Assert-Equals -Expected $SourceCommit -Actual (Get-PropertyText $manifest 'promotionSourceCommit') -Label 'Release Candidate deployed source commit'
+        if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+            throw 'Release Candidate deployment validation requires the exact promoted Beta version'
+        }
+        Assert-Equals -Expected $ExpectedVersion -Actual (Get-PropertyText $manifest 'promotionVersion') -Label 'Release Candidate deployed promotion version'
     }
     $iconPath = Get-ManifestRuntimePath -Manifest $manifest -Root $Root -PropertyName 'iconFile' -Label 'Release Candidate icon'
     if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw "Release Candidate icon is missing: $iconPath" }
     $jarName = Get-PropertyText $manifest 'appJar'
     if ([string]::IsNullOrWhiteSpace($jarName) -or $jarName.Contains('\') -or $jarName.Contains('/')) { throw "Release Candidate manifest appJar must be runtime-local: $jarName" }
     $jarPath = Join-Path $Root $jarName
+    $deployedVersion = Get-VersionFromJarName $jarName
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        Assert-Equals -Expected $ExpectedVersion -Actual $deployedVersion -Label 'Release Candidate deployed version'
+    }
+    $manifestPromotionVersion = Get-PropertyText $manifest 'promotionVersion'
+    if (-not [string]::IsNullOrWhiteSpace($manifestPromotionVersion)) {
+        Assert-Equals -Expected $manifestPromotionVersion -Actual $deployedVersion -Label 'Release Candidate promotion version identity'
+    }
+    $manifestAppVersion = Get-PropertyText $manifest 'appVersion'
+    if (-not [string]::IsNullOrWhiteSpace($manifestAppVersion)) {
+        Assert-Equals -Expected $deployedVersion -Actual $manifestAppVersion -Label 'Release Candidate manifest app version'
+    }
     Assert-ManifestArtifacts -Root $Root -Manifest $manifest -Label 'Release Candidate'
     Assert-ArtifactIdentity -JarPath $jarPath -JarName $jarName -Manifest $manifest -ExpectedChannel 'release-candidate' -Label 'Release Candidate artifact'
     Assert-LauncherContract -Root $Root -Label 'Release Candidate'
@@ -515,10 +569,11 @@ function Test-RcDeployment {
         [Parameter(Mandatory = $true)][string]$Root,
         [Parameter(Mandatory = $true)][string]$SourceBranch,
         [Parameter(Mandatory = $true)][string]$SourceCommit,
-        [string]$ShortcutBase = ''
+        [string]$ShortcutBase = '',
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion
     )
     try {
-        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -RequirePromotionSource
+        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -ExpectedVersion $ExpectedVersion -RequirePromotionSource
         return $true
     } catch { Write-Verbose "Release Candidate validation failed: $($_.Exception.Message)"; return $false }
 }
@@ -640,6 +695,7 @@ function Assert-RcRuntimeIsSafe {
         [Parameter(Mandatory = $true)][string]$SourceBranch,
         [Parameter(Mandatory = $true)][string]$SourceCommit,
         [string]$ShortcutBase = '',
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion,
         [switch]$AllowLegacyUpgrade
     )
     if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return $false }
@@ -649,7 +705,7 @@ function Assert-RcRuntimeIsSafe {
         throw "Existing Release Candidate runtime has no manifest; refusing to overwrite stale files: $Root"
     }
     try {
-        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -RequirePromotionSource
+        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -ExpectedVersion $ExpectedVersion -RequirePromotionSource
         return $false
     } catch {
         if (-not $AllowLegacyUpgrade) { throw }
@@ -661,12 +717,18 @@ function Assert-RcRuntimeIsSafe {
 }
 
 function Invoke-BuildAndDeploy {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Script)
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [Parameter(Mandatory = $true)][string]$Script,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
     if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw "Checked-in build-and-deploy.ps1 is missing from the RC snapshot: $Script" }
     $resolvedScript = [System.IO.Path]::GetFullPath($Script)
     Push-Location $Root
     try {
-        & $resolvedScript -Channel 'release-candidate'
+        # Exact Beta version identity; never let the RC channel manifest or
+        # the stale checked-in POM derive a different successor version.
+        & $resolvedScript -Channel 'release-candidate' -VersionOverride $Version
         if (-not $?) { throw 'Release Candidate build-and-deploy.ps1 failed' }
     } finally { Pop-Location }
 }
@@ -692,7 +754,7 @@ if ([System.IO.Path]::GetFullPath($rcRoot).TrimEnd('\') -eq [System.IO.Path]::Ge
     [System.IO.Path]::GetFileName($rcRoot) -eq 'Hearthstone Script') {
     throw "Release Candidate runtime must be isolated from Beta and Stable: $rcRoot"
 }
- $legacyRcUpgrade = Assert-RcRuntimeIsSafe -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -AllowLegacyUpgrade:$AllowLegacyRcUpgrade
+ $legacyRcUpgrade = Assert-RcRuntimeIsSafe -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version -AllowLegacyUpgrade:$AllowLegacyRcUpgrade
 if ($PreflightOnly) {
     Write-Output "PREFLIGHT_OK betaVersion=$($betaDeployment.Version) sourceCommit=$betaHead rcRuntime=$rcRoot legacyRcUpgrade=$legacyRcUpgrade"
     exit 0
@@ -713,7 +775,7 @@ if ($branchRef.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRc
 
 # A valid RC manifest is the idempotency fence. A rerun must not rebuild or
 # touch a channel that already contains the exact promoted source snapshot.
-if ($branchRef.ExitCode -eq 0 -and (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot)) {
+if ($branchRef.ExitCode -eq 0 -and (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version)) {
     Write-Output "PROMOTION_ALREADY_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead runtime=$rcRoot"
     exit 0
 }
@@ -739,15 +801,19 @@ if ([string]::IsNullOrWhiteSpace($existingRcWorktree)) {
 
 Assert-GitClean -Root $PromotionWorktree -Label 'Release Candidate source checkout before metadata update'
 $rcConfigPath = Join-Path $PromotionWorktree 'release-channel.json'
-Set-RcMetadata -Path $rcConfigPath -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead
-Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead
+Set-RcMetadata -Path $rcConfigPath -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
+Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
 $metadataStatus = Invoke-GitText -Root $PromotionWorktree -Arguments @('status', '--porcelain', '--untracked-files=all')
 if (-not [string]::IsNullOrWhiteSpace($metadataStatus.Text)) {
-    Invoke-GitText -Root $PromotionWorktree -Arguments @('add', '--', 'release-channel.json') | Out-Null
-    Invoke-GitText -Root $PromotionWorktree -Arguments @('commit', '-m', "Promote Beta $betaDeployment.Version to Release Candidate") | Out-Null
+    $metadataPaths = @('release-channel.json') + @(
+        Get-ChildItem -LiteralPath $PromotionWorktree -Filter 'pom.xml' -File -Recurse |
+            ForEach-Object { $_.FullName.Substring($PromotionWorktree.Length + 1).Replace('\', '/') }
+    )
+    Invoke-GitText -Root $PromotionWorktree -Arguments (@('add', '--') + $metadataPaths) | Out-Null
+    Invoke-GitText -Root $PromotionWorktree -Arguments @('commit', '-m', "Promote Beta $($betaDeployment.Version) to Release Candidate") | Out-Null
 }
 Assert-GitClean -Root $PromotionWorktree -Label 'Release Candidate source checkout after metadata commit'
-Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead
+Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
 Write-Output "RC_METADATA_COMMITTED branch=$ReleaseCandidateBranch sourceCommit=$betaHead"
 
 if (-not (Test-Path -LiteralPath $BuildScript -PathType Leaf)) { throw "Checked-in build-and-deploy.ps1 is missing: $BuildScript" }
@@ -757,13 +823,13 @@ if ($legacyRcUpgrade) {
     $legacySnapshot = New-RcRollbackSnapshot -Root $rcRoot -Manifest $legacyManifest -ShortcutBase $ShortcutRoot
     Write-Output "RC_ROLLBACK_SNAPSHOT=$($legacySnapshot.Root)"
 }
-Write-Output "BUILD_AND_DEPLOY_INVOCATION=release-candidate worktree=$PromotionWorktree"
-Invoke-BuildAndDeploy -Root $PromotionWorktree -Script $BuildScript
-if (-not (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot)) {
+Write-Output "BUILD_AND_DEPLOY_INVOCATION=release-candidate worktree=$PromotionWorktree version=$($betaDeployment.Version)"
+Invoke-BuildAndDeploy -Root $PromotionWorktree -Script $BuildScript -Version $betaDeployment.Version
+if (-not (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version)) {
     throw "Release Candidate deployment manifest did not validate against the promoted Beta source: $rcRoot"
 }
 if ($null -ne $legacySnapshot) {
     Assert-RcProtectedState -Root $rcRoot -State @($legacySnapshot.ProtectedState)
     Write-Output "RC_PROTECTED_STATE_VERIFIED=$rcRoot"
 }
-Write-Output "PROMOTION_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead runtime=$rcRoot"
+Write-Output "PROMOTION_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead version=$($betaDeployment.Version) runtime=$rcRoot"

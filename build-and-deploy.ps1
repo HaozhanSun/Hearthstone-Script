@@ -3,6 +3,7 @@ param(
     [string]$RuntimeRoot = "",
     [string]$Channel = "",
     [string]$ShortcutName = "",
+    [string]$VersionOverride = "",
     [switch]$SkipTests
 )
 
@@ -33,6 +34,15 @@ if ([string]::IsNullOrWhiteSpace($Channel)) {
 }
 if ($Channel -notin @('stable', 'beta', 'release-candidate')) { throw "Unsupported release channel: $Channel" }
 if ($Channel -ne $configuredChannel) { throw "Requested channel $Channel does not match release-channel.json channel $configuredChannel" }
+if (-not [string]::IsNullOrWhiteSpace($VersionOverride) -and $Channel -ne 'release-candidate') {
+    throw "VersionOverride is only valid for Release Candidate promotion identity; channel is $Channel"
+}
+if (-not [string]::IsNullOrWhiteSpace($VersionOverride)) {
+    $promotionVersion = [string]$channelConfig.promotionVersion
+    if (-not [string]::IsNullOrWhiteSpace($promotionVersion) -and $promotionVersion.Trim() -cne $VersionOverride.Trim()) {
+        throw "VersionOverride '$VersionOverride' does not match release-channel.json promotionVersion '$promotionVersion'"
+    }
+}
 $stableRoot = "C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs\Hearthstone Script"
 if ([string]::IsNullOrWhiteSpace($RuntimeRoot)) {
     $parent = Split-Path -Parent $stableRoot
@@ -226,8 +236,11 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
 
     $now = Get-Date
     $zoneName = if ([System.TimeZoneInfo]::Local.IsDaylightSavingTime($now)) { 'PDT' } else { 'PST' }
-    $releaseMetadata = Get-ReleaseBuildMetadata $currentVersion $deployedVersion $now $zoneName
+    $releaseMetadata = Get-ReleaseBuildMetadata $currentVersion $deployedVersion $now $zoneName $VersionOverride
     $nextVersion = $releaseMetadata.Version
+    if (-not [string]::IsNullOrWhiteSpace($VersionOverride)) {
+        Write-Output "BUILD_VERSION_OVERRIDE=$nextVersion pomVersion=$currentVersion deployedVersion=$deployedVersion"
+    }
     if ($Channel -eq 'beta') {
         $collisionSafeVersion = Get-BetaCollisionSafeArtifactVersion $nextVersion $now $runtimeRoot $targetRoot
         if ($collisionSafeVersion -cne $nextVersion) {
@@ -237,7 +250,7 @@ if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
     }
     $buildTimestampPacific = $releaseMetadata.BuildTimestampPacific
 
-if (-not [string]::IsNullOrWhiteSpace($deployedVersion)) {
+if (-not [string]::IsNullOrWhiteSpace($deployedVersion) -or -not [string]::IsNullOrWhiteSpace($VersionOverride)) {
     if ($nextVersion -eq $currentVersion) {
         Write-Output "BUILD_VERSION_ALREADY_NEWER=$currentVersion deployed=$deployedVersion"
     } else {
@@ -261,7 +274,7 @@ Write-Output "BUILD_TIMESTAMP_PACIFIC=$buildTimestampPacific"
 
 $mavenBaseArgs = @('-f', $pomPath, '-pl', 'hs-script-app', '-am', '-Pjvm', '-Djava.version=24', '-Dproject.build.outputTimestamp=0', "-Dbuild-channel=$Channel")
 if (-not $SkipTests) {
-    $testArgs = $mavenBaseArgs + @('-DforkCount=0', '-Dtest=AbstractLogListenerTest,CardTimingPolicyTest,CardIdentityCoverageTest,ParsedCardActionFactoryTest,MonteCarloTreeNodeDeferredActionTest,MctsCardDiagnosticsTest,MctsDecisionExplanationTest,MctsActionUiTextTest,MctsReplayTraceTest,MctsRootDecisionTelemetryTest,MctsDiagnosticIsolationTest,ControllerCancellationCorrelationTest,PhaseCancellationCorrelationTest,MctsRoundScreenshotTest,SurrenderPolicyTest,MandatoryRankSurrenderRecoveryPolicyTest,MandatoryRankSurrenderGuardTest,GameUtilSurrenderGuardTest,ScreenWatchdogTest,ScreenStateRecoveryTest,ScreenStateRoiSelectorTest,ScreenRecoveryFocusRetryPolicyTest,UnknownStateScreenshotTest,TurnEndActionGuardTest,PirateDemonHunterMctsExperimentModelTest,PirateWarriorIssues16To18Test,PirateWarriorMctsGoldenScenarioTest,PirateWarriorMctsModelTest,StandardCannonWarriorStrategyTest,PirateWarriorOfflineReplayTest,ElementalMageMctsStrategyTest,WildOnlyMctsStrategyModeTest,CasualStrategyCatalogRankPolicyTest,WildRankPreflightIntegrationTest,DebugRunLeaseTest,DebugRunHardCapSupervisorTest,DebugRunUiContractTest,BuildChannelUiContractTest,ActionDispatchGateTest,LifecycleTraceTest,NoProgressWatchdogTest,BetaPowerLogNoProgressRestartPolicyTest,IdleWatchdogRestartLaunchIntegrationTest,MulliganRankDispatchBarrierTest,RankEligibilityPolicyTest,CurrentRankDetectorCancellationTest,NeverSurrenderPolicyTest,BetaNeverSurrenderOverrideTest,MulliganRankPreflightTest,StartupModeEntryDispatchPolicyTest,StuckScreenUnblockCallsiteIntegrationTest,TerminalResultDismissalFixtureTest,TerminalResultSequenceControllerTest,TerminalCleanupIncidentFixtureTest,GameResultScreenshotTest,GameOverPhaseStrategyTest,E2ETraceTest,ResultPageEvidencePolicyTest,Beta897ResultScreenLatencyIntegrationTest,Beta899CasualPostResultLatencyIntegrationTest,Beta938PostWinContinueFixtureTest,Beta940CasualPostResultLatencyIntegrationTest,Beta955VictoryContinueFixtureTest,DarkBoardRankRewardRecoveryTest,CardBackRewardOverlayRecoveryTest,EventQuestOverlayRecoveryPolicyTest,StartupQuestOverlayDismissPolicyTest,BetaStartupFailureRecoveryPolicyTest,LiveMissingGameRecoveryPolicyTest,MissingGameRestartDispatchTest,PowerLogListenerTest,MouseUtilFocusGateTest,SeasonRankAwardRecoveryDispatchTest,MatchmakingGuardPolicyTest,MatchmakingSearchRecoveryTest,MatchmakingDialogRecoveryPolicyTest,BetaCandidateScreenWatchdogTest,BetaCandidateScreenRecoveryIntegrationTest,SavedProgressRestartPolicyTest,BetaCandidateRestartFencePolicyTest,ScreenRecoveryCaptureAuthorityTest,StartupDeckModeNavigationIntegrationTest,TournamentModeConfirmationTest,DeckSelectionDispatchPolicyTest,DeckSelectionInputPermitTest,RuntimeSelectionSnapshotTest,DeckStrategyManagerSelectionTest,InstanceIdentityIsolationTest,ScheduleOverrideLogGateTest,StartupRunWindowTest,WorkTimeJitterTest,WorkTimeRuleSetTest,BetaScheduleRuleModeUpdateTest,WorkTimeRuleTest,GlobalHotkeyListenerTest,UiLogFormatterTest,MainLayoutTest,DiagnosticLogRateLimiterTest,DiagnosticRetentionTest,DailySummaryStoreTest,DurableTelemetryArchiveTest,RecordDaoGameNumberTest,GameExecutionTelemetryTest,MainStatisticsSnapshotTest,BetaUiCommandPolicyTest,BetaUiCommandWatcherIntegrationTest,BetaSelectorCommandPolicyTest,BetaSelectorCommandIntegrationTest,BetaSelectorRuntimeSelectionApplyPolicyTest,BetaManualTestStartConsumerTest,BetaManualTestDeckSelectionPermitTest,BetaScheduledDeckSelectionPermitTest,BetaControlCommandPolicyTest,BetaControlCommandIntegrationTest,BetaControlCommandConsumerIntegrationTest,ReconnectFailureDismissalConsumerTest,StartupInputReadinessTest,MainWindowPlacementPolicyTest,PirateHeroTauntSafetyTest', '-Dsurefire.failIfNoSpecifiedTests=false', 'test')
+    $testArgs = $mavenBaseArgs + @('-DforkCount=0', '-Dtest=AbstractLogListenerTest,CardTimingPolicyTest,CardIdentityCoverageTest,ParsedCardActionFactoryTest,MonteCarloTreeNodeDeferredActionTest,MctsCardDiagnosticsTest,MctsDecisionExplanationTest,MctsActionUiTextTest,MctsReplayTraceTest,MctsRootDecisionTelemetryTest,MctsDiagnosticIsolationTest,ControllerCancellationCorrelationTest,PhaseCancellationCorrelationTest,MctsRoundScreenshotTest,SurrenderPolicyTest,MandatoryRankSurrenderRecoveryPolicyTest,MandatoryRankSurrenderGuardTest,GameUtilSurrenderGuardTest,ScreenWatchdogTest,ScreenStateRecoveryTest,ScreenStateRoiSelectorTest,ScreenRecoveryFocusRetryPolicyTest,UnknownStateScreenshotTest,TurnEndActionGuardTest,PirateDemonHunterMctsExperimentModelTest,PirateWarriorIssues16To18Test,PirateWarriorMctsGoldenScenarioTest,PirateWarriorMctsModelTest,StandardCannonWarriorStrategyTest,PirateWarriorOfflineReplayTest,ElementalMageMctsStrategyTest,WildOnlyMctsStrategyModeTest,CasualStrategyCatalogRankPolicyTest,WildRankPreflightIntegrationTest,DebugRunLeaseTest,DebugRunHardCapSupervisorTest,DebugRunUiContractTest,BuildChannelUiContractTest,ActionDispatchGateTest,LifecycleTraceTest,NoProgressWatchdogTest,BetaPowerLogNoProgressRestartPolicyTest,IdleWatchdogRestartLaunchIntegrationTest,MulliganRankDispatchBarrierTest,RankEligibilityPolicyTest,CurrentRankDetectorCancellationTest,NeverSurrenderPolicyTest,BetaNeverSurrenderOverrideTest,MulliganRankPreflightTest,StartupModeEntryDispatchPolicyTest,StuckScreenUnblockCallsiteIntegrationTest,TerminalResultDismissalFixtureTest,TerminalResultSequenceControllerTest,TerminalCleanupIncidentFixtureTest,GameResultScreenshotTest,GameOverPhaseStrategyTest,E2ETraceTest,ResultPageEvidencePolicyTest,Beta897ResultScreenLatencyIntegrationTest,Beta899CasualPostResultLatencyIntegrationTest,Beta938PostWinContinueFixtureTest,Beta940CasualPostResultLatencyIntegrationTest,Beta955VictoryContinueFixtureTest,DarkBoardRankRewardRecoveryTest,Beta974DefeatContinueRecoveryTest,CardBackRewardOverlayRecoveryTest,EventQuestOverlayRecoveryPolicyTest,StartupQuestOverlayDismissPolicyTest,BetaStartupFailureRecoveryPolicyTest,LiveMissingGameRecoveryPolicyTest,MissingGameRestartDispatchTest,PowerLogListenerTest,MouseUtilFocusGateTest,SeasonRankAwardRecoveryDispatchTest,MatchmakingGuardPolicyTest,MatchmakingSearchRecoveryTest,MatchmakingDialogRecoveryPolicyTest,BetaCandidateScreenWatchdogTest,BetaCandidateScreenRecoveryIntegrationTest,SavedProgressRestartPolicyTest,BetaCandidateRestartFencePolicyTest,ScreenRecoveryCaptureAuthorityTest,StartupDeckModeNavigationIntegrationTest,TournamentModeConfirmationTest,DeckSelectionDispatchPolicyTest,DeckSelectionInputPermitTest,RuntimeSelectionSnapshotTest,DeckStrategyManagerSelectionTest,InstanceIdentityIsolationTest,ScheduleOverrideLogGateTest,StartupRunWindowTest,WorkTimeJitterTest,WorkTimeRuleSetTest,BetaScheduleRuleModeUpdateTest,WorkTimeRuleTest,GlobalHotkeyListenerTest,UiLogFormatterTest,MainLayoutTest,DiagnosticLogRateLimiterTest,DiagnosticRetentionTest,DailySummaryStoreTest,DurableTelemetryArchiveTest,RecordDaoGameNumberTest,GameExecutionTelemetryTest,MainStatisticsSnapshotTest,BetaUiCommandPolicyTest,BetaUiCommandWatcherIntegrationTest,BetaSelectorCommandPolicyTest,BetaSelectorCommandIntegrationTest,BetaSelectorRuntimeSelectionApplyPolicyTest,BetaManualTestStartConsumerTest,BetaManualTestDeckSelectionPermitTest,BetaScheduledDeckSelectionPermitTest,BetaControlCommandPolicyTest,BetaControlCommandIntegrationTest,BetaControlCommandConsumerIntegrationTest,ReconnectFailureDismissalConsumerTest,StartupInputReadinessTest,MainWindowPlacementPolicyTest,PirateHeroTauntSafetyTest', '-Dsurefire.failIfNoSpecifiedTests=false', 'test')
     Write-Output 'TARGETED_TESTS=enabled'
     & $mavenWrapper @testArgs
     if ($LASTEXITCODE -ne 0) { throw "Targeted regression tests failed with exit code $LASTEXITCODE" }
@@ -464,8 +477,16 @@ if ($sourceBranchExit -ne 0 -or [string]::IsNullOrWhiteSpace($sourceBranch)) {
 }
 $promotionSourceBranch = [string]$channelConfig.promotionSourceBranch
 $promotionSourceCommit = [string]$channelConfig.promotionSourceCommit
+$promotionVersion = [string]$channelConfig.promotionVersion
 if ([string]::IsNullOrWhiteSpace($promotionSourceBranch)) { $promotionSourceBranch = $null }
 if ([string]::IsNullOrWhiteSpace($promotionSourceCommit)) { $promotionSourceCommit = $null }
+if ([string]::IsNullOrWhiteSpace($promotionVersion)) { $promotionVersion = $null }
+if ($Channel -eq 'release-candidate' -and -not [string]::IsNullOrWhiteSpace($VersionOverride)) {
+    if ($null -eq $promotionVersion) { $promotionVersion = $currentVersion }
+    if ($promotionVersion -cne $currentVersion) {
+        throw "Release Candidate promotionVersion '$promotionVersion' does not match built version '$currentVersion'"
+    }
+}
 $manifest = [ordered]@{
     schema = 1
     releaseChannel = $Channel
@@ -479,6 +500,8 @@ $manifest = [ordered]@{
     sourceCommit = $sourceCommit.Trim()
     promotionSourceBranch = $promotionSourceBranch
     promotionSourceCommit = $promotionSourceCommit
+    promotionVersion = $promotionVersion
+    appVersion = $currentVersion
     appJar = Split-Path -Leaf $deployedJar
     appJarSha256 = $appHash
     strategyPluginLib = $strategyLibRelative

@@ -1614,7 +1614,7 @@ object GameUtil {
                             MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability),
                         captureAuthorized = observation.captureAuthorized,
                         resultPageVisible = observation.resultVisible,
-                        continueControlVisible = observation.continueControlVisible,
+                        continueControlVisible = observation.continueDispatchAuthorized,
                         captureAgeMs = captureAgeMs,
                     ),
                 )
@@ -1623,7 +1623,8 @@ object GameUtil {
                         "gameIdentity=${evidence.gameIdentity} sameSession=${evidence.gameIdentity == currentSessionIdentity} " +
                         "pid=${processId ?: "none"} windowBound=$currentWindowBound " +
                         "captureAuthorized=${observation.captureAuthorized} result=${observation.resultVisible ?: "UNKNOWN"} " +
-                        "continueVisible=${observation.continueControlVisible} captureAgeMs=$captureAgeMs " +
+                        "continueBand=${observation.continueBandVisible} " +
+                        "continueDispatchAuthorized=${observation.continueDispatchAuthorized} captureAgeMs=$captureAgeMs " +
                         "rankFencePending=$rankFencePending terminalCleanupPending=${MandatoryRankSurrenderGuard.isTerminalCleanupPending()}"
                 }
                 if (decision && capability != null) {
@@ -1724,7 +1725,7 @@ object GameUtil {
                                 observation.destinationConfidence,
                                 observation.captureAuthorized,
                                 resultPageEvidenceVisible = observation.resultVisible == true ||
-                                    observation.rankProgressVisible || observation.continueControlVisible,
+                                    observation.rankProgressVisible || observation.continueBandVisible,
                             ),
                         ) == ResultPageDismissalPolicy.Decision.CONFIRMED_CLEARED &&
                         terminalPageCleanupCoordinator.confirmDestination(heldTicket)
@@ -1760,7 +1761,7 @@ object GameUtil {
                             observation.destinationConfidence,
                             observation.captureAuthorized,
                             resultPageEvidenceVisible = observation.resultVisible == true ||
-                                observation.rankProgressVisible || observation.continueControlVisible,
+                                observation.rankProgressVisible || observation.continueBandVisible,
                         ) &&
                         begin.ticket?.let(terminalPageCleanupCoordinator::confirmDestination) == true
                     if (destinationConfirmed &&
@@ -1941,7 +1942,7 @@ object GameUtil {
                         screenObservation.destinationConfidence,
                         screenObservation.captureAuthorized,
                         resultPageEvidenceVisible = screenObservation.resultVisible == true ||
-                            screenObservation.rankProgressVisible || screenObservation.continueControlVisible,
+                            screenObservation.rankProgressVisible || screenObservation.continueBandVisible,
                     )
                     resultFlowProgress = ResultPageDismissalPolicy.observeFlow(
                         resultFlowProgress,
@@ -2252,7 +2253,7 @@ object GameUtil {
         observation: ResultScreenObservation,
     ): Boolean {
         if (observation.captureAuthorized != true || observation.resultVisible != true ||
-            observation.continueControlVisible != true || PauseStatus.isPause
+            observation.continueDispatchAuthorized != true || PauseStatus.isPause
         ) return false
         val capability = MandatoryRankSurrenderGuard.existingTerminalCleanupCapability() ?: return false
         if (!MandatoryRankSurrenderGuard.isTerminalCleanupCapabilityValid(capability)) return false
@@ -2272,7 +2273,8 @@ object GameUtil {
         log.warn {
             "RESULT_PAGE_RECOVERY_REENTRY result=${if (resumed) "REARMED" else "BLOCKED"} " +
                 "freshCapture=${observation.captureAuthorized} resultVisible=${observation.resultVisible} " +
-                "continueVisible=${observation.continueControlVisible} priorState=${before.state} " +
+                "continueBand=${observation.continueBandVisible} " +
+                "continueDispatchAuthorized=${observation.continueDispatchAuthorized} priorState=${before.state} " +
                 "rearms=${after.failedEpisodeRearms} probes=${after.probes} inputs=${after.inputs} " +
                 "action=BOUNDED_TERMINAL_CONTROLLER"
         }
@@ -2336,7 +2338,8 @@ object GameUtil {
                         "RESULT_PAGE_SEQUENCE_OBSERVATION probe=$probe durationMs=$durationMs " +
                             "screen=${observation.resultVisible ?: "UNKNOWN"} " +
                             "rankProgress=${observation.rankProgressVisible} " +
-                            "continueBand=${observation.continueControlVisible} " +
+                            "continueBand=${observation.continueBandVisible} " +
+                            "continueDispatchAuthorized=${observation.continueDispatchAuthorized} " +
                             "destination=${observation.destinationScreen ?: "UNKNOWN"} " +
                             "captureAuthorized=${observation.captureAuthorized} " +
                             "inputs=${terminalPageCleanupCoordinator.snapshot().inputs}"
@@ -2399,7 +2402,7 @@ object GameUtil {
                         confidence = observation.destinationConfidence,
                         freshCaptureAuthorized = observation.captureAuthorized,
                         resultPageEvidenceVisible = observation.resultVisible == true ||
-                            observation.rankProgressVisible || observation.continueControlVisible,
+                            observation.rankProgressVisible || observation.continueBandVisible,
                     )
                 } else confirmed && MandatoryRankSurrenderGuard.confirmCompleted(
                     "SCREEN_RESULT_DISMISSED",

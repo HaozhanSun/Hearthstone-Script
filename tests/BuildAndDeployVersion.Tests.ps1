@@ -39,6 +39,25 @@ Assert-Equal $buildTimestamp $noManifestMetadata.BuildTimestampPacific 'first-de
 $pstMetadata = Get-ReleaseBuildMetadata 'v4.16.504' 'v4.16.503' ([datetime]'2026-01-04T03:11:22') 'PST'
 Assert-Equal '2026-01-04 03:11:22 PST' $pstMetadata.BuildTimestampPacific 'standard-time build timestamp'
 
+# RC promotion identity: exact Beta version wins over stale POM (v891) and
+# over the RC channel's own last-deployed manifest, in either direction.
+$rcOverride = 'v4.16.974-local-20261218-120000PST'
+Assert-Equal $rcOverride `
+    (Get-ReleaseBuildMetadata 'v4.16.891-local-20261202-081454PST' 'v4.16.971-local-20261217-120000PST' $buildTime 'PDT' $rcOverride).Version `
+    'RC override beats stale POM and older RC manifest'
+Assert-Equal $rcOverride `
+    (Get-ReleaseBuildMetadata 'v4.16.891-local-20261202-081454PST' 'v4.16.999-local-20261217-120000PST' $buildTime 'PDT' $rcOverride).Version `
+    'RC override beats newer RC manifest'
+Assert-Equal $rcOverride `
+    (Get-ReleaseBuildMetadata 'v4.16.891-local-20261202-081454PST' '' $buildTime 'PDT' $rcOverride).Version `
+    'RC override with no RC manifest'
+try {
+    Get-ReleaseBuildMetadata 'v4.16.891' '' $buildTime 'PDT' 'not-a-version' | Out-Null
+    throw 'invalid VersionOverride was accepted'
+} catch {
+    if ($_.Exception.Message -like 'invalid VersionOverride was accepted*') { throw }
+}
+
 $collisionFixtureRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("beta-artifact-collision-" + [guid]::NewGuid().ToString('N'))
 $collisionRuntime = Join-Path $collisionFixtureRoot 'Hearthstone Script Beta'
 $collisionSourceTarget = Join-Path $collisionFixtureRoot 'hs-script-app\target'
@@ -138,6 +157,7 @@ $requiredFocusedRegressionTests = @(
     'GameResultScreenshotTest',
     'ResultPageEvidencePolicyTest',
     'DarkBoardRankRewardRecoveryTest',
+    'Beta974DefeatContinueRecoveryTest',
     'EventQuestOverlayRecoveryPolicyTest',
     'StartupQuestOverlayDismissPolicyTest',
     'BetaStartupFailureRecoveryPolicyTest',
@@ -224,7 +244,7 @@ if ($deployScript -notmatch "BetaControlCommand\.Tests\.ps1" -or
     throw 'Beta release must test and package the authenticated Beta control command'
 }
 $metadataCall = $deployScript.IndexOf('$releaseMetadata = Get-ReleaseBuildMetadata', [System.StringComparison]::Ordinal)
-$deployedVersionGuard = $deployScript.IndexOf('if (-not [string]::IsNullOrWhiteSpace($deployedVersion))', [System.StringComparison]::Ordinal)
+$deployedVersionGuard = $deployScript.IndexOf('if (-not [string]::IsNullOrWhiteSpace($deployedVersion) -or -not [string]::IsNullOrWhiteSpace($VersionOverride))', [System.StringComparison]::Ordinal)
 if ($metadataCall -lt 0 -or $deployedVersionGuard -lt 0 -or $metadataCall -gt $deployedVersionGuard) {
     throw 'Build timestamp/version metadata must be resolved before the optional deployed-version branch'
 }
@@ -236,6 +256,19 @@ if ($betaCollisionGuard -lt 0 -or $collisionHelperCall -lt $betaCollisionGuard -
 }
 if ($deployScript -notmatch 'Get-BetaCollisionSafeArtifactVersion\s+\$nextVersion\s+\$now\s+\$runtimeRoot\s+\$targetRoot') {
     throw 'Beta collision avoidance must check both the canonical runtime and local packaged artifact output'
+}
+if ($deployScript -notmatch '\[string\]\$VersionOverride') {
+    throw 'Build/deploy must accept -VersionOverride for RC promotion identity'
+}
+if ($deployScript -notmatch "VersionOverride is only valid for Release Candidate") {
+    throw 'VersionOverride must be restricted to the Release Candidate channel'
+}
+if ($deployScript -notmatch 'Get-ReleaseBuildMetadata \$currentVersion \$deployedVersion \$now \$zoneName \$VersionOverride') {
+    throw 'Build/deploy must pass VersionOverride into release metadata resolution'
+}
+if ($deployScript -notmatch 'promotionVersion\s*=\s*\$promotionVersion' -or
+    $deployScript -notmatch 'appVersion\s*=\s*\$currentVersion') {
+    throw 'Deployment manifest must record promotionVersion and appVersion identity'
 }
 if ($deployScript -notmatch 'buildTimestampPacific\s*=\s*\$buildTimestampPacific') {
     throw 'Deployment manifest must record the exact artifact buildTimestampPacific value'
