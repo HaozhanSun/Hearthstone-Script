@@ -1,100 +1,52 @@
-# hs-debug — Hearthstone Script debug/control CLI
+# tools/hs-debug — Hearthstone Script debug/control CLI
 
-Utility for reading Beta logs/screenshots and driving the identity-bound
-Beta control bridges (`beta-control.ps1`, `beta-ui-command.ps1`) over SSH.
-Drill-tested 2026-12-18 against Beta v4.16.971; evidence in
-[DRILL-20261218.md](DRILL-20261218.md).
+`hs_debug.py [--channel stable|beta|release-candidate] <command>` (default beta, `rc` alias).
+Per-command `--channel` overrides the global one. PID always comes from the
+channel runtime's `hs-script.pid.json` marker (never first-javaw);
+deploymentId from its manifest; log/artifact roots from the computed
+runtimeKey. Bridges assert `-Channel` against root leaf,
+`release-channel.json`, manifest, JAR hash, `build.info`, pid marker.
 
-## Configuration (environment, no baked-in machine paths)
+Commands: status | state | log | shots | fetch | capture | bundle |
+control <op> | selector <action> | window <action>
 
-| Variable | Meaning |
-|---|---|
-| `HS_DEBUG_SSH` | SSH wrapper/command reaching the Windows host (default `ssh`) |
-| `HS_DEBUG_BETA_ROOT` | Beta runtime root containing `deployment-manifest.json` + bridges |
-| `HS_DEBUG_LOG_ROOT` | Beta log root (`...\app\hs_script*.log`, `guardian-state.json`) |
-| `HS_DEBUG_ARTIFACT_ROOT` | Beta artifact root (screenshot categories) |
-| `HS_DEBUG_ARTIFACTS_DIR` | Request/result + capture PNG dir (default `D:\HearthstoneScriptArtifacts`) |
-| `HS_DEBUG_PWSH` | Portable PowerShell 7 path on the host |
-| `HS_DEBUG_OUT` | Local output dir for fetched files/bundles (default `out`) |
+- control ops: getstate start pause select save-default auto-start
+  debug-run (Beta-only) schedule-priority schedule-rule show/hide-log
+  open-settings/statistics/time, plus generic resume, check-update,
+  reset-stats, open-version, clear-log, open-settings-tab, get-config,
+  set-config, statistics, time-preset-{list,create,update,delete},
+  time-rule-{list,create,update,delete} (`--params '{...}'`, `--tab/--key/
+  --value/--name/--preset/--rule`). Generic ops forward operation +
+  paramsJsonB64 (schema=2); app-side handlers for all ops above are
+  implemented (groups A/B/C integrated). SetDebugRun is Beta-only;
+  control/selector/UI bridges run on stable, beta, and release-candidate
+  with channel identity asserted at every layer. Window titles: stable
+  `hs-script`, beta `hs-script-beta`, RC `HS Script Release Candidate`.
+- schedule-rule: one GetState snapshot supplies stateToken + full current
+  rule; overrides (`--mode/--strategy/--start/--end/--enabled`) merge onto
+  it. Partial/stale sends are rejected by CLI and bridge.
+- selector: select | lease | cancel-lease | resume-lease | pause-lease |
+  schedule-casual (`--mode/--strategy/--minutes/--preset/--rule/--start/--end`),
+  wraps set-beta-selector.ps1 -AsJson with marker-PID identity.
 
-Example values are machine-specific; set them per host. No credentials or
-private data belong in this tool or its config.
+Tests: `python3 -m unittest test_hs_debug` (offline; SSH mocked).
 
-## Commands
+Configuration (environment overrides; defaults are the frontier laptop):
+`HS_DEBUG_SSH`, `HS_DEBUG_OUT`, `HS_DEBUG_OUTPUTS_PARENT` (parent of the
+per-channel runtime dirs), `HS_DEBUG_PWSH`. No credentials belong in this
+tool or its config.
 
-- `status` — manifest, PIDs, latest logs/screenshots, guardian heartbeat.
-- `state` / `control getstate` — beta-control GetState (auto PID/deploymentId).
-- `log [-n N] [--grep PAT]` — tail/grep newest non-empty Beta app log.
-- `shots [--category C] [-n N]`, `fetch [--category C|--path P]` — list/download PNGs
-  (debug-screenshots, unknown-states, game-results, mulligan, ...).
-- `capture` — fresh app-window PNG via interactive task `HsDebugCapture`.
-- `bundle` — status + 500 log lines + latest screenshot into `out/bundle-<ts>/`.
-- `control {start,pause,select,save-default,auto-start,debug-run,schedule-priority,schedule-rule,show-log,hide-log,open-settings,open-statistics,open-time}`
-  — mutations fetch a fresh state token automatically.
-- `window {list,desktop,close,focus,click,key,close-nonmain}` — session-1
-  window helper via interactive task `HsDebugWindow` (elevated principal).
+Coverage: resume, bounded debug-run (1-30 min hard cap), schedule-rule
+full-rule CAS edit, deck-slot select/save-default, settings tabs, tier-1
+get/set config, statistics summary/filter, time preset/rule CRUD,
+selector lease/cancel, check-update, open-version, clear-log, and
+reset-stats (confirm-gated) are implemented app-side (schema=2,
+paramsJsonB64) and bridged for stable/beta/release-candidate. Remaining
+gaps by design: surrender/queue-cancel/in-game actions, force-close/
+restart/launch, config keys outside the tier-1 allowlist, card-group CRUD.
 
-Helpers live in `helpers/`; register them as interactive scheduled tasks
-with `RunLevel Highest` (see file headers). SSH is session 0, the app is
-session 1, and UIPI blocks input from a non-elevated helper.
-
-## Coverage (drill-tested working)
-
-| Area | Status |
-|---|---|
-| Log tail/grep, screenshot list/fetch, status, GetState | ✅ |
-| Show/hide log, auto-start, schedule priority, save-default | ✅ restored |
-| Mode/strategy dropdowns via `select` (priority off) | ✅ restored |
-| Open settings/statistics/time windows + desktop capture | ✅ |
-| Window list/desktop/click/close-nonmain (elevated) | ✅ |
-| Start (cold, game not alive) → Pause | ✅ |
-| Resume via elevated UI Start-button click | ✅ workaround |
-
-## Known gaps (honest list)
-
-- `control start` rejected `game-alive` when game already running; resume
-  needs the UI-click workaround above. F2 hotkey injection did not resume.
-- `control debug-run` enable rejected `controller-action-rejected`.
-- `control schedule-rule` edit rejected `state-token-mismatch`.
-- Deck-slot `select` accepted but state stays strategy-bound.
-- Settings internals (~263 controls: tabs, switches, fields, card-group
-  CRUD, plugin refresh) have no CLI; tab clicks untested since elevated fix.
-- Time/statistics internals (preset/rule CRUD, filters) have no CLI.
-- No bridges for Stable/RC channels, surrender/queue-cancel/in-game
-  actions, force-close/restart/launch, or config-file writes (by design).
-- Selector manual-test lease commands exist upstream, not wrapped yet.
-
-## Safety rules
-
-- Read-only commands never launch, pause, resume, or kill anything.
-- Control mutations require explicit operator authorization; restore
-  original state after reversible drills; Start drill → immediate Pause.
-- Never deploy, kill a live run, or run two channel controllers at once
-  from this tool. Channel promotion follows `docs/RELEASE-CHANNELS.md`
-  (evidence JSON gate; no hand-copied JARs).
-
-## Beta→RC evidence collector
-
-`collect_evidence.py` builds the evidence JSON required by
-`promote-beta-to-release-candidate.ps1 -VerificationEvidencePath`
-(future promotions must submit it; the 2026-12-18 one-time override does
-not repeat). Fail-closed: `status: PASS` only when manifest is beta with
-exact sourceBranch/sourceCommit, deployed JAR name+SHA256 match manifest,
-`gamesCompleted>=3` (Power.log `PLAYSTATE=WON` count, one per game),
-`terminalMarkers>=3` (terminal PLAYSTATE lines), script PID stable across
-app-log `LIFECYCLE_STATE` samples, and final screenshot is an existing
-non-empty PNG. Otherwise `status: FAIL` + `reasons`, exit 2.
-
-Feed it log slices from deploy time onward so counts describe this build:
-
-```bash
-python3 collect_evidence.py \
-  --manifest deployment-manifest.json --jar hs-script_vX.jar \
-  --app-log app-slice.log --power-log Power-slice.log \
-  --screenshot final.png --since 2026-12-18T12:00:00 \
-  --out evidence/beta-online-e2e.json
-pwsh -File .\promote-beta-to-release-candidate.ps1 \
-  -VerificationEvidencePath .\evidence\beta-online-e2e.json -PreflightOnly
-```
-
-Tests: `python3 -m unittest test_collect_evidence test_hs_debug`.
+Safety: read-only commands never launch, pause, resume, or kill anything.
+Control mutations require explicit operator authorization; restore original
+state after reversible drills. Never deploy or kill a live run from this
+tool; channel promotion follows the evidence gate (see
+`collect_evidence.py` on main, which builds the Beta->RC evidence JSON).
