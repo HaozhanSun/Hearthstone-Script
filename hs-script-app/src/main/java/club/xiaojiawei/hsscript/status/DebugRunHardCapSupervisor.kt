@@ -384,7 +384,9 @@ internal object DebugRunHardCapSupervisor {
         }
     }
 
-    private fun safe(value: String): String = value.replace(Regex("[^A-Za-z0-9_. -]"), "_")
+    // Deployment IDs are "jar|hash": the pipe is JSON-safe and must survive
+    // verbatim, or the watchdog's exact lease/READY identity checks reject.
+    private fun safe(value: String): String = value.replace(Regex("[^A-Za-z0-9_. |-]"), "_")
 }
 
 /** Keeps the detached hard stop aligned with live Never Surrender setting changes. */

@@ -62,14 +62,14 @@ class DebugRunHardCapSupervisorTest {
             processStartUtc = Instant.parse("2026-11-02T16:00:00Z"),
             runtimeDirectory = Path.of("C:/beta-runtime"),
             guardianStatePath = Path.of("C:/beta-runtime/log/guardian-state.json"),
-            deploymentId = "test-deployment",
+            deploymentId = "hs-script_v1.jar|abc123",
         ))
         val ready = """
             {
               "schema": 1,
               "state": "READY",
               "runId": "gui-run",
-              "deploymentId": "test-deployment",
+              "deploymentId": "hs-script_v1.jar|abc123",
               "processId": 42,
               "watchdogPid": 99,
               "deadlineEpochMillis": ${plan.deadlineUtc.toEpochMilli()},
@@ -88,7 +88,7 @@ class DebugRunHardCapSupervisorTest {
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"schema\": 1", "\"schema\": 2")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"state\": \"READY\"", "\"state\": \"STALE\"")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"runId\": \"gui-run\"", "\"runId\": \"other-run\"")))
-        assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"deploymentId\": \"test-deployment\"", "\"deploymentId\": \"other-deployment\"")))
+        assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"deploymentId\": \"hs-script_v1.jar|abc123\"", "\"deploymentId\": \"other-deployment\"")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"processId\": 42", "\"processId\": 43")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"watchdogPid\": 99", "\"watchdogPid\": 0")))
         assertFalse(DebugRunHardCapSupervisor.readyRecordMatches(plan, ready.replace("\"watchdogPid\": 99,\n", "")))
@@ -119,7 +119,7 @@ class DebugRunHardCapSupervisorTest {
             DebugRunHardCapSupervisor.activeLeaseMatchesPlan(plan, acceptedLease.copy(processStartUtc = plan.processStartUtc.plusSeconds(1))),
             "READY must not arm a lease for a reused process ID with another start time",
         )
-        val mismatchedReady = ready.replace("\"deploymentId\": \"test-deployment\"", "\"deploymentId\": \"other-deployment\"")
+        val mismatchedReady = ready.replace("\"deploymentId\": \"hs-script_v1.jar|abc123\"", "\"deploymentId\": \"other-deployment\"")
         assertTrue(
             DebugRunHardCapSettingPolicy.mustRefuseUncappedRun(
                 hardCapRequired = true,
