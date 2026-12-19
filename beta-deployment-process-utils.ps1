@@ -229,7 +229,9 @@ function Stop-ManagedHsScriptProcesses(
     [scriptblock]$StopProcess = { param($ProcessId) Stop-Process -Id ([int]$ProcessId) -Force -ErrorAction Stop }
 ) {
     $root = Get-HsScriptCanonicalRuntimeRoot $RuntimeRoot
-    if ((Split-Path -Leaf $root) -notin @('Hearthstone Script Beta', 'Hearthstone Script Release Candidate', 'Hearthstone Script')) {
+    $leaf = Split-Path -Leaf $root
+    $expectedChannel = switch ($leaf) { 'Hearthstone Script Beta' { 'beta' } 'Hearthstone Script Release Candidate' { 'release-candidate' } 'Hearthstone Script' { 'stable' } default { '' } }
+    if (-not $expectedChannel) {
         throw "Managed process stop refuses an unknown runtime root: $root"
     }
 
@@ -285,9 +287,9 @@ function Stop-ManagedHsScriptProcesses(
         }
         $resolvedCommandLines[$processId] = $commandLine
         $channel = Get-HsScriptRuntimeChannelFromCommandLine $commandLine $root
-        if ($channel -eq 'beta' -and $commandLine -match $jarPattern) {
+        if ($channel -eq $expectedChannel -and $commandLine -match $jarPattern) {
             [void]$ownedProcessIds.Add($processId)
-        } elseif ($channel -in @('stable', 'release-candidate') -or
+        } elseif (($channel -in @('stable', 'beta', 'release-candidate') -and $channel -ne $expectedChannel) -or
             $foreignChannelProcessIds.Contains($processId)) {
             continue
         } elseif ([string]::IsNullOrWhiteSpace($commandLine)) {
@@ -317,10 +319,10 @@ function Stop-ManagedHsScriptProcesses(
         $markerPid = 0
         $markerStartMatch = [regex]::Match($rawMarker, '"processStartTimeUtc"\s*:\s*"(?<value>[^"]+)"')
         if ([int]$markerData.schema -ne 1 -or
-            ([string]$markerData.releaseChannel).ToLowerInvariant() -cne 'beta' -or
-            ([string]$runtimeChannel.channel).ToLowerInvariant() -cne 'beta' -or
-            [string]$markerData.runtimeDirectoryName -cne 'Hearthstone Script Beta' -or
-            [string]$runtimeChannel.runtimeDirectoryName -cne 'Hearthstone Script Beta' -or
+            ([string]$markerData.releaseChannel).ToLowerInvariant() -cne $expectedChannel -or
+            ([string]$runtimeChannel.channel).ToLowerInvariant() -cne $expectedChannel -or
+            [string]$markerData.runtimeDirectoryName -cne $leaf -or
+            [string]$runtimeChannel.runtimeDirectoryName -cne $leaf -or
             -not [int]::TryParse([string]$markerData.processId, [ref]$markerPid) -or
             $markerPid -le 0 -or -not $markerStartMatch.Success -or
             [string]::IsNullOrWhiteSpace([string]$markerData.executablePath) -or
@@ -376,11 +378,11 @@ function Stop-ManagedHsScriptProcesses(
                 $manifestMatches = $false
                 try {
                     $deployment = Resolve-Deployment $root
-                    $manifestMatches = ([string]$deployment.Manifest.releaseChannel).ToLowerInvariant() -ceq 'beta' -and
+                    $manifestMatches = ([string]$deployment.Manifest.releaseChannel).ToLowerInvariant() -ceq $expectedChannel -and
                         [string]$deployment.DeploymentId -ceq [string]$markerData.deploymentId
                 } catch { }
                 if ($startMatches -and $nameMatches -and $manifestMatches -and
-                    ([string]$runtimeChannel.channel).ToLowerInvariant() -ceq 'beta'
+                    ([string]$runtimeChannel.channel).ToLowerInvariant() -ceq $expectedChannel
                 ) {
                     [void]$ownedProcessIds.Add($processId)
                 } elseif ([string]$record.CommandLine -notmatch $jarPattern) {
