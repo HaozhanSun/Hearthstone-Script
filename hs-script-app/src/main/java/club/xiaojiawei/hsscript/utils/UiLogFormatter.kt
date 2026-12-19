@@ -112,7 +112,7 @@ object UiLogFormatter {
         if (raw.isEmpty()) return ""
 
         return when {
-            raw.startsWith("MCTS_DECISION_EXPLANATION ") && BuildChannel.identityToken(releaseChannel) == "beta" ->
+            raw.startsWith("MCTS_DECISION_EXPLANATION ") && BuildChannel.isBetaDerived(releaseChannel) ->
                 raw.removePrefix("MCTS_DECISION_EXPLANATION ").trim()
             raw.startsWith("SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED") ->
                 "检测到赛季奖励页面，请手动关闭后恢复脚本。"

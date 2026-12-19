@@ -14,6 +14,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 [System.Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) { $ProjectRoot = $PSScriptRoot }
 $projectRoot = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
@@ -605,6 +607,9 @@ function Get-RcProtectedState {
         foreach ($file in @(Get-ChildItem -LiteralPath $directoryRoot -File -Recurse -ErrorAction Stop)) {
             $relative = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('/', '\')
             if ($managedPluginPaths -contains $relative) { continue }
+            # Managed plugin JARs are build outputs replaced by deploy
+            # (strategy + card plugin); only user plugin files are protected.
+            if ($relative -match '^plugin\\hs-script-.*\.jar$') { continue }
             $hash = if ($relative -ieq 'config\script.ini') { '' } else { (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
             $state.Add([pscustomobject]@{ path = $relative; sha256 = $hash })
         }

@@ -1578,7 +1578,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
         )
     }
 
-    private fun isBetaDecisionUi(): Boolean = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
+    private fun isBetaDecisionUi(): Boolean = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL)
 
     private fun shouldShowUserFacingExplanation(action: Action): Boolean = when {
         isBetaDecisionUi() -> action is PlayAction || action is AttackAction || action is PowerAction
