@@ -10,6 +10,11 @@ Spec under test:
   plan_steps(cmd) -> list of names, prune_eligible(...).
   Structured JSON verdict PASS/FAIL/BLOCKED, exit 0/2/3.
   Fail-closed evidence: games>=3, markers>=3, exact source/artifact/hash.
+  Log-parity gate (v986 lesson): RC reasoning>0,
+  screenshotReasoningVisible=true, E2E/reasoning <= max(40, 3x Beta),
+  SurrenderPolicy <=20/1k, missing RC log blocks; gate runs in
+  preflight/beta-to-rc/rc-to-stable/full before PASS/Stable deploy;
+  dry-run local logs evaluated, remote logs SKIPPED not-verified.
   Kill refused without --authorize-kill. Dry-run executes nothing.
 
 Tolerant to exact internal names (getattr fallbacks, signature inspection,
@@ -669,6 +674,16 @@ class CliFixture:
         self.locks = root / "locks"
         self.locks.mkdir()
         (root / "locks.json").write_text("[]")
+        self.beta_app_log = root / "beta-hs_script.log"
+        self.beta_app_log.write_text(
+            "currentSessionReady=true\n"
+            + "MCTS_DECISION_EXPLANATION play\n" * 10
+            + "E2E_MARKER\n" * 20)
+        self.rc_app_log = root / "rc-hs_script.log"
+        self.rc_app_log.write_text(
+            "currentSessionReady=true\n"
+            + "MCTS_DECISION_EXPLANATION play\n" * 10
+            + "E2E_MARKER\n" * 20)
         self.shot = root / "final.png"
         self.shot.write_bytes(PNG_BYTES)
         self.evidence_path = root / "evidence.json"
@@ -692,6 +707,9 @@ class CliFixture:
             "HS_DEBUG_POWER_LOG": str(self.power_log),
             "HS_DEBUG_ARTIFACTS_DIR": str(self.artifacts),
             "HS_DEBUG_LOG_ROOT": str(self.roots["beta"]),
+            "HS_DEBUG_BETA_APP_LOG": str(self.beta_app_log),
+            "HS_DEBUG_RC_APP_LOG": str(self.rc_app_log),
+            "HS_DEBUG_SCREENSHOT_REASONING_VISIBLE": "1",
             "HS_DEBUG_TEST_COMMAND": "true",
             "HS_DEBUG_SSH": "/bin/false",
             "HS_PROMOTE_BETA_ROOT": str(self.roots["beta"]),
@@ -742,6 +760,8 @@ class CliFixture:
             "--power-log": str(self.power_log),
             "--artifacts-dir": str(self.artifacts),
             "--log-root": str(self.roots["beta"]),
+            "--beta-app-log": str(self.beta_app_log),
+            "--rc-app-log": str(self.rc_app_log),
             "--promote-script": str(
                 self.worktree / "promote-beta-to-release-candidate.ps1"),
             "--build-script": str(self.worktree / "build-and-deploy.ps1"),
@@ -768,12 +788,18 @@ class CliTest(unittest.TestCase):
         self._help_cache = {}
 
     # -- plumbing ------------------------------------------------------
-    def run_cli(self, argv, timeout=25):
+    def run_cli(self, argv, timeout=25, env_overrides=None):
+        env = self.fx.env()
+        for key, value in (env_overrides or {}).items():
+            if value is None:
+                env.pop(key, None)
+            else:
+                env[key] = value
         try:
             return subprocess.run(
                 [sys.executable, str(PROMOTE_PY), *argv],
                 capture_output=True, text=True, timeout=timeout,
-                cwd=str(self.fx.root), env=self.fx.env())
+                cwd=str(self.fx.root), env=env)
         except subprocess.TimeoutExpired:
             self.fail(f"promote.py {argv} timed out after {timeout}s "
                       "(dry-run/preflight must not block on live hosts)")
@@ -995,6 +1021,154 @@ class CliTest(unittest.TestCase):
                                         "kill -", "killall")),
                 f"kill command attempted without --authorize-kill: {command}")
         self.assert_no_mutation(before, "--execute without --authorize-kill")
+
+
+# ---------------------------------------------------------------- log parity
+
+GOOD_RC_LOG = ("currentSessionReady=true\n"
+               + "MCTS_DECISION_EXPLANATION play\n" * 10
+               + "E2E_MARKER\n" * 20)
+
+
+class LogParityTest(unittest.TestCase):
+    def setUp(self):
+        require_promote(self)
+        self.fx = CliFixture(self)
+
+    def codes(self, blockers):
+        return {b.split(":")[0] for b in blockers}
+
+    def test_good_parity_passes(self):
+        self.assertEqual(
+            promote.check_log_parity(GOOD_RC_LOG, GOOD_RC_LOG, True), [])
+
+    def test_missing_rc_log_is_blocker_never_pass(self):
+        blockers = promote.check_log_parity(GOOD_RC_LOG, None, True)
+        self.assertEqual(self.codes(blockers), {"LOG_PARITY_LOG_MISSING"})
+
+    def test_reasoning_absent_blocks(self):
+        blockers = promote.check_log_parity(
+            GOOD_RC_LOG, "currentSessionReady=true\n", True)
+        self.assertIn("RC_REASONING_ABSENT", self.codes(blockers))
+
+    def test_screenshot_reasoning_must_be_true(self):
+        for shot in (False, None, "true", 1):
+            with self.subTest(shot=shot):
+                blockers = promote.check_log_parity(
+                    GOOD_RC_LOG, GOOD_RC_LOG, shot)
+                self.assertIn("RC_REASONING_SCREENSHOT_UNVERIFIED",
+                              self.codes(blockers))
+
+    def test_v986_e2e_and_surrender_flood_blocks(self):
+        rc = ("currentSessionReady=true\n"
+              + "MCTS_DECISION_EXPLANATION play\n" * 42
+              + "E2E_WARN\n" * 7979
+              + "[SurrenderPolicy.kt:1] INFO spam\n" * 56797)
+        blockers = promote.check_log_parity(GOOD_RC_LOG, rc, False)
+        self.assertTrue({"RC_E2E_FLOOD", "RC_SURRENDER_SPAM",
+                         "RC_REASONING_SCREENSHOT_UNVERIFIED"}
+                        <= self.codes(blockers))
+
+    def test_beta_ratio_raises_e2e_limit(self):
+        beta = ("MCTS_DECISION_EXPLANATION play\n" * 29
+                + "E2E_MARKER\n" * 448)  # beta ratio ~15.4, limit ~46
+        rc = ("MCTS_DECISION_EXPLANATION play\n" * 10
+              + "E2E_MARKER\n" * 440)  # ratio 44 <= 46, > 40 floor
+        self.assertEqual(promote.check_log_parity(beta, rc, True), [])
+        # Without Beta log the 40 floor applies and the same RC blocks.
+        self.assertIn("RC_E2E_FLOOD",
+                      self.codes(promote.check_log_parity(None, rc, True)))
+
+    def test_surrender_boundary_20_per_1k(self):
+        at_limit = ("MCTS_DECISION_EXPLANATION play\n"
+                    + "SurrenderPolicy spam\n" * 20
+                    + "filler\n" * 979)  # 1000 lines, exactly 20/1k
+        self.assertEqual(
+            promote.check_log_parity(None, at_limit, True), [])
+        over = at_limit + "SurrenderPolicy spam\n"
+        self.assertIn("RC_SURRENDER_SPAM",
+                      self.codes(promote.check_log_parity(None, over, True)))
+
+    def test_count_log_markers(self):
+        counts = promote.count_log_markers(
+            "a MCTS_DECISION_EXPLANATION\nE2E_X WARN \nSurrenderPolicy\n")
+        self.assertEqual(counts["reasoning"], 1)
+        self.assertEqual(counts["e2e"], 1)
+        self.assertEqual(counts["surrender"], 1)
+        self.assertEqual(counts["warn"], 1)
+
+    def test_parity_step_in_plans_before_pass_and_deploy(self):
+        for cmd in ("preflight", "beta-to-rc", "rc-to-stable", "full"):
+            with self.subTest(cmd=cmd):
+                names, _ = plan(self, cmd)
+                self.assertIn("verify-rc-log-parity", names)
+        names, _ = plan(self, "rollback")
+        self.assertNotIn("verify-rc-log-parity", names)
+        names, _ = plan(self, "full")
+        self.assertLess(names.index("verify-rc-log-parity"),
+                        names.index("git-merge-to-main"))
+        self.assertLess(names.index("verify-rc-log-parity"),
+                        names.index("deploy-stable"))
+        self.assertEqual(names.count("verify-rc-log-parity"), 1)
+        names, _ = plan(self, "preflight")
+        self.assertEqual(names[-1], "verify-rc-log-parity")
+
+    def test_missing_rc_app_log_config_blocks_preflight_and_full(self):
+        for cmd in ("preflight", "full"):
+            with self.subTest(cmd=cmd):
+                opts = promote.Options(
+                    beta_root="b", rc_root="r", stable_root="s",
+                    worktree="w", shortcut_root="sc", power_log="p",
+                    artifacts_dir="a", test_command="true",
+                    evidence_json="e.json", locks_dir=str(self.fx.locks))
+                report = promote.run_promotion(cmd, opts)
+                self.assertEqual(report["verdict"], "BLOCKED")
+                self.assertIn("--rc-app-log", report["error"])
+
+    def test_cli_preflight_bad_rc_log_blocks(self):
+        self.fx.rc_app_log.write_text(
+            "MCTS_DECISION_EXPLANATION play\n" + "E2E_WARN\n" * 500)
+        cli = CliTest("test_preflight_is_read_only_and_reports_json")
+        cli.fx = self.fx
+        cli._help_cache = {}
+        args, _ = cli.fixture_args("preflight")
+        proc = cli.run_cli(["preflight", "--dry-run", *args])
+        verdict, report = cli.verdict_of(proc)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertIn("RC_E2E_FLOOD", json.dumps(report))
+
+    def test_cli_preflight_screenshot_unattested_blocks(self):
+        cli = CliTest("test_preflight_is_read_only_and_reports_json")
+        cli.fx = self.fx
+        cli._help_cache = {}
+        args, _ = cli.fixture_args("preflight")
+        proc = cli.run_cli(
+            ["preflight", "--dry-run", *args],
+            env_overrides={"HS_DEBUG_SCREENSHOT_REASONING_VISIBLE": None})
+        verdict, report = cli.verdict_of(proc)
+        self.assertEqual(verdict, "BLOCKED")
+        self.assertIn("RC_REASONING_SCREENSHOT_UNVERIFIED",
+                      json.dumps(report))
+
+    def test_dry_run_remote_rc_log_parity_skipped_not_verified(self):
+        argv = ["full", "--dry-run",
+                "--beta-root", "B", "--rc-root", "R", "--stable-root", "S",
+                "--worktree", "W", "--shortcut-root", "SC",
+                "--power-log", "P", "--artifacts-dir", "A",
+                "--test-command", "true", "--no-evidence",
+                "--locks-dir", str(self.fx.locks),
+                "--rc-app-log", r"D:\HearthstoneScriptLogs\release-candidate\X\app\hs_script.log"]
+        ns = promote.build_parser().parse_args(argv)
+        with mock.patch.dict(os.environ, {}, clear=True):
+            opts = promote.resolve_options(ns)
+        report = promote.run_promotion("full", opts)
+        self.assertEqual(report["verdict"], "PASS")  # plan-only dry-run
+        self.assertTrue(report["dryRun"])
+        step = next(st for st in report["steps"]
+                    if st["name"] == "verify-rc-log-parity")
+        self.assertEqual(step["status"], "SKIPPED")
+        self.assertIn("NOT verified", step["message"])
+        self.assertIn("not a parity/PASS/deploy claim", step["message"])
 
 
 # ---------------------------------------------------------------- in-process

@@ -27,6 +27,24 @@ Safety model
   and guardian-aware: a guardian that could restart the app blocks the
   stop unless killing it is authorized. Only processes whose command
   line matches the channel root/JAR are ever stopped.
+* Log-parity gate (2026-12-18 v986 lesson: same JAR, Beta-only log
+  noise reduction, RC buried reasoning under E2E_/SurrenderPolicy
+  flood): preflight, beta-to-rc, rc-to-stable and full all run
+  ``verify-rc-log-parity`` fail-closed BEFORE any PASS verdict or
+  Stable deploy claim. It requires RC reasoning lines > 0,
+  ``screenshotReasoningVisible`` attested true
+  (--screenshot-reasoning-visible, only after viewing the RC
+  screenshot), RC E2E_/reasoning <= max(40, 3x Beta ratio), and
+  SurrenderPolicy <= 20 per 1k RC log lines. A missing RC app log
+  is a blocker (LOG_PARITY_LOG_MISSING), never a pass;
+  --skip-observe/--skip-screenshot do not waive it. In beta-to-rc/
+  full the gate runs after observe+screenshot, so an unattended run
+  BLOCKS there for screenshot attestation (auto-rollback restores
+  Beta); view the screenshot, then claim PASS / deploy Stable via
+  preflight or rc-to-stable with the attestation flag. Dry-run:
+  local log files are evaluated for real; remote log paths are only
+  recorded, the step reports SKIPPED "NOT verified", and a dry-run
+  PASS is a plan-only verdict, not a parity/PASS/deploy claim.
 * RC -> Stable merges the exact RC-verified commit into main, runs the
   configured test command, deploys Stable, verifies the Stable
   manifest, and prunes only branches already contained in main
@@ -51,6 +69,11 @@ no passwords/secrets anywhere):
   HS_DEBUG_POWER_LOG      Hearthstone Power.log path on the laptop
   HS_DEBUG_ARTIFACTS_DIR  capture request/result + PNG dir (HsDebugCapture)
   HS_DEBUG_LOG_ROOT       Beta log root (guardian-state.json, optional)
+  HS_DEBUG_BETA_APP_LOG / HS_DEBUG_RC_APP_LOG
+                          Beta/RC hs_script.log paths for the log-parity
+                          gate (local file, or laptop path counted remotely)
+  HS_DEBUG_SCREENSHOT_REASONING_VISIBLE=1
+                          screenshotReasoningVisible attestation (see above)
   HS_DEBUG_LOCKS_DIR / HS_DEBUG_LOCK_OWNER
   HS_DEBUG_RC_BRANCH      default: release-candidate
 
@@ -64,6 +87,10 @@ Known gaps (also emitted in every report):
     process identity against the channel manifest and fails closed.
   * The screenshot helper captures the app window via the interactive
     capture task; window identity beyond a valid PNG is not proven.
+    screenshotReasoningVisible is therefore a human attestation
+    (--screenshot-reasoning-visible): the toolkit cannot see whether
+    the reasoning panel is visible in the PNG, so absence of the
+    attestation blocks PASS/Stable deploy (fail-closed).
   * build-and-deploy.ps1 -Channel value for Stable is assumed "stable"
     (--stable-channel-name to override).
 """
@@ -84,6 +111,7 @@ from dataclasses import dataclass, field
 
 __all__ = [
     "validate_manifest", "validate_evidence", "parse_version",
+    "count_log_markers", "check_log_parity",
     "plan_steps", "prune_eligible", "run_promotion", "main",
     "Options", "resolve_options", "DryRunRunner", "SubprocessRunner",
     "CommandResult", "BlockedError", "StepError",
@@ -235,6 +263,87 @@ def validate_evidence(evidence, manifest):
     return reasons
 
 
+# ------------------------------------------------------------- log parity
+# Ported from promotion-toolkit/promotion.py check_log_parity (prevention
+# #20, 2026-12-18): version/hash identity is not behavior identity. RC
+# must look like Beta in the displayed log: reasoning present (log +
+# screenshot), E2E and surrender spam suppressed. Ratios are per
+# reasoning line, not per log line: the v986 RC denominator was
+# inflated by the spam itself (E2E_/reasoning 190 vs Beta 15,
+# SurrenderPolicy 56,797 lines).
+
+def count_log_markers(app_log):
+    """Marker counts for one app log text. Pure."""
+    log = app_log or ""
+    return {
+        "lines": log.count("\n") + (1 if log else 0),
+        "reasoning": log.count("MCTS_DECISION_EXPLANATION"),
+        "e2e": log.count("E2E_"),
+        "surrender": log.count("SurrenderPolicy"),
+        "warn": log.count(" WARN "),
+    }
+
+
+def _marker_counts(value):
+    """Normalize log text / counts dict / None to a counts dict or None."""
+    if value is None:
+        return None
+    if isinstance(value, dict):
+        return {k: int(value.get(k) or 0)
+                for k in ("lines", "reasoning", "e2e", "surrender", "warn")}
+    return count_log_markers(str(value))
+
+
+def check_log_parity(beta_log, rc_log, screenshot_reasoning_visible):
+    """Return parity blocker strings ("CODE: detail => remediation");
+    empty list means RC log parity holds. Pure, fail-closed.
+
+    ``beta_log``/``rc_log`` are log text or count_log_markers dicts;
+    ``rc_log=None`` (missing RC log) is a blocker, never a pass.
+    ``beta_log=None`` only drops the Beta-ratio term (limit 40).
+    ``screenshot_reasoning_visible`` must be exactly True.
+    """
+    rc = _marker_counts(rc_log)
+    if rc is None:
+        return ["LOG_PARITY_LOG_MISSING: RC app log not supplied "
+                "(--rc-app-log / HS_DEBUG_RC_APP_LOG) => read the RC "
+                "hs_script.log (all rotated chunks in window); missing "
+                "RC log blocks PASS/deploy, it never passes"]
+    beta = _marker_counts(beta_log) or count_log_markers("")
+    blockers = []
+    if rc["reasoning"] == 0:
+        blockers.append(
+            "RC_REASONING_ABSENT: RC log has 0 MCTS_DECISION_EXPLANATION "
+            "lines => beta-derived decision UI gate (isBetaDerived), "
+            "redeploy, re-observe")
+    if screenshot_reasoning_visible is not True:
+        blockers.append(
+            f"RC_REASONING_SCREENSHOT_UNVERIFIED: "
+            f"screenshotReasoningVisible={screenshot_reasoning_visible!r}; "
+            "UI screenshot must show card-play reasoning panel, not E2E "
+            "warning flood => capture/view RC UI screenshot, pass "
+            "--screenshot-reasoning-visible only if reasoning visible")
+    if rc["reasoning"]:
+        e2e_ratio = rc["e2e"] / rc["reasoning"]
+        beta_ratio = (beta["e2e"] / beta["reasoning"]
+                      if beta["reasoning"] else None)
+        limit = max(40.0, 3 * beta_ratio) if beta_ratio is not None else 40.0
+        if e2e_ratio > limit:
+            blockers.append(
+                f"RC_E2E_FLOOD: RC E2E_/reasoning={e2e_ratio:.1f} > limit "
+                f"{limit:.1f} (beta="
+                f"{beta_ratio if beta_ratio is None else round(beta_ratio, 1)}); "
+                "Beta noise reduction not active on RC => "
+                "DiagnosticLogChannelPolicy must be beta-derived; redeploy RC")
+    surrender_per_1k = 1000 * rc["surrender"] / max(rc["lines"], 1)
+    if surrender_per_1k > 20:
+        blockers.append(
+            f"RC_SURRENDER_SPAM: SurrenderPolicy {surrender_per_1k:.0f}/1k "
+            f"lines > 20 ({rc['surrender']} lines) => same beta-derived "
+            "noise-reduction fix; redeploy RC")
+    return blockers
+
+
 _STEP_CATALOG = {
     "acquire-lock": ("Check/acquire the local promotion lock; refuse other owners", True),
     "validate-config": ("Validate flags/env completeness and root distinctness", False),
@@ -253,6 +362,9 @@ _STEP_CATALOG = {
     "configure-rc-run": ("Apply mode/slot/strategy via RC control bridge if configured", True),
     "observe-rc-games": ("Poll until >=3 games and >=3 terminal markers, stable PID", False),
     "screenshot-rc": ("Capture app-window PNG via interactive capture task", True),
+    "verify-rc-log-parity": ("Fail-closed RC log-parity gate: reasoning>0, "
+                             "screenshotReasoningVisible, E2E/reasoning ratio, "
+                             "SurrenderPolicy <=20/1k; missing RC log blocks", False),
     "git-precheck": ("Clean worktree; verified RC commit exists and is contained", False),
     "git-merge-to-main": ("Merge exact verified commit into main (abort on conflict)", True),
     "run-tests": ("Run configured test command in the worktree", True),
@@ -279,22 +391,28 @@ def plan_steps(command, skip_stable=False, skip_observe=False):
         "verify-evidence-files-remote", "promote-rc-preflight", "deploy-rc",
         "verify-rc-identity", "stop-beta", "capture-observe-baseline",
         "launch-rc", "configure-rc-run", "observe-rc-games", "screenshot-rc",
+        "verify-rc-log-parity",
     ]
     rc_to_stable = [
-        "fetch-rc-identity", "validate-rc-manifest", "git-precheck",
+        "fetch-rc-identity", "validate-rc-manifest", "verify-rc-log-parity",
+        "git-precheck",
         "git-merge-to-main", "run-tests", "deploy-stable",
         "verify-stable-identity", "push-main", "prune-branches",
     ]
     if cmd == "preflight":
         names = ["acquire-lock", "validate-config", "fetch-beta-identity",
                  "validate-beta-manifest", "validate-evidence",
-                 "verify-evidence-files-remote", "promote-rc-preflight"]
+                 "verify-evidence-files-remote", "promote-rc-preflight",
+                 "verify-rc-log-parity"]
     elif cmd == "beta-to-rc":
         names = beta_to_rc + ["restore-beta"]
     elif cmd == "rc-to-stable":
         names = ["acquire-lock", "validate-config"] + rc_to_stable + ["restore-beta"]
     elif cmd == "full":
-        names = beta_to_rc + ([] if skip_stable else rc_to_stable) + ["restore-beta"]
+        # Parity already gated at the end of beta_to_rc, before any
+        # Stable merge/deploy step; drop the rc_to_stable duplicate.
+        stable = [n for n in rc_to_stable if n != "verify-rc-log-parity"]
+        names = beta_to_rc + ([] if skip_stable else stable) + ["restore-beta"]
     else:  # rollback
         names = ["acquire-lock", "validate-config", "fetch-beta-identity",
                  "validate-beta-manifest", "stop-rc", "launch-beta",
@@ -481,6 +599,9 @@ class Options:
     log_root: str = None
     beta_control_script: str = "beta-control.ps1"
     rc_control_script: str = None
+    beta_app_log: str = None
+    rc_app_log: str = None
+    screenshot_reasoning_visible: bool = False
     expected_version: str = None
     expected_commit: str = None
     expected_branch: str = None
@@ -605,6 +726,12 @@ def resolve_options(ns):
         log_root=pick("log_root", "HS_DEBUG_LOG_ROOT"),
         beta_control_script=pick("beta_control_script", None, "beta-control.ps1"),
         rc_control_script=pick("rc_control_script", "HS_DEBUG_RC_CONTROL_SCRIPT", "beta-control.ps1"),
+        beta_app_log=pick("beta_app_log", "HS_DEBUG_BETA_APP_LOG"),
+        rc_app_log=pick("rc_app_log", "HS_DEBUG_RC_APP_LOG"),
+        screenshot_reasoning_visible=bool(
+            getattr(ns, "screenshot_reasoning_visible", False)
+            or str(_env("HS_DEBUG_SCREENSHOT_REASONING_VISIBLE") or "")
+            .strip().lower() in ("1", "true", "yes")),
         expected_version=getattr(ns, "expected_version", None),
         expected_commit=getattr(ns, "expected_commit", None),
         expected_branch=getattr(ns, "expected_branch", None),
@@ -627,6 +754,10 @@ def config_missing(command, opts):
         missing.append("--stable-root / HS_DEBUG_STABLE_ROOT")
     if needs_worktree and not opts.worktree:
         missing.append("--worktree / HS_DEBUG_WORKTREE")
+    if cmd in ("preflight", "beta-to-rc", "rc-to-stable", "full") \
+            and not opts.rc_app_log:
+        missing.append("--rc-app-log / HS_DEBUG_RC_APP_LOG (log-parity "
+                       "gate: missing RC log blocks PASS/deploy)")
     if cmd in ("preflight", "beta-to-rc", "full") and not opts.no_evidence:
         if not opts.evidence_json and not opts.evidence_remote_path:
             missing.append("--evidence-json (or --evidence-remote-path, or --no-evidence)")
@@ -954,6 +1085,36 @@ try {
     screenshotPath = $outPng; screenshotSize = $bytes.Length; screenshotPng = [bool]$png;
     error = $(if ($png) { $null } else { 'captured file is not a PNG' }) }
   if (-not $png) { exit 3 }
+} catch { Emit @{ ok = $false; blocked = $false; error = $_.Exception.Message }; exit 2 }
+"""
+
+LOG_PARITY_PS = _PS_PRELUDE + r"""
+$betaPath = __BETA_LOG_Q__; $rcPath = __RC_LOG_Q__
+function MarkerCounts($path) {
+  if (-not $path) { return @{ exists = $false; supplied = $false } }
+  if (-not (Test-Path -LiteralPath $path)) {
+    return @{ exists = $false; supplied = $true } }
+  $text = Get-Content -LiteralPath $path -Raw
+  if ($null -eq $text) { $text = '' }
+  function CountOf($needle) {
+    ([regex]::Matches($text, [regex]::Escape($needle))).Count }
+  @{ exists = $true; supplied = $true;
+     lines = [int]((CountOf "`n") + $(if ($text.Length -gt 0) { 1 } else { 0 }));
+     reasoning = [int](CountOf 'MCTS_DECISION_EXPLANATION');
+     e2e = [int](CountOf 'E2E_');
+     surrender = [int](CountOf 'SurrenderPolicy');
+     warn = [int](CountOf ' WARN ') } }
+try {
+  $beta = MarkerCounts $betaPath; $rc = MarkerCounts $rcPath
+  if (-not $rc.exists) {
+    Emit @{ ok = $false; blocked = $true; beta = $beta; rc = $rc;
+      error = "LOG_PARITY_LOG_MISSING: RC app log not found on laptop: $rcPath" }
+    exit 3 }
+  if ($betaPath -and -not $beta.exists) {
+    Emit @{ ok = $false; blocked = $true; beta = $beta; rc = $rc;
+      error = "LOG_PARITY_BETA_LOG_MISSING: Beta app log not found on laptop: $betaPath" }
+    exit 3 }
+  Emit @{ ok = $true; beta = $beta; rc = $rc }
 } catch { Emit @{ ok = $false; blocked = $false; error = $_.Exception.Message }; exit 2 }
 """
 
@@ -1581,6 +1742,69 @@ class Promoter:
         return (f"screenshot {payload.get('screenshotPath')} "
                 f"{payload.get('screenshotSize')} bytes PNG")
 
+    # ------------------------------------------------------------ log parity
+    def step_verify_rc_log_parity(self):
+        """Fail-closed parity gate; see check_log_parity. Local log
+        files are evaluated locally (also in dry-run); laptop paths
+        are counted remotely (dry-run: recorded only, SKIPPED)."""
+        opts = self.opts
+        if not opts.rc_app_log:
+            raise BlockedError(check_log_parity(
+                None, None, opts.screenshot_reasoning_visible)[0])
+        counts, remote_paths = {}, {}
+        for channel, path in (("beta", opts.beta_app_log),
+                              ("rc", opts.rc_app_log)):
+            if not path:
+                counts[channel] = None
+            elif os.path.isfile(path):
+                try:
+                    with open(path, encoding="utf-8", errors="replace") as fh:
+                        counts[channel] = count_log_markers(fh.read())
+                except OSError as exc:
+                    raise BlockedError(
+                        f"LOG_PARITY_LOG_MISSING: {channel} app log "
+                        f"unreadable locally: {path}: {exc}")
+            else:
+                remote_paths[channel] = path
+        if remote_paths:
+            script = self.fill(
+                LOG_PARITY_PS,
+                BETA_LOG_Q=ps_quote(remote_paths.get("beta") or ""),
+                RC_LOG_Q=ps_quote(remote_paths.get("rc") or ""))
+            if opts.dry_run:
+                self.ps("verify-rc-log-parity", script)
+                return ("SKIPPED",
+                        "dry-run: log parity NOT verified (remote log(s) "
+                        f"{remote_paths} not read); would count markers on "
+                        "the laptop and require RC reasoning>0, "
+                        "screenshotReasoningVisible=true "
+                        "(--screenshot-reasoning-visible after viewing the "
+                        "RC screenshot), E2E/reasoning <= max(40, 3x Beta "
+                        "ratio), SurrenderPolicy <=20/1k; missing RC log "
+                        "blocks. Dry-run PASS is plan-only, not a "
+                        "parity/PASS/deploy claim")
+            payload, _ = self.remote("verify-rc-log-parity", script)
+            for channel in remote_paths:
+                counts[channel] = payload.get(channel)
+        blockers = check_log_parity(counts.get("beta"), counts.get("rc"),
+                                    opts.screenshot_reasoning_visible)
+        self.state["log_parity"] = {
+            "beta": counts.get("beta"), "rc": counts.get("rc"),
+            "screenshotReasoningVisible":
+                bool(opts.screenshot_reasoning_visible),
+            "blockers": blockers}
+        if blockers:
+            raise BlockedError("log-parity gate BLOCKED (no PASS/deploy "
+                               "claim): " + "; ".join(blockers))
+        rc, beta = counts["rc"], counts.get("beta") or {}
+        return (f"log parity OK: rc reasoning={rc['reasoning']} "
+                f"e2e={rc['e2e']} surrender={rc['surrender']} "
+                f"lines={rc['lines']}; beta reasoning="
+                f"{beta.get('reasoning')} e2e={beta.get('e2e')}; "
+                "screenshotReasoningVisible=true"
+                + (" (local logs evaluated in dry-run)"
+                   if opts.dry_run else ""))
+
     # --------------------------------------------------------------- restore
     def step_restore_beta(self):
         if self.opts.no_restore_beta:
@@ -1883,6 +2107,7 @@ class Promoter:
             "configure-rc-run": self.step_configure_rc_run,
             "observe-rc-games": self.step_observe_rc_games,
             "screenshot-rc": self.step_screenshot_rc,
+            "verify-rc-log-parity": self.step_verify_rc_log_parity,
             "git-precheck": self.step_git_precheck,
             "git-merge-to-main": self.step_git_merge_to_main,
             "run-tests": self.step_run_tests,
@@ -2201,6 +2426,24 @@ def _add_common_arguments(parser):
     parser.add_argument("--log-root", default=S,
                         help="Beta log root holding guardian-state.json "
                              "(HS_DEBUG_LOG_ROOT)")
+    parser.add_argument("--beta-app-log", default=S,
+                        help="Beta hs_script.log for the log-parity gate: "
+                             "local file or laptop path "
+                             "(HS_DEBUG_BETA_APP_LOG; optional, sets the "
+                             "E2E/reasoning ratio limit)")
+    parser.add_argument("--rc-app-log", default=S,
+                        help="RC hs_script.log for the log-parity gate: "
+                             "local file or laptop path "
+                             "(HS_DEBUG_RC_APP_LOG; required for "
+                             "preflight/beta-to-rc/rc-to-stable/full, "
+                             "missing RC log blocks PASS/deploy)")
+    parser.add_argument("--screenshot-reasoning-visible",
+                        action="store_true", default=S,
+                        help="attest screenshotReasoningVisible=true: you "
+                             "viewed the RC UI screenshot and the card-play "
+                             "reasoning panel is visible (not E2E flood). "
+                             "Pass only after viewing it; without it the "
+                             "log-parity gate BLOCKS PASS/Stable deploy")
     parser.add_argument("--beta-control-script", default=S,
                         help="Beta control bridge script "
                              "(default: beta-control.ps1 in the Beta root)")
@@ -2228,13 +2471,14 @@ def build_parser():
     sub = parser.add_subparsers(dest="command", metavar="COMMAND")
     help_text = {
         "preflight": "validate Beta identity + evidence + promote-script "
-                     "preflight; no mutation",
+                     "preflight + RC log-parity gate; no mutation",
         "beta-to-rc": "deploy RC from verified Beta, observe >=3 RC games, "
                       "screenshot, restore Beta",
         "rc-to-stable": "merge verified RC commit to main, run tests, "
                         "deploy + verify Stable, prune contained branches, "
                         "restore Beta",
-        "full": "beta-to-rc then rc-to-stable in one run, then restore Beta",
+        "full": "beta-to-rc (incl. log-parity gate) then rc-to-stable in "
+                "one run, then restore Beta",
         "rollback": "stop RC, relaunch Beta, verify; git history untouched",
     }
     for name in _COMMANDS:
