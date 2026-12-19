@@ -17,6 +17,8 @@ internal enum class DiagnosticRootScope {
     RUNTIME_DEBUG_MOUSE_TREE,
     SHARED_GAME_LOG_TREE,
     ARCHIVE_ARTIFACT_CATEGORY,
+    LEGACY_DIAGNOSTICS_TREE,
+    DESKTOP_CAPTURE_TREE,
 }
 
 internal data class DiagnosticRetentionRoot(val channel: String, val path: Path, val scope: DiagnosticRootScope)
@@ -28,7 +30,7 @@ internal object DiagnosticRetentionPolicy {
     const val MAX_DELETIONS_PER_RUN = 25_000
 
     private val retainedDiagnosticExtensions = setOf(
-        "log", "jsonl", "png", "jpg", "jpeg", "webp", "txt", "state", "json", "csv", "tsv",
+        "log", "jsonl", "png", "jpg", "jpeg", "webp", "txt", "state", "json", "csv", "tsv", "err",
     )
     private val runtimeDiagnosticDirectories = setOf(
         "app", "debug-screenshots", "decision-trace", "e2e-evidence", "game-results",
@@ -39,8 +41,15 @@ internal object DiagnosticRetentionPolicy {
 
     fun cutoff(now: Instant): Instant = now.minus(Duration.ofDays(RETENTION_DAYS))
 
-    /** Strictly older than 30 days expires; exactly-at-cutoff files are retained. */
-    fun isExpired(lastModified: Instant, cutoff: Instant): Boolean = lastModified.isBefore(cutoff)
+    /**
+     * Strictly older than 30 days expires; exactly-at-cutoff files are
+     * retained. Zeroed/implausible timestamps (observed on fresh replay
+     * screenshots) never expire a file.
+     */
+    fun isExpired(lastModified: Instant, cutoff: Instant): Boolean =
+        !lastModified.isBefore(PLAUSIBLE_EPOCH) && lastModified.isBefore(cutoff)
+
+    private val PLAUSIBLE_EPOCH: Instant = Instant.parse("2000-01-01T00:00:00Z")
 
     fun rootsForChannel(
         channel: String,
@@ -49,6 +58,7 @@ internal object DiagnosticRetentionPolicy {
         artifactRoot: Path?,
         betaRuntimeLogRoot: Path? = null,
         sharedGameLogRoot: Path? = null,
+        legacyDiagnosticsRoot: Path? = null,
     ): List<DiagnosticRetentionRoot> {
         val token = channelToken(channel)
         if (token !in SUPPORTED_CHANNELS) return emptyList()
@@ -87,6 +97,27 @@ internal object DiagnosticRetentionPolicy {
                         DiagnosticRootScope.ARTIFACT_CATEGORY,
                     )
                 }
+                if (token == "beta") {
+                    // Loose hs-debug desktop captures sit directly under the
+                    // shared artifacts root (grandparent of Beta/<hash>).
+                    artifactRoot.toAbsolutePath().normalize().parent?.parent?.let { grandparent ->
+                        roots += DiagnosticRetentionRoot(
+                            token, grandparent, DiagnosticRootScope.DESKTOP_CAPTURE_TREE,
+                        )
+                    }
+                }
+            }
+            if (token == "beta" && legacyDiagnosticsRoot != null) {
+                // Stale pre-migration diagnostics copy; beta-only so channel
+                // cleaners never race. Root migration manifests stay excluded.
+                roots += DiagnosticRetentionRoot(
+                    token, legacyDiagnosticsRoot.resolve("Artifacts"),
+                    DiagnosticRootScope.LEGACY_DIAGNOSTICS_TREE,
+                )
+                roots += DiagnosticRetentionRoot(
+                    token, legacyDiagnosticsRoot.resolve("Logs"),
+                    DiagnosticRootScope.LEGACY_DIAGNOSTICS_TREE,
+                )
             }
         }
         val seen = HashSet<String>()
@@ -160,6 +191,11 @@ internal object DiagnosticRetentionPolicy {
             DiagnosticRootScope.RUNTIME_DEBUG_MOUSE_TREE -> extension in setOf("csv", "png")
             DiagnosticRootScope.SHARED_GAME_LOG_TREE -> extension == "log"
             DiagnosticRootScope.ARCHIVE_ARTIFACT_CATEGORY -> true
+            DiagnosticRootScope.LEGACY_DIAGNOSTICS_TREE ->
+                extension in setOf("png", "jpg", "jpeg", "webp", "log", "jsonl", "err")
+            DiagnosticRootScope.DESKTOP_CAPTURE_TREE ->
+                relative.nameCount == 1 &&
+                    Regex("(desktop|beta-window)-\\d{8}-\\d{6}\\.png").matches(fileName)
         }
     }
 

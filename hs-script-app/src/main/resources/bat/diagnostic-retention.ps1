@@ -5,6 +5,7 @@ param(
     [string]$RuntimeRoot = (Split-Path -Parent $MyInvocation.MyCommand.Path),
     [string]$SharedGameLogRoot = 'D:\Hearthstone\Logs',
     [string]$DiagnosticArchiveRoot = 'D:\HearthstoneScriptArchives',
+    [string]$LegacyDiagnosticsRoot = 'D:\Workspace\HearthstoneDiagnostics',
     [string]$TaskNameOverride = '',
     [datetime]$NowUtc = [datetime]::UtcNow,
     [int]$MaxDeletes = 25000,
@@ -18,7 +19,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $RetentionDays = 30
 $TaskPrefix = 'HearthstoneScript.DiagnosticRetention.'
-$SupportedExtensions = @('.log', '.jsonl', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.state', '.json', '.csv', '.tsv')
+$SupportedExtensions = @('.log', '.jsonl', '.png', '.jpg', '.jpeg', '.webp', '.txt', '.state', '.json', '.csv', '.tsv', '.err')
 $RuntimeDiagnosticDirectories = @(
     'app', 'debug-screenshots', 'decision-trace', 'e2e-evidence', 'game-results',
     'mcts-deck-profile', 'mcts-replay', 'mulligan', 'offline-rank-two-roi',
@@ -90,6 +91,8 @@ function Test-AllowedDiagnostic([string]$Path, [string]$Root, [string]$Scope) {
             return ($parts.Count -eq 2 -and $parts[0] -ieq 'app' -and $extension -eq '.log')
         }
         'artifact' { return $true }
+        'desktop-capture' { return ($parts.Count -eq 1 -and $name -match '^(desktop|beta-window)-[0-9]{8}-[0-9]{6}\.png$') }
+        'legacy-diagnostics' { return ($extension -in @('.png', '.jpg', '.jpeg', '.webp', '.log', '.jsonl', '.err')) }
         'archive-artifact' { return $true }
         'shared-game-log' { return $extension -eq '.log' }
         default { return $false }
@@ -174,7 +177,7 @@ function Write-DurableSummary([string]$Path, [string]$Line) {
     [System.IO.File]::AppendAllText($Path, $normalized + [Environment]::NewLine, [System.Text.UTF8Encoding]::new($false))
 }
 
-function Invoke-DiagnosticRetention([string]$ExpectedChannel, [string]$Root, [datetime]$Now, [int]$Limit, [string]$SharedRoot, [string]$ArchiveRoot, [string]$TestOnlyDisappearPath, [string]$TestOnlyDisappearParentPath) {
+function Invoke-DiagnosticRetention([string]$ExpectedChannel, [string]$Root, [datetime]$Now, [int]$Limit, [string]$SharedRoot, [string]$ArchiveRoot, [string]$TestOnlyDisappearPath, [string]$TestOnlyDisappearParentPath, [string]$LegacyRoot = '') {
     $Root = Get-CanonicalPath $Root
     Assert-DeploymentIdentity $Root $ExpectedChannel
     $runtimeLog = Join-Path $Root 'log'
@@ -217,6 +220,23 @@ function Invoke-DiagnosticRetention([string]$ExpectedChannel, [string]$Root, [da
         foreach ($category in $ArtifactCategories) {
             $roots += [pscustomobject]@{ Name = "$ExpectedChannel-artifact-$category"; Path = (Join-Path $diagnosticArtifacts $category); Scope = 'artifact' }
         }
+        if ($ExpectedChannel -eq 'beta') {
+            # Loose hs-debug desktop captures sit directly under the shared
+            # artifacts root (grandparent of Beta\<hash>); only direct
+            # desktop-*.png children are eligible, never sibling channels.
+            $artifactsGrandparent = Split-Path -Parent (Split-Path -Parent (Get-CanonicalPath $diagnosticArtifacts))
+            if (-not [string]::IsNullOrWhiteSpace($artifactsGrandparent)) {
+                $roots += [pscustomobject]@{ Name = 'desktop-captures'; Path = $artifactsGrandparent; Scope = 'desktop-capture' }
+            }
+        }
+    }
+    if ($ExpectedChannel -eq 'beta' -and -not [string]::IsNullOrWhiteSpace($LegacyRoot)) {
+        # Stale pre-migration diagnostics copy; beta-only so the three
+        # channel cleaners never race the same files. Only the Artifacts
+        # and Logs subtrees are eligible, never root migration manifests.
+        $legacyCanonical = Get-CanonicalPath $LegacyRoot
+        $roots += [pscustomobject]@{ Name = 'legacy-diagnostics-artifacts'; Path = (Join-Path $legacyCanonical 'Artifacts'); Scope = 'legacy-diagnostics' }
+        $roots += [pscustomobject]@{ Name = 'legacy-diagnostics-logs'; Path = (Join-Path $legacyCanonical 'Logs'); Scope = 'legacy-diagnostics' }
     }
 
     $summaryName = 'diagnostic-retention-' + $Now.ToLocalTime().ToString('yyyyMMdd-HH') + '.log'
@@ -269,6 +289,7 @@ function Invoke-DiagnosticRetention([string]$ExpectedChannel, [string]$Root, [da
                     if (($attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) { Add-RootCount $candidateRoot.Name 'reparse'; continue }
                     if (($attributes -band [System.IO.FileAttributes]::Directory) -ne 0) {
                         $leaf = [System.IO.Path]::GetFileName($entry)
+                        if ($candidateRoot.Scope -eq 'desktop-capture') { continue }
                         if ($candidateRoot.Scope -eq 'external-log' -and $directory -ieq $rootPath -and $leaf -ine 'app') { continue }
                         if ($candidateRoot.Scope -eq 'runtime' -and $directory -ieq $rootPath -and $leaf.ToLowerInvariant() -notin $RuntimeDiagnosticDirectories) { continue }
                         $stack.Push($entry)
@@ -276,7 +297,12 @@ function Invoke-DiagnosticRetention([string]$ExpectedChannel, [string]$Root, [da
                     }
                     if (-not (Test-AllowedDiagnostic $entry $rootPath $candidateRoot.Scope)) { continue }
                     $info = [System.IO.FileInfo]::new($entry)
-                    if ($info.LastWriteTimeUtc -ge $cutoff) { continue }
+                    # Content-age semantics: expiry is by last-write time.
+                    # Zeroed/implausible/future timestamps (observed on fresh
+                    # replay screenshots) fail closed: never delete.
+                    if ($info.LastWriteTimeUtc.Year -lt 2000 -or $info.CreationTimeUtc.Year -lt 2000 -or
+                        $info.LastWriteTimeUtc -gt $Now.AddDays(1) -or
+                        $info.LastWriteTimeUtc -ge $cutoff) { continue }
                     Add-RootCount $candidateRoot.Name 'expired'
                     if (Test-ActiveFile $entry $active.ToArray()) { continue }
                     $probe = Test-ExclusiveOpen $entry
@@ -448,4 +474,4 @@ if ($VerifyTask -or $InstallTask) {
     exit 0
 }
 
-Invoke-DiagnosticRetention $Channel $RuntimeRoot $NowUtc $MaxDeletes $SharedGameLogRoot $DiagnosticArchiveRoot $testOnlyPath $testOnlyParentPath
+Invoke-DiagnosticRetention $Channel $RuntimeRoot $NowUtc $MaxDeletes $SharedGameLogRoot $DiagnosticArchiveRoot $testOnlyPath $testOnlyParentPath $LegacyDiagnosticsRoot
