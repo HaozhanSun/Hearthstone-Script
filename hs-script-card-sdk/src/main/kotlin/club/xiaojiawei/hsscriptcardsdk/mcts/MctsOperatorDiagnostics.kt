@@ -84,11 +84,28 @@ object MctsOperatorDiagnostics {
                 "HAND_CARD" -> {
                     val recognition = row["recognition"]?.toString().orEmpty()
                     val status = row["snapshotStatus"]?.toString().orEmpty()
-                    val incomplete = recognition in setOf("ID_ONLY", "UNKNOWN_CARD_ID", "UNCERTAIN") ||
-                        status in setOf("UNKNOWN_ENTITY_NAME", "UNKNOWN_CARD_TYPE", "INVALID_CARD_TYPE", "MISSING_CARD_ID")
-                    val item = entry(row["cardId"].toStringOrEmpty(), row["entityId"].toStringOrEmpty(),
-                        row["identityName"]?.toString()?.takeIf(String::isNotBlank)
-                            ?: row["name"].toStringOrEmpty())
+                    val cardId = row["cardId"].toStringOrEmpty()
+                    val resolvedName = row["identityName"]?.toString()?.takeIf(String::isNotBlank)
+                        ?: row["name"].toStringOrEmpty()
+                    val item = entry(cardId, row["entityId"].toStringOrEmpty(), resolvedName)
+                    // Auto-heal (Dec 18, 2026 logs: 713/713 IDENTITY_FILTERED
+                    // warnings): Power.log often leaves entityName as
+                    // "UNKNOWN ENTITY" while cardId + DB/catalog resolve a
+                    // real name and the root scan still adds the play action.
+                    // That is a resolved identity, not an operator warning.
+                    // Only unresolved names, unknown/missing card ids, and
+                    // unknown/invalid card types stay incomplete.
+                    val identityResolved = cardId.isNotBlank() &&
+                        safeName(resolvedName) != "未识别卡牌" &&
+                        recognition !in setOf("UNKNOWN_CARD_ID", "UNCERTAIN") &&
+                        status !in setOf("UNKNOWN_CARD_TYPE", "INVALID_CARD_TYPE", "MISSING_CARD_ID")
+                    val incomplete = !identityResolved && (
+                        recognition in setOf("ID_ONLY", "UNKNOWN_CARD_ID", "UNCERTAIN") ||
+                            status in setOf(
+                                "UNKNOWN_ENTITY_NAME", "UNKNOWN_CARD_TYPE",
+                                "INVALID_CARD_TYPE", "MISSING_CARD_ID",
+                            )
+                        )
                     if (incomplete) {
                         item.identityIncomplete = true
                         if (recognition in identityRecognitionCauses) item.reasons.add(recognition)
@@ -137,6 +154,12 @@ class MctsOperatorWarningDeduper(private val maxEntries: Int = 512) {
     private val emitted = LinkedHashMap<String, Unit>()
     private var activeGameKey: String? = null
 
+    /** Summary counters so repetitive noise is visible without flooding. */
+    @Volatile var emittedCount: Long = 0L
+        private set
+    @Volatile var suppressedCount: Long = 0L
+        private set
+
     @Synchronized
     fun shouldEmit(gameKey: String, warning: MctsOperatorWarning): Boolean {
         if (activeGameKey != gameKey) {
@@ -145,7 +168,11 @@ class MctsOperatorWarningDeduper(private val maxEntries: Int = 512) {
         }
         val warningClass = if (warning.identityIncomplete) "IDENTITY" else "FILTERED_PLAY"
         val key = "${warning.cardKey}|$warningClass"
-        if (emitted.containsKey(key)) return false
+        if (emitted.containsKey(key)) {
+            suppressedCount++
+            return false
+        }
+        emittedCount++
         emitted[key] = Unit
         while (emitted.size > maxEntries.coerceAtLeast(1)) emitted.remove(emitted.keys.first())
         return true

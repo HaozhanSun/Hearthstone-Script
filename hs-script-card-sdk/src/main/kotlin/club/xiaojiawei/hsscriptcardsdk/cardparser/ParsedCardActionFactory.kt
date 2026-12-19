@@ -66,6 +66,53 @@ object ParsedCardActionFactory {
     private val supplierCache = mutableMapOf<String, (() -> CardAction)?>()
     private val unrecognizedCardIds = mutableSetOf<String>()
 
+    /** Summary counters: auto-healed fallbacks vs fail-closed parser gaps. */
+    @Volatile var autoHealFallbackCount: Long = 0L
+        private set
+    @Volatile var parserUnavailableCount: Long = 0L
+        private set
+
+    // Text evidence that a generic click would open a target/choice prompt
+    // the simulator cannot resolve. Those cards stay fail-closed.
+    private val autoHealUnsafeHints = listOf(
+        "目标", "选择", "抉择", "发现", "许愿", "探底",
+        "一个敌方", "一个友方", "一个角色", "一个敌人", "一个随从",
+        "一个具有", "使一个", "对一个", "抽到时施放", "奥秘：",
+    )
+
+    /**
+     * Default safe-play policy for a known card with no parser interceptor.
+     *
+     * Dec 18, 2026 Beta logs: 51 parser-unavailable warnings, all in HAND,
+     * mostly generated/discovered minions whose battlecry the game resolves
+     * after the click. A no-target minion (usable stats) or no-target spell
+     * gets the existing opaque play transition: spend mana, remove from
+     * hand, replan on the live state. It never invents a target, choice, or
+     * effect, and never outranks a modeled action (generic-opaque prior).
+     * Returns the route label, or null when fail-closed is required.
+     */
+    internal fun autoHealRoute(dbCard: DBCard): String? {
+        val text = dbCard.text.replace(" ", "").replace("\n", "")
+        if (autoHealUnsafeHints.any(text::contains)) return null
+        // Targeted damage battlecries/spells may omit the target noun
+        // (e.g. DED_513). Random/all-enemy damage needs no click target.
+        if ("造成" in text && "点伤害" in text &&
+            "随机" !in text && "所有" !in text
+        ) {
+            return null
+        }
+        return when (dbCard.type?.uppercase()) {
+            "MINION" ->
+                if ((dbCard.health ?: 0) > 0 && dbCard.attack != null) {
+                    "AUTOHEAL_OPAQUE_MINION"
+                } else {
+                    null
+                }
+            "SPELL" -> if (text.isNotBlank()) "AUTOHEAL_OPAQUE_SPELL" else null
+            else -> null
+        }
+    }
+
     private val classFullNamePrefix = "${this::class.java.packageName}.generated.GeneratedCardAction_"
 
     fun get(cardId: String): (() -> CardAction)? = supplierCache[cardId]
@@ -169,6 +216,31 @@ object ParsedCardActionFactory {
         sourceZone: UnknownCardSourceZone = UnknownCardSourceZone.UNKNOWN,
     ): (() -> CardAction)? {
         val interceptor = CardDescriptionParser.parseAsPlayActionInterceptor(dbCard) ?: let {
+            autoHealRoute(dbCard)?.let { route ->
+                autoHealFallbackCount++
+                log.info {
+                    "CARD_ACTION_AUTOHEAL_FALLBACK cardName=${dbCard.name} " +
+                        "cardId=${dbCard.cardId} route=$route " +
+                        "policy=opaque-play-replan count=$autoHealFallbackCount"
+                }
+                UnknownCardCollector.record(
+                    cardId = dbCard.cardId,
+                    cardName = dbCard.name,
+                    reason = "description-parser-no-interceptor-autohealed",
+                    action = "EXECUTE_GENERIC_WITH_REPLAN",
+                    sourceZone = sourceZone,
+                    phase = "hand-action-resolution",
+                    identitySource = "DATABASE",
+                    route = route,
+                    safeAction = "EXECUTE_GENERIC_WITH_REPLAN",
+                )
+                return if (route == "AUTOHEAL_OPAQUE_SPELL") {
+                    { OpaqueSpellPlayCardAction(dbCard.cardId, dbCard.name) }
+                } else {
+                    { OpaqueMinionPlayCardAction(dbCard.cardId, dbCard.name) }
+                }
+            }
+            parserUnavailableCount++
             logUnrecognizedCard(
                 cardId = dbCard.cardId,
                 cardName = dbCard.name,

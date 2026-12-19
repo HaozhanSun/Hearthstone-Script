@@ -86,7 +86,9 @@ internal class ImmediateLocationFenceState {
  */
 abstract class MCTSDeckStrategy : DeckStrategy() {
     private val actionSkipLogRateLimiter = DiagnosticLogRateLimiter(intervalMs = 60_000L)
+    private val mismatchLogRateLimiter = DiagnosticLogRateLimiter(intervalMs = 60_000L)
     private val operatorWarningDeduper = MctsOperatorWarningDeduper()
+    @Volatile private var filteredPlayInfoCount: Long = 0L
     private val maxEmptySearchRescans = 3
     // Power.log can lag the hero-attack confirmation by roughly 700ms in a
     // real Cliffside turn. Keep this retry budget separate from ordinary MCTS
@@ -125,11 +127,19 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 warning.identityIncomplete -> "IDENTITY"
                 else -> "FILTERED_PLAY"
             }
-            log.warn {
-                "MCTS_OPERATOR_WARNING name=${warning.cardName} kind=$kind " +
-                    "reason=${warning.reasonCodes.joinToString(",")} " +
-                    "cardId=${warning.cardId} entityId=${warning.entityId} " +
-                    "decisionId=${explanation.decisionId}"
+            val message = "MCTS_OPERATOR_WARNING name=${warning.cardName} kind=$kind " +
+                "reason=${warning.reasonCodes.joinToString(",")} " +
+                "cardId=${warning.cardId} entityId=${warning.entityId} " +
+                "decisionId=${explanation.decisionId}"
+            // FILTERED_PLAY is the decision model deliberately holding a
+            // known card (Dec 18, 2026: 89/99 decision-model-illegal-action,
+            // 10 hook timing). That is policy, not an error: INFO + summary
+            // counter. Only unresolved identity stays WARN.
+            if (kind == "FILTERED_PLAY") {
+                filteredPlayInfoCount++
+                log.info { "$message filteredPlayTotal=$filteredPlayInfoCount" }
+            } else {
+                log.warn { message }
             }
         }
     }
@@ -741,12 +751,23 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                 if (liveCreators.isNotEmpty() && fallback == null) {
                     val root = MonteCarloTreeNode(war, InitAction, arg)
                     val rootActions = root.actions.map(::describeAction)
-                    log.warn {
-                        "MCTS_LIVE_ROOT_ACTION_MISMATCH strategy=${name()} " +
-                            "step=${actionCount + 1} liveCreators=$liveCreators " +
-                            "rootActions=$rootActions blockedCreators=$blockedCreatorIds " +
-                            "blockedCardIds=$blockedCardIds mana=${war.me.usableResource} " +
-                            "board=${war.me.playArea.cards.map { describeActionCard(it) }}"
+                    // Dec 18, 2026: 433 mismatch warnings, repeated ~240ms
+                    // apart for the same state. Rate-limit identical states
+                    // and report the suppressed-repeat summary instead.
+                    val mismatchKey = listOf(
+                        liveCreators.toString(), blockedCreatorIds.toString(),
+                        blockedCardIds.toString(), war.me.usableResource.toString(),
+                    ).joinToString("|")
+                    val mismatchRepeat = mismatchLogRateLimiter.observe(mismatchKey)
+                    if (mismatchRepeat.emit) {
+                        log.warn {
+                            "MCTS_LIVE_ROOT_ACTION_MISMATCH strategy=${name()} " +
+                                "step=${actionCount + 1} liveCreators=$liveCreators " +
+                                "rootActions=$rootActions blockedCreators=$blockedCreatorIds " +
+                                "blockedCardIds=$blockedCardIds mana=${war.me.usableResource} " +
+                                "suppressedRepeats=${mismatchRepeat.suppressedSinceLastEmission} " +
+                                "board=${war.me.playArea.cards.map { describeActionCard(it) }}"
+                        }
                     }
                     MctsReplayTrace.record(
                         war,

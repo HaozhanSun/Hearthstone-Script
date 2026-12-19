@@ -20,7 +20,7 @@ import kotlin.test.assertTrue
 
 class MctsRootDecisionTelemetryTest {
     @Test
-    fun `root scan warns for partial identity and dedupes repeated card warning per game turn`() {
+    fun `root scan heals resolved identity and dedupes repeated card warning per game turn`() {
         val war = testWar().apply { me.resources = 10; me.turn = 12; startTime = 1796623898642L }
         val idOnly = Card(GeneratedPlayAction()).apply {
             cardId = "VAC_938"
@@ -42,29 +42,31 @@ class MctsRootDecisionTelemetryTest {
         assertEquals("ID_ONLY", handRow["recognition"])
         assertEquals("UNKNOWN_ENTITY_NAME", handRow["snapshotStatus"])
         assertEquals("ADDED", handRow["outcome"])
+        // Auto-heal: VAC_938 identity resolves via cardId+DB and the play
+        // action was ADDED, so ID_ONLY/UNKNOWN_ENTITY_NAME no longer warns.
         val warnings = MctsOperatorDiagnostics.fromRootScan(node.rootActionScan)
-        assertEquals(1, warnings.size)
-        assertTrue(warnings.single().identityIncomplete)
-        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warnings.single().reasonCodes)
-        assertEquals(
-            listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
-            warnings.single().toRecord()["reasonCodes"],
-        )
-        assertTrue(warnings.single().toUiLine().contains("VAC_938"))
-        assertFalse(warnings.single().toUiLine().contains("entity-vac-938"))
+        assertTrue(warnings.isEmpty(), "resolved identity must not warn: $warnings")
 
+        val warning = MctsOperatorWarning(
+            cardKey = "entity-vac-938", cardId = "VAC_938",
+            entityId = "entity-vac-938", cardName = "未识别卡牌",
+            identityIncomplete = true,
+            reasonCodes = listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
+        )
+        assertTrue(warning.toUiLine().contains("VAC_938"))
+        assertFalse(warning.toUiLine().contains("entity-vac-938"))
         val deduper = MctsOperatorWarningDeduper()
-        assertTrue(deduper.shouldEmit(war.startTime.toString(), warnings.single()))
-        assertFalse(deduper.shouldEmit(war.startTime.toString(), warnings.single()))
-        val otherEntity = warnings.single().copy(cardKey = "entity-vac-copy")
+        assertTrue(deduper.shouldEmit(war.startTime.toString(), warning))
+        assertFalse(deduper.shouldEmit(war.startTime.toString(), warning))
+        val otherEntity = warning.copy(cardKey = "entity-vac-copy")
         assertTrue(deduper.shouldEmit(war.startTime.toString(), otherEntity))
-        assertTrue(deduper.shouldEmit("next-game", warnings.single()))
-        assertFalse(deduper.shouldEmit("next-game", warnings.single()))
+        assertTrue(deduper.shouldEmit("next-game", warning))
+        assertFalse(deduper.shouldEmit("next-game", warning))
     }
 
     @Test
-    fun `database display name does not erase incomplete authoritative hand identity`() {
-        val warning = MctsOperatorDiagnostics.fromRootScan(
+    fun `database display name heals incomplete authoritative hand identity`() {
+        val warnings = MctsOperatorDiagnostics.fromRootScan(
             listOf(
                 mapOf(
                     "kind" to "HAND_CARD",
@@ -76,12 +78,9 @@ class MctsRootDecisionTelemetryTest {
                     "snapshotStatus" to "UNKNOWN_ENTITY_NAME",
                 ),
             ),
-        ).single()
+        )
 
-        assertEquals("艾瑞达蛮兵", warning.cardName)
-        assertTrue(warning.identityIncomplete)
-        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warning.reasonCodes)
-        assertEquals(true, warning.toRecord()["identityIncomplete"])
+        assertTrue(warnings.isEmpty(), "GDB_320 resolved identity must not warn: $warnings")
     }
 
     @Test
@@ -111,10 +110,10 @@ class MctsRootDecisionTelemetryTest {
             ),
         )
 
-        assertEquals(3, warnings.size)
-        assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), warnings[0].reasonCodes)
-        assertEquals(listOf("INVALID_CARD_TYPE"), warnings[1].reasonCodes)
-        assertEquals(listOf("UNKNOWN_CARD_ID", "MISSING_CARD_ID"), warnings[2].reasonCodes)
+        // GDB_320 row heals (resolved name); invalid type + missing id warn.
+        assertEquals(2, warnings.size)
+        assertEquals(listOf("INVALID_CARD_TYPE"), warnings[0].reasonCodes)
+        assertEquals(listOf("UNKNOWN_CARD_ID", "MISSING_CARD_ID"), warnings[1].reasonCodes)
         assertFalse(warnings.any { it.cardId == "UNTRUSTED" })
     }
 
@@ -207,14 +206,10 @@ class MctsRootDecisionTelemetryTest {
             assertTrue(result.isNotEmpty())
             assertEquals("GLOBAL_TURN_PLAN", explanation?.selectionMode)
             assertEquals("LOWER_GLOBAL_PLAN_COMPARATOR_RANK", explanation?.runnerUpReasonCode)
-            val identityWarning = explanation?.operatorWarnings.orEmpty().single {
-                it.entityId == "entity-vac-938-global"
-            }
-            assertTrue(identityWarning.identityIncomplete)
-            assertEquals(listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"), identityWarning.reasonCodes)
-            assertEquals(
-                listOf("ID_ONLY", "UNKNOWN_ENTITY_NAME"),
-                identityWarning.toRecord()["reasonCodes"],
+            // Auto-heal: resolved VAC_938 identity emits no operator warning.
+            assertTrue(
+                explanation?.operatorWarnings.orEmpty()
+                    .none { it.entityId == "entity-vac-938-global" },
             )
             val replay = rootDir.walkTopDown().first { it.name == "decisions.jsonl" }.readLines()
             val summary = replay.first { it.contains("\"event\":\"root_decision_summary\"") }

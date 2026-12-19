@@ -42,6 +42,11 @@ object CardIdentityCatalog {
         "TOY_000" to "焦油泥浆怪",
         "WW_424" to "溢流熔岩",
         "EX1_015" to "工程师学徒",
+        // Dec 18, 2026 Beta logs: BE_734 was the only card-db-missing
+        // parser warning; TOY_330t12 is a generated token seen ID-only.
+        // Identity-only: neither entry grants an executable action.
+        "BE_734" to "同化软泥怪",
+        "TOY_330t12" to "奇利亚斯豪华版3000型",
     )
 
     fun lookup(cardId: String): CardIdentity? =

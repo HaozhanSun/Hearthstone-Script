@@ -27,10 +27,13 @@ class ParsedCardActionFactoryTest {
         try {
             UnknownCardCollector.configureForTests(file)
             ParsedCardActionFactory.clear()
+            // Discover battlecry stays fail-closed (no auto-heal click).
+            // GDB_303 (no-target battlecry) now auto-heals; see
+            // CardStrategyAutoHealTest.
             assertNull(
                 ParsedCardActionFactory.getOrCreate(
-                    "GDB_303",
-                    "爆炎流星",
+                    "BAR_081",
+                    "南海恶徒",
                     UnknownCardSourceZone.HAND,
                 ),
             )
