@@ -8,6 +8,7 @@ import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
+import org.junit.jupiter.api.Assumptions.assumeTrue
 import kotlin.test.AfterTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -24,6 +25,19 @@ import java.util.concurrent.atomic.AtomicReference
 class LifecycleTraceTest {
 
     private val originalRecoveryEnabled = ConfigUtil.getBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED)
+
+    /**
+     * Exact-Beta behavior (missing-game re-arm/deadline monitor) is gated on
+     * RELEASE_CHANNEL == "beta" in production. The deploy gate passes
+     * -Dbuild-channel=beta; a default build is UNKNOWN, where these tests
+     * must skip instead of failing against intentionally disabled paths.
+     */
+    private fun assumeExactBetaChannel() {
+        assumeTrue(
+            BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
+            "exact-Beta channel behavior; run with -Dbuild-channel=beta",
+        )
+    }
 
     @AfterTest
     fun restoreRecoverySetting() {
@@ -56,6 +70,7 @@ class LifecycleTraceTest {
 
     @Test
     fun startupRecoveryGenerationRearmsEvenWhenOptionalExtensionsAreDisabled() {
+        assumeExactBetaChannel()
         val now = 1_000_000L
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
         BetaScreenRecoveryService.onFeatureChanged(false)
@@ -73,6 +88,7 @@ class LifecycleTraceTest {
 
     @Test
     fun betaGenerationRearmClearsStaleOptionalStartupActivityWhenExtensionsAreDisabled() {
+        assumeExactBetaChannel()
         val now = 2_000_000L
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, true, store = false)
         BetaScreenRecoveryService.onFeatureChanged(true)
@@ -161,6 +177,7 @@ class LifecycleTraceTest {
 
     @Test
     fun lifecycleStartSchedulesTheAlwaysOnBetaFailureMonitorWithOptionalExtensionsDisabled() {
+        assumeExactBetaChannel()
         assertTrue(BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL))
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
         BetaScreenRecoveryService.onFeatureChanged(false)
@@ -226,6 +243,7 @@ class LifecycleTraceTest {
 
     @Test
     fun betaMissingGameFinalDispatchUsesAnExecutorIndependentOfScreenRecoveryPool() {
+        assumeExactBetaChannel()
         assertTrue(
             BetaScreenRecoveryService.missingGameRecoveryDispatchExecutorIsolatedForTest(),
             "the async missing-game final gate must not queue behind OCR/screen-recovery work",
@@ -351,6 +369,7 @@ class LifecycleTraceTest {
 
     @Test
     fun productionBetaHandoffArmsDeadlineAndNextGenerationCancelsTheOldOne() {
+        assumeExactBetaChannel()
         val now = System.currentTimeMillis()
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
         BetaScreenRecoveryService.onFeatureChanged(false)
@@ -393,6 +412,7 @@ class LifecycleTraceTest {
 
     @Test
     fun firstNormalBetaStartupTransportArmsDeadlineWithoutResettingOnRetries() {
+        assumeExactBetaChannel()
         val now = System.currentTimeMillis()
         val previousWorking = WorkTimeListener.working
         val previousPause = PauseStatus.isPause
@@ -448,6 +468,7 @@ class LifecycleTraceTest {
 
     @Test
     fun firstNormalBetaDeadlineSurvivesTransientUnverifiedMonitorObservation() {
+        assumeExactBetaChannel()
         val now = System.currentTimeMillis()
         val previousWorking = WorkTimeListener.working
         val previousPause = PauseStatus.isPause
@@ -762,6 +783,7 @@ class LifecycleTraceTest {
 
     @Test
     fun productionReservationKeepsCurrentTokenUntilAcceptedFinalDispatch() {
+        assumeExactBetaChannel()
         val now = System.currentTimeMillis()
         ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, false, store = false)
         BetaScreenRecoveryService.onFeatureChanged(false)
