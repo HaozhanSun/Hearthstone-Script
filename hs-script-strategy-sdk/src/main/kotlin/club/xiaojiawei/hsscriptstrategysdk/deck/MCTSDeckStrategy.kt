@@ -15,7 +15,6 @@ import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.CardAction
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
-import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptbase.util.DiagnosticLogRateLimiter
 import club.xiaojiawei.hsscriptbase.util.RandomUtil
@@ -117,7 +116,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
     }
 
     private fun observeDecisionExplanation(war: War, explanation: MctsDecisionExplanation) {
-        if (!isBetaDecisionUi()) return
+        if (!hasDecisionExplanationUi()) return
         val gameKey = war.startTime.takeIf { it > 0L }?.toString()
             ?: "war-${System.identityHashCode(war)}"
         explanation.operatorWarnings.forEach { warning ->
@@ -600,7 +599,7 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
                     ) {
                         val explanation = explanationForActualAction(applyAction, currentDecisionExplanation)
                         log.info {
-                            if (isBetaDecisionUi()) {
+                            if (hasDecisionExplanationUi()) {
                                 "MCTS_DECISION_EXPLANATION " +
                                     (explanation?.toUiLine() ?: "${MctsActionUiText.describe(applyAction)}\n备选：没有可验证的备选")
                             } else {
@@ -1374,13 +1373,13 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
             )
             if (shouldShowUserFacingExplanation(action)) {
                 val explanation = explanationForActualAction(action, currentDecisionExplanation)
-                if (isBetaDecisionUi() && explanation != null) {
+                if (hasDecisionExplanationUi() && explanation != null) {
                     log.info { "MCTS_DECISION_EXPLANATION ${explanation.toUiLine()}" }
-                } else if (!isBetaDecisionUi() && explanation != null) {
+                } else if (!hasDecisionExplanationUi() && explanation != null) {
                     log.info { "${explanation.toLegacyUiLine()}；已确认出牌=${describeAction(action)}" }
                 } else {
                     log.info {
-                        if (isBetaDecisionUi()) {
+                        if (hasDecisionExplanationUi()) {
                             "MCTS_DECISION_EXPLANATION ${MctsActionUiText.describe(action)}\n备选：没有可验证的备选"
                         } else {
                             "MCTS决策说明不可用；已确认出牌=${describeAction(action)}；原因=搜索未提供可验证的选择证据"
@@ -1578,10 +1577,12 @@ abstract class MCTSDeckStrategy : DeckStrategy() {
         )
     }
 
-    private fun isBetaDecisionUi(): Boolean = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL)
+    /** Reasoning explanations are channel-parity output, not Beta-only. */
+    private fun hasDecisionExplanationUi(): Boolean =
+        DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)
 
     private fun shouldShowUserFacingExplanation(action: Action): Boolean = when {
-        isBetaDecisionUi() -> action is PlayAction || action is AttackAction || action is PowerAction
+        hasDecisionExplanationUi() -> action is PlayAction || action is AttackAction || action is PowerAction
         else -> action is PlayAction
     }
 

@@ -1,6 +1,8 @@
 package club.xiaojiawei.hsscript.listener.log
 
 import club.xiaojiawei.hsscript.status.BetaScreenRecoveryService
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import java.nio.file.Files
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -11,11 +13,23 @@ class PowerLogListenerTest {
 
     @Test
     fun currentCreateGameBindingCancelsPreSessionMissingGameDeadline() {
+        // Root cause of the Stable failure: the pre-session missing-game
+        // deadline is an exact-Beta recovery mechanism. acceptHandoff arms
+        // it only when identityToken(RELEASE_CHANNEL) == "beta", and
+        // onCurrentGameSessionBound likewise only cancels on Beta. On
+        // Stable/RC builds no deadline is ever armed, so asserting
+        // scheduled==true was a Beta-checkout assumption, not a race.
+        // Assert the exact per-channel contract instead.
+        val exactBeta = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
         val now = System.currentTimeMillis()
         BetaScreenRecoveryService.markStartupRequested("power-log-bind-test", now)
         try {
             assertTrue(BetaScreenRecoveryService.acceptMissingGameRecoveryHandoffForTest(now))
-            assertTrue(BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest())
+            assertEquals(
+                exactBeta,
+                BetaScreenRecoveryService.missingGameRecoveryDeadlineScheduledForTest(),
+                "only exact Beta arms the pre-session missing-game deadline",
+            )
 
             PowerLogListener.observeCurrentGameTerminalEvidenceLine(
                 "D 08:00:00.000 PowerTaskList.DebugPrintPower() - CREATE_GAME",

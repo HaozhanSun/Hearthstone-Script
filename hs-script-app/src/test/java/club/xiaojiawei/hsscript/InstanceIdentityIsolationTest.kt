@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript
 
 import club.xiaojiawei.hsscript.utils.ExistingInstanceSignal
 import club.xiaojiawei.hsscript.status.DebugRunHardCapSettingPolicy
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
@@ -68,8 +69,33 @@ class InstanceIdentityIsolationTest {
         assertTrue(deploymentContract.contains("function Resolve-HsScriptProcessAssessment"))
         assertTrue(deploymentContract.contains("JVM CommandLine is blank"))
         assertTrue(deploymentContract.contains("Hearthstone process may own an active queue"))
-        val betaReleaseChannel = Files.readString(root.resolve("release-channel.json"))
-        assertTrue(betaReleaseChannel.contains("\"channel\": \"beta\""))
+        // Channel-agnostic: this suite runs on Stable (main), Beta, and RC
+        // checkouts. Assert the declared identity is internally coherent
+        // for whichever channel this checkout declares, never a fixed one.
+        val releaseChannel = Files.readString(root.resolve("release-channel.json"))
+        val declaredChannel = Regex("\"channel\"\\s*:\\s*\"([^\"]+)\"")
+            .find(releaseChannel)?.groupValues?.get(1)
+        assertTrue(
+            declaredChannel in setOf("stable", "beta", "release-candidate"),
+            "release-channel.json must declare a known channel, was $declaredChannel",
+        )
+        val declaredRuntime = Regex("\"runtimeDirectoryName\"\\s*:\\s*\"([^\"]+)\"")
+            .find(releaseChannel)?.groupValues?.get(1)
+        assertEquals(
+            BuildChannel.runtimeDirectoryName(declaredChannel),
+            declaredRuntime,
+            "runtime directory must match the declared channel identity",
+        )
+        val declaredBranch = Regex("\"branch\"\\s*:\\s*\"([^\"]+)\"")
+            .find(releaseChannel)?.groupValues?.get(1)
+        assertTrue(
+            when (declaredChannel) {
+                "stable" -> declaredBranch == "main"
+                "beta" -> declaredBranch?.startsWith("beta/") == true
+                else -> declaredBranch?.startsWith("beta/release-candidate") == true
+            },
+            "branch $declaredBranch must be coherent with channel $declaredChannel",
+        )
 
         val guardianPolicy = Files.readString(root.resolve(
             "hs-script-app/src/main/resources/bat/launcher-guardian-policy.ps1",
@@ -109,9 +135,10 @@ class InstanceIdentityIsolationTest {
         assertTrue(unsupportedAotExit >= 0 && aotExit > unsupportedAotExit,
             "intentional AOT shutdown must mark guardian STOPPED before exitProcess")
 
+        // Same coherence contract as above, re-read at the end of the test:
+        // the channel file must not drift mid-test into another identity.
         val channel = Files.readString(root.resolve("release-channel.json"))
-        assertTrue(channel.contains("\"channel\": \"beta\""))
-        assertTrue(channel.contains("\"runtimeDirectoryName\": \"Hearthstone Script Beta\""))
+        assertEquals(releaseChannel, channel)
     }
 
     @Test

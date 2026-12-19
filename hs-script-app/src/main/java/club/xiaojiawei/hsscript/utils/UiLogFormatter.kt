@@ -1,7 +1,7 @@
 package club.xiaojiawei.hsscript.utils
 
-import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsOperatorWarning
 import java.io.File
 import java.net.URI
@@ -69,7 +69,7 @@ object UiLogFormatter {
     fun isHiddenFromUi(message: String?): Boolean =
         message?.trim()?.let { raw -> hiddenUiPrefixes.any(raw::startsWith) } == true
 
-    /** Beta entries shown to the operator must request a human action. */
+    /** Noise-reduced entries shown to the operator must request a human action. */
     fun isBetaUserActionRequest(message: String?): Boolean {
         val raw = message?.trim().orEmpty()
         if (raw.isEmpty()) return false
@@ -112,7 +112,7 @@ object UiLogFormatter {
         if (raw.isEmpty()) return ""
 
         return when {
-            raw.startsWith("MCTS_DECISION_EXPLANATION ") && BuildChannel.isBetaDerived(releaseChannel) ->
+            raw.startsWith("MCTS_DECISION_EXPLANATION ") && DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(releaseChannel) ->
                 raw.removePrefix("MCTS_DECISION_EXPLANATION ").trim()
             raw.startsWith("SEASON_RANK_MONTHLY_REWARD_HUMAN_REQUIRED") ->
                 "检测到赛季奖励页面，请手动关闭后恢复脚本。"

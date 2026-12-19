@@ -28,9 +28,12 @@ class DiagnosticLogRateLimiterTest {
     }
 
     @Test
-    fun `noise reduction is enabled for Beta-derived channels`() {
+    fun `noise reduction is enabled for every release channel`() {
         assertTrue(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled("beta"))
         assertTrue(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled("release-candidate"))
-        assertFalse(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled("stable"))
+        assertTrue(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled("stable"))
+        assertTrue(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(" STABLE "))
+        assertFalse(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled("nightly"))
+        assertFalse(DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(null))
     }
 }
