@@ -60,3 +60,31 @@ The external Beta log root currently has `app`, `guardian-state.json`, and `laun
 - Keep channel runtime, external log, and artifact roots distinct. The Task Scheduler may normalize a domain-qualified principal name to a short account name; verify the principal and logon trigger by resolving both to the current account SID, reading the trigger user from exported task XML. Beta must retain its deployment-specific runtime key so one Beta installation cannot clean another's evidence.
 - Before changing roots or retention behavior, test the exact 30-day boundary, active-file skip, deletion retry, missing-root path, and reparse-point fence. Never use an unrestricted recursive delete over a channel runtime.
 - The retention hook only takes effect in an installed channel after that channel receives the new build and starts. No existing files are removed by source checkout, compile, or test execution.
+
+## Storage policy for non-diagnostic script data (2026-12-19)
+
+Every script-owned storage class is capped; nothing grows forever.
+Enforced by `diagnostic-retention.ps1` on the existing 4x/day + logon
+schedule (beta task owns shared roots; each channel prunes its own
+runtime zips). Pins always win: current deployment, newest items
+below. Unparseable versions, reparse points, implausible timestamps,
+and locked files fail closed. A 250GB per-run plan cap aborts as a
+circuit breaker. `-StorageDryRun` prints the plan without deleting.
+
+| Class | Cap |
+|---|---|
+| Runtime release zips per channel | current manifest version + 4 newest, min age 7d |
+| Rollback runtime dirs per channel | newest 2 by manifest time, min age 7d |
+| Portable-transfer dirs | newest 2 versions, min age 7d |
+| Release-bundle archive | newest 5 complete zip+jar versions, min age 14d |
+| Promotion stage dirs | 14 days |
+| Script temp DLL/LCK/TMP | 14 days, unlocked only |
+| Deployment temp | 14 days |
+| Live artifact categories | 30d age (above) + 40GB total size cap, oldest-first over 14d, unknown-states excluded from size cap |
+| Screenshots/logs/legacy diagnostics | 30 days (above) |
+| Worktree build outputs | `target/` dirs in worktrees inactive >30d; source/worktree dirs never auto-deleted |
+
+Root cause of the 2026-12-19 backfill (~172GB): every deploy left a
+release zip in the runtime root, and each rollback dir copied the
+whole root including all prior zips; portable rehearsals kept many
+full extraction copies; the release-bundle archive kept 276 versions.
