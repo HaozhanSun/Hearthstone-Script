@@ -29,6 +29,34 @@ internal object DiagnosticRetentionPolicy {
     const val PERIODIC_INTERVAL_HOURS = 6L
     const val MAX_DELETIONS_PER_RUN = 25_000
 
+    // Storage policy (2026-12-19): non-diagnostic script storage is
+    // count/age/size capped in diagnostic-retention.ps1; constants and
+    // version selection mirror here so policy cannot drift silently.
+    const val KEEP_RUNTIME_ZIPS = 5
+    const val KEEP_ROLLBACK_DIRS = 2
+    const val KEEP_PORTABLE_DIRS = 2
+    const val KEEP_RELEASE_VERSIONS = 5
+    const val STAGE_RETENTION_DAYS = 14L
+    const val ARTIFACT_SIZE_CAP_BYTES = 40L * 1024 * 1024 * 1024
+
+    private val SCRIPT_VERSION = Regex("v4\\.16\\.(\\d+)")
+
+    /** Numeric patch version; -1 = unparseable, caller must fail closed. */
+    fun scriptVersion(name: String): Int =
+        SCRIPT_VERSION.find(name)?.groupValues?.get(1)?.toIntOrNull() ?: -1
+
+    /**
+     * Versions eligible for deletion: all except the pinned current
+     * version and the newest [keep] distinct versions. Numeric sort
+     * only (v1007 > v966); unparseable entries never expire.
+     */
+    fun expiredVersions(names: Collection<String>, pinnedVersion: Int, keep: Int): Set<Int> {
+        val versions = names.map { scriptVersion(it) }.filter { it >= 0 }.toSortedSet()
+        val kept = versions.sortedDescending().take(keep).toMutableSet()
+        if (pinnedVersion >= 0) kept += pinnedVersion
+        return versions - kept
+    }
+
     private val retainedDiagnosticExtensions = setOf(
         "log", "jsonl", "png", "jpg", "jpeg", "webp", "txt", "state", "json", "csv", "tsv", "err",
     )

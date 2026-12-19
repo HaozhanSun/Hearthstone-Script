@@ -355,6 +355,26 @@ class DiagnosticRetentionTest {
         assertTrue(Files.exists(otherChannel))
     }
 
+
+    @Test
+    fun `storage policy version selection is numeric and pins current`() {
+        val names = listOf(
+            "hs-script_v4.16.966-local.zip", "hs-script_v4.16.1007-local.zip",
+            "hs-script_v4.16.999-local.zip", "hs-script_v4.16.985-local.zip",
+            "hs-script_v4.16.891-local.zip", "hs-script_v4.16.764-local.zip",
+            "unparseable.zip",
+        )
+        // keep newest 5 distinct (1007,999,985,966,891); 764 expires.
+        assertEquals(setOf(764), DiagnosticRetentionPolicy.expiredVersions(names, 1007, 5))
+        // pinned older current survives even outside newest keep window.
+        assertEquals(
+            setOf(966, 891),
+            DiagnosticRetentionPolicy.expiredVersions(names, 764, 3),
+        )
+        assertEquals(-1, DiagnosticRetentionPolicy.scriptVersion("unparseable.zip"))
+        assertEquals(1007, DiagnosticRetentionPolicy.scriptVersion("v4.16.1007"))
+    }
+
     private fun writeOld(path: Path): Path {
         Files.createDirectories(path.parent)
         Files.write(path, byteArrayOf(1, 2, 3))
