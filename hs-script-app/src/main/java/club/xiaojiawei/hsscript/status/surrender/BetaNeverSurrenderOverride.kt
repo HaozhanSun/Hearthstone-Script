@@ -2,7 +2,7 @@ package club.xiaojiawei.hsscript.status.surrender
 
 import club.xiaojiawei.hsscript.status.DebugRunLease
 
-/** Process-local Beta-only rank bypass; uncertain or stale rank evidence keeps the normal fail-closed policy. */
+/** Process-local Beta-derived rank bypass; uncertain or stale rank evidence keeps the normal fail-closed policy. */
 internal class BetaNeverSurrenderOverride(
     private val betaBuild: Boolean,
     private val neverSurrenderEnabled: () -> Boolean,
@@ -20,8 +20,8 @@ internal class BetaNeverSurrenderOverride(
 
     /**
      * This is deliberately narrower than the normal Never Surrender setting:
-     * it is valid only for the current, full-duration Beta Debug Run lease.
-     * A persisted toggle, an expired lease, or a shortened/non-Beta lease
+     * it is valid only for the current, full-duration Beta-derived Debug Run lease.
+     * A persisted toggle, an expired lease, or a shortened/non-Beta-derived lease
      * cannot relax the mandatory exact-rank policy.
      */
     fun active(nowMs: Long): Boolean = activeLease(nowMs) != null

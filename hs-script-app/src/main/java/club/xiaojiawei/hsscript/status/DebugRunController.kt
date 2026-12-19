@@ -254,9 +254,13 @@ object DebugRunController {
         }
     }
 
-    /** Hard-stop ownership is required for a Beta Never Surrender Debug Run. */
+    /** Hard-stop ownership is required for a Beta-derived Never Surrender Debug Run. */
     private fun hardCapRequired(): Boolean =
-        BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" && NeverSurrenderPolicy.enabled()
+        hardCapRequiredForChannel(BuildInfo.RELEASE_CHANNEL, NeverSurrenderPolicy.enabled())
+
+    /** Beta and RC require the hard cap; Stable never does. */
+    internal fun hardCapRequiredForChannel(channel: String?, neverSurrenderEnabled: Boolean): Boolean =
+        BuildChannel.isBetaDerived(channel) && neverSurrenderEnabled
 
     private fun armHardCap(snapshot: DebugRunLease.Snapshot, reason: String): Boolean {
         if (!hardCapRequired()) return true

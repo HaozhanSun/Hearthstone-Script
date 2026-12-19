@@ -440,9 +440,12 @@ class UiLogFormatterTest {
     }
 
     @Test
-    fun `RC and Stable retain their existing raw MCTS pane text`() {
+    fun `RC strips MCTS prefix like Beta and Stable retains raw pane text`() {
         val raw = "MCTS_DECISION_EXPLANATION MCTS决策[GLOBAL_TURN_PLAN] #1选中=打出(TEST_001:测试牌)"
-        assertEquals(raw, UiLogFormatter.format(raw, releaseChannel = "release-candidate"))
+        assertEquals(
+            raw.removePrefix("MCTS_DECISION_EXPLANATION "),
+            UiLogFormatter.format(raw, releaseChannel = "release-candidate"),
+        )
         assertEquals(raw, UiLogFormatter.format(raw, releaseChannel = "stable"))
     }
 }

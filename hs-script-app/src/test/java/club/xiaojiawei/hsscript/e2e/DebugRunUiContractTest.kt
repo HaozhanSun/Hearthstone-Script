@@ -1,9 +1,11 @@
 package club.xiaojiawei.hsscript.e2e
 
+import club.xiaojiawei.hsscript.status.DebugRunController
 import java.nio.file.Files
 import java.nio.file.Path
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 /**
@@ -290,6 +292,15 @@ class DebugRunUiContractTest {
             "ScheduleOverride.kt",
         ))
         assertTrue(Files.isRegularFile(override), "ScheduleOverride.kt must remain checked in")
+    }
+
+    @Test
+    fun `hard cap is required for beta-derived channels only`() {
+        assertTrue(DebugRunController.hardCapRequiredForChannel("beta", neverSurrenderEnabled = true))
+        assertTrue(DebugRunController.hardCapRequiredForChannel("release-candidate", neverSurrenderEnabled = true))
+        assertFalse(DebugRunController.hardCapRequiredForChannel("stable", neverSurrenderEnabled = true))
+        assertFalse(DebugRunController.hardCapRequiredForChannel("unknown", neverSurrenderEnabled = true))
+        assertFalse(DebugRunController.hardCapRequiredForChannel("release-candidate", neverSurrenderEnabled = false))
     }
 
 }

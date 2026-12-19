@@ -183,6 +183,21 @@ class NeverSurrenderPolicyTest {
         assertTrue(gameUtil.contains("NeverSurrenderPolicy.blockSurrender"))
     }
 
+    @Test
+    fun `temporary rank override is wired for beta-derived channels`() {
+        val root = repositoryRoot()
+        val surrenderPolicy = Files.readString(
+            root.resolve("hs-script-app/src/main/java/club/xiaojiawei/hsscript/status/surrender/SurrenderPolicy.kt"),
+        )
+        assertTrue(
+            surrenderPolicy.contains("betaBuild = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL)"),
+            "RC must inherit the Beta temporary rank override; Stable must not",
+        )
+        assertFalse(
+            surrenderPolicy.contains("betaBuild = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == \"beta\""),
+        )
+    }
+
     private fun repositoryRoot(): Path {
         val current = Path.of("").toAbsolutePath().normalize()
         return sequenceOf(current, current.parent)

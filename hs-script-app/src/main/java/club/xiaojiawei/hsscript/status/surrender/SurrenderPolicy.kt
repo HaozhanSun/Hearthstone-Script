@@ -154,11 +154,11 @@ object SurrenderPolicy {
 
     /**
      * A temporary rank exception exists only while the explicitly enabled,
-     * full-duration Beta Debug Run lease is live. It must not inherit a
+     * full-duration Beta-derived Debug Run lease is live. It must not inherit a
      * process-start timestamp or a persisted Never Surrender toggle.
      */
     private val betaNeverSurrenderOverride = BetaNeverSurrenderOverride(
-        betaBuild = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta",
+        betaBuild = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL),
         neverSurrenderEnabled = NeverSurrenderPolicy::enabled,
         debugRunLease = DebugRunController::snapshot,
     )
