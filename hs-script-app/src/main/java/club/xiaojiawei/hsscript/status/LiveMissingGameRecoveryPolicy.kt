@@ -11,6 +11,20 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
 
+/**
+ * Deployment IDs are "jar|hash16" in the manifest/marker/launcher, but the
+ * app sanitized the separator to "_" in guardian-state.json. Normalize the
+ * separator on both sides; jar name and hash must still match exactly.
+ */
+internal object DeploymentIdentity {
+    fun normalize(deploymentId: String?): String = deploymentId.orEmpty().replace('|', '_')
+
+    fun matches(left: String?, right: String?): Boolean {
+        val normalizedLeft = normalize(left)
+        return normalizedLeft.isNotEmpty() && normalizedLeft == normalize(right)
+    }
+}
+
 /** Reads the launcher's atomic heartbeat and rejects foreign, stale, or non-running sessions. */
 internal object GuardianRunStateReader {
     const val MAX_HEARTBEAT_AGE_MS = 30_000L
@@ -38,7 +52,7 @@ internal object GuardianRunStateReader {
         val heartbeat = Instant.parse(heartbeatText)
         val identityMatches = pid == expectedPid &&
             runCatching { Instant.parse(processStart).equals(expectedStartTime) }.getOrDefault(false) &&
-            deploymentId == expectedDeploymentId
+            DeploymentIdentity.matches(deploymentId, expectedDeploymentId)
         Snapshot(
             identityMatches = identityMatches,
             intent = root["intent"]?.jsonPrimitive?.contentOrNull ?: "UNKNOWN",

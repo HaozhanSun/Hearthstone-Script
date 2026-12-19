@@ -585,6 +585,7 @@ internal object StartupInputAuthorizationPolicy {
         seasonRankAwardChestOpenPermitValid: Boolean = false,
         seasonRankAwardRewardsContinuePermitValid: Boolean = false,
         freshDeckSelectionStartReady: Boolean = false,
+        freshDeckSelectionSelectReady: Boolean = false,
         selectedModeStartPermitValid: Boolean = false,
         betaManualTestDeckSelectionPermitValid: Boolean = false,
         betaScheduledDeckSelectionPermitValid: Boolean = false,
@@ -625,6 +626,14 @@ internal object StartupInputAuthorizationPolicy {
         // recordDeckSelectionStart already requires matching visible mode or a
         // same-window selected-mode permit when title OCR is UNKNOWN.
         freshDeckSelectionStartReady
+    } else if (action == "matchmaking.select-deck") {
+        // Deck page/slot selection precedes Start under the same fresh
+        // deck-selection capture. A pre-session client (empty Power.log)
+        // can prove Start yet never select its deck, so recovery loops
+        // forever. Only the caller's stricter foreground-verified,
+        // configured-mode select proof authorizes this; the Start-only
+        // proof above must not.
+        currentSessionReady || freshOnlineMenuReady || freshDeckSelectionSelectReady
     } else currentSessionReady || freshOnlineMenuReady ||
         (action.startsWith("startup.") && action != StartupNoticeRecoveryPolicy.DISPATCH_ACTION) ||
         (action == StartupInputReadiness.HUB_TRADITIONAL_BATTLE_ACTION &&

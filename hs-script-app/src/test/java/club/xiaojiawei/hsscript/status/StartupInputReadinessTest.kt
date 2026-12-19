@@ -84,6 +84,105 @@ class StartupInputReadinessTest {
     }
 
     @Test
+    fun `pre-session deck selection requires foreground configured-mode proof not start proof alone`() {
+        // RC regression: empty Power.log, fresh CASUAL deck-selection proof,
+        // recovery applied, then matchmaking.select-deck was blocked as
+        // startup-screen-not-confirmed on every retry.
+        assertTrue(
+            StartupInputReadiness.recordDeckSelectionStart(
+                pid = 39676,
+                hwnd = "native@0x30f70",
+                confidence = 94,
+                evidence = "deck-selection-start-control-visual",
+                expectedRunMode = "CASUAL",
+                observedRunMode = "CASUAL",
+                enabledStartButtonVisible = true,
+                modalVisible = false,
+                foregroundVerified = true,
+                now = 10_000L,
+            ),
+        )
+        val startProof = StartupInputReadiness.isDeckSelectionStartReady(39676, "native@0x30f70", 12_200L)
+        val selectProof = StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+            39676, "native@0x30f70", "CASUAL", 12_200L,
+        )
+        assertTrue(startProof)
+        assertTrue(selectProof)
+        assertTrue(
+            StartupInputAuthorizationPolicy.allows(
+                action = "matchmaking.select-deck",
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionStartReady = startProof,
+                freshDeckSelectionSelectReady = selectProof,
+            ),
+            "foreground configured-mode deck proof authorizes pre-session deck selection",
+        )
+        assertFalse(
+            StartupInputAuthorizationPolicy.allows(
+                action = "matchmaking.select-deck",
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionStartReady = startProof,
+            ),
+            "the Start-only proof alone must not authorize deck selection",
+        )
+        listOf("mouse.left", "matchmaking.start", "strategy.card.play").forEach { action ->
+            assertFalse(
+                StartupInputAuthorizationPolicy.allows(
+                    action = action,
+                    currentSessionReady = false,
+                    freshOnlineMenuReady = false,
+                    freshDeckSelectionSelectReady = selectProof,
+                ),
+                "deck select proof must not authorize $action",
+            )
+        }
+        assertFalse(
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                39676, "native@0x30f70", "WILD", 12_200L,
+            ),
+            "wrong configured mode has no select proof",
+        )
+        assertFalse(
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                999, "native@0x30f70", "CASUAL", 12_200L,
+            ),
+        )
+        assertFalse(
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                39676, "other", "CASUAL", 12_200L,
+            ),
+        )
+        assertFalse(
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                39676, "native@0x30f70", "CASUAL",
+                10_000L + StartupInputReadiness.DECK_SELECTION_START_PROOF_MAX_AGE_MS + 1,
+            ),
+            "expired deck proof has no select proof",
+        )
+        // A non-foreground capture mints Start proof but no select proof.
+        StartupInputReadiness.recordDeckSelectionStart(
+            pid = 39676,
+            hwnd = "native@0x30f70",
+            confidence = 94,
+            evidence = "deck-selection-start-control-visual",
+            expectedRunMode = "CASUAL",
+            observedRunMode = "CASUAL",
+            enabledStartButtonVisible = true,
+            modalVisible = false,
+            foregroundVerified = false,
+            now = 20_000L,
+        )
+        assertTrue(StartupInputReadiness.isDeckSelectionStartReady(39676, "native@0x30f70", 20_001L))
+        assertFalse(
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                39676, "native@0x30f70", "CASUAL", 20_001L,
+            ),
+        )
+    }
+
+    @Test
     fun `manual selector authorization requires a fresh foreground verified deck capture`() {
         StartupInputReadiness.recordDeckSelectionStart(
             pid = 901,

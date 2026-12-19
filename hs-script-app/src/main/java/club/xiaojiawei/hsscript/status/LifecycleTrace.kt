@@ -159,7 +159,11 @@ object LifecycleTrace {
             Files.createDirectories(directory)
             val target = statePath
             val temporary = directory.resolve("guardian-state.${ProcessHandle.current().pid()}.tmp")
-            val deploymentId = System.getProperty("hs.script.deployment.id", "unknown").replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            // Preserve the manifest "jar|hash16" separator: sanitizing it to
+            // "_" made guardian-state.json disagree with manifest/marker and
+            // identityMatches was always false. Readers still normalize both
+            // separators for state files written by older builds.
+            val deploymentId = System.getProperty("hs.script.deployment.id", "unknown").replace(Regex("[^A-Za-z0-9_.|-]"), "_")
             val processStart = ProcessHandle.current().info().startInstant().orElse(java.time.Instant.EPOCH)
             val json = """{"schema":3,"pid":${ProcessHandle.current().pid()},"processStartTimeUtc":"$processStart","deploymentId":"$deploymentId","releaseChannel":"${BuildInfo.RELEASE_CHANNEL}","intent":"$intent","working":$working,"paused":${PauseStatus.isPause},"pauseOrigin":"${PauseStatus.pauseOrigin}","gameAlive":${healthSnapshot?.gameAlive ?: false},"activeGame":${healthSnapshot?.activeGame ?: false},"activeMatchmaking":${healthSnapshot?.activeMatchmaking ?: false},"healthSnapshotKnown":${healthSnapshot != null},"appLogPath":"${appLogPath.toAbsolutePath().toString().replace("\\", "\\\\")}","lastAppLogWriteAtUtc":${appLogWriteAt?.let { "\"$it\"" } ?: "null"},"appLogAgeMs":${appLogAgeMs ?: "null"},"heartbeatAtUtc":"${java.time.Instant.now()}","reason":"${reason.replace(Regex("[^A-Za-z0-9_. -]"), "_")}"}"""
             DebugRunHardCapSupervisor.withGuardianStateLock(target) {
@@ -201,7 +205,8 @@ object LifecycleTrace {
         val stateStart = stringField("processStartTimeUtc")?.let { runCatching { java.time.Instant.parse(it) }.getOrNull() }
         return stringField("intent") == "STOPPED" && !stringField("hardCapRunId").isNullOrBlank() &&
             pid == processId && stateStart?.epochSecond == processStart.epochSecond &&
-            stateStart?.nano == processStart.nano && stringField("deploymentId") == deploymentId
+            stateStart?.nano == processStart.nano &&
+            DeploymentIdentity.matches(stringField("deploymentId"), deploymentId)
     }
 
     private data class GuardianHealthSnapshot(

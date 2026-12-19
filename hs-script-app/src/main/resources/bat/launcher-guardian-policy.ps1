@@ -4,6 +4,16 @@ $script:HsScriptGuardianGameStartupGraceSeconds = 120
 $script:HsScriptGuardianAlertRepeatSeconds = 300
 $script:HsScriptGuardianMaxRestartsPerHour = 3
 
+# Deployment IDs are "jar|hash16" in the manifest/marker/launcher, but the
+# app sanitized the separator to "_" when writing guardian-state.json.
+# Normalize the separator on both sides so either form matches; the jar
+# name and hash must still match exactly (case-sensitive).
+function Test-HsScriptDeploymentIdMatch {
+    param([string]$Left, [string]$Right)
+    if ([string]::IsNullOrWhiteSpace($Left) -or [string]::IsNullOrWhiteSpace($Right)) { return $false }
+    return ($Left -replace '\|', '_') -ceq ($Right -replace '\|', '_')
+}
+
 function Get-HsScriptGuardianDecision {
     param(
         [bool]$ChildAlive,
@@ -107,7 +117,7 @@ function Get-HsScriptGuardianObservation {
         [int64]$State.pid -eq [int64]$Run.Identity.ProcessId -and
         (Test-HsScriptStartTimeMatch -RecordedUtc ([string]$State.processStartTimeUtc) `
             -ObservedUtc ([string]$Run.Identity.ProcessStartTimeUtc)) -and
-        [string]$State.deploymentId -eq [string]$Run.Deployment.DeploymentId
+        (Test-HsScriptDeploymentIdMatch -Left ([string]$State.deploymentId) -Right ([string]$Run.Deployment.DeploymentId))
     $working = $false
     $releaseChannel = ''
     $appLogAge = [double]::PositiveInfinity
@@ -176,7 +186,7 @@ function Set-HsScriptExitedChildState {
     try { $marker = Get-Content -LiteralPath $MarkerPath -Raw | ConvertFrom-Json -ErrorAction Stop } catch { return $false }
     if ([int64]$marker.processId -ne [int64]$Run.Identity.ProcessId -or
         -not (Test-HsScriptStartTimeMatch -RecordedUtc ([string]$marker.processStartTimeUtc) -ObservedUtc ([string]$Run.Identity.ProcessStartTimeUtc)) -or
-        [string]$marker.deploymentId -ne [string]$Run.Deployment.DeploymentId) { return $false }
+        -not (Test-HsScriptDeploymentIdMatch -Left ([string]$marker.deploymentId) -Right ([string]$Run.Deployment.DeploymentId))) { return $false }
     $now = [DateTimeOffset]::UtcNow.ToString('o')
     $lastWrite = $null
     if ($AppLogPath -and (Test-Path -LiteralPath $AppLogPath -PathType Leaf)) {
@@ -193,7 +203,7 @@ function Set-HsScriptExitedChildState {
     try { $state = Get-Content -LiteralPath $GuardianStatePath -Raw | ConvertFrom-Json -ErrorAction Stop } catch { return $true }
     if ([int64]$state.pid -ne [int64]$Run.Identity.ProcessId -or
         -not (Test-HsScriptStartTimeMatch -RecordedUtc ([string]$state.processStartTimeUtc) -ObservedUtc ([string]$Run.Identity.ProcessStartTimeUtc)) -or
-        [string]$state.deploymentId -ne [string]$Run.Deployment.DeploymentId) { return $true }
+        -not (Test-HsScriptDeploymentIdMatch -Left ([string]$state.deploymentId) -Right ([string]$Run.Deployment.DeploymentId))) { return $true }
     $state.intent = 'STOPPED'; $state.working = $false; $state.healthSnapshotKnown = $false
     foreach ($entry in @(@('processState', 'EXITED'), @('exitCode', $ExitCode), @('terminatedAtUtc', $now), @('lastAppLogWriteAtUtc', $lastWrite), @('guardianAction', $Action), @('reason', "child-exited:$Action"))) {
         $state | Add-Member -NotePropertyName $entry[0] -NotePropertyValue $entry[1] -Force

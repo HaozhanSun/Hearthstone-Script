@@ -577,6 +577,54 @@ class ActionDispatchGateTest {
     }
 
     @Test
+    fun `pre-session deck selection passes gate only with fresh select proof`() {
+        assertTrue(
+            ActionDispatchGate.allowForState(
+                action = "matchmaking.select-deck",
+                paused = false,
+                working = true,
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionSelectReady = true,
+            ),
+            "RC/Stable pre-session deck selection must not wait for Power.log bytes",
+        )
+        assertFalse(
+            ActionDispatchGate.allowForState(
+                action = "matchmaking.select-deck",
+                paused = false,
+                working = true,
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionStartReady = true,
+            ),
+            "Start proof alone still blocks deck selection",
+        )
+        assertFalse(
+            ActionDispatchGate.allowForState(
+                action = "matchmaking.select-deck",
+                paused = true,
+                working = true,
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionSelectReady = true,
+            ),
+            "pause still blocks pre-session deck selection",
+        )
+        assertFalse(
+            ActionDispatchGate.allowForState(
+                action = "mouse.left",
+                paused = false,
+                working = true,
+                currentSessionReady = false,
+                freshOnlineMenuReady = false,
+                freshDeckSelectionSelectReady = true,
+            ),
+            "deck select proof does not authorize arbitrary input",
+        )
+    }
+
+    @Test
     fun `missing game clears stale rank state then fresh pre-mulligan decision fences gameplay`() {
         MandatoryRankSurrenderGuard.resetForTest()
         MulliganRankDispatchBarrier.resetForTest()

@@ -434,6 +434,10 @@ object ActionDispatchGate {
             StartupInputReadiness.hasSelectedTournamentModeStartPermit(
                 processId, gameWindow.toString(), DeckStrategyManager.currentRunMode?.name,
             )
+        val freshDeckSelectionSelectReady = freshDeckSelectionSelectReady(
+            action, processId, gameWindow, exactGameWindowVerified,
+            PauseStatus.isPause, WorkTimeListener.working,
+        )
         val manualDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid(
             action, processId, gameWindow, exactGameWindowVerified, currentSessionReady,
             PauseStatus.isPause, WorkTimeListener.working,
@@ -462,6 +466,7 @@ object ActionDispatchGate {
             currentSessionReady = currentSessionReady,
             freshOnlineMenuReady = freshOnlineMenuReady,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
+            freshDeckSelectionSelectReady = freshDeckSelectionSelectReady,
             selectedModeStartPermitValid = selectedModeStartPermitValid,
             betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             betaScheduledDeckSelectionPermitValid = scheduledDeckSelectionPermitValid,
@@ -532,6 +537,44 @@ object ActionDispatchGate {
                 activeMatchmaking = activeMatchmaking,
                 terminal = terminal,
             )
+    }
+
+    /**
+     * Pre-session deck page/slot selection on every channel. Beta had a
+     * scheduled-startup permit for this; RC/Stable fell through to the
+     * generic select action, which required a non-empty Power.log session
+     * that cannot exist before the first game. Require the stricter
+     * foreground-verified configured-mode deck proof plus the same
+     * active-game/queue/terminal/rank fences as the Beta permits. A stale
+     * matchmaking input intent is not fenced here: the fresh same-window
+     * deck proof already superseded it during queue reconciliation.
+     */
+    private fun freshDeckSelectionSelectReady(
+        action: String,
+        processId: Int?,
+        gameWindow: com.sun.jna.platform.win32.WinDef.HWND?,
+        exactWindowVerified: Boolean,
+        paused: Boolean,
+        working: Boolean,
+    ): Boolean {
+        if (action != "matchmaking.select-deck" || paused || !working) return false
+        val hwnd = gameWindow?.toString()
+        val expectedMode = DeckStrategyManager.currentRunMode?.name
+        return processId != null && processId > 0 && gameWindow != null && !hwnd.isNullOrBlank() &&
+            exactWindowVerified &&
+            runCatching { GameUtil.isVerifiedCurrentGameWindow(gameWindow, processId.toLong()) }
+                .getOrDefault(false) &&
+            expectedMode in StartupInputReadiness.CONFIRMABLE_TOURNAMENT_MODES &&
+            StartupInputReadiness.isForegroundVerifiedConfiguredModeDeckSelectionReady(
+                processId, hwnd, expectedMode!!,
+            ) &&
+            !WarEx.inWar && Mode.currMode != ModeEnum.GAMEPLAY && Mode.nextMode != ModeEnum.GAMEPLAY &&
+            !runCatching { GameUtil.isTerminalGameState() }.getOrDefault(true) &&
+            !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+            !LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() &&
+            !MandatoryRankSurrenderGuard.isPending() &&
+            !MandatoryRankSurrenderGuard.isTerminalCleanupPending() &&
+            MulliganRankDispatchBarrier.currentState() == MulliganRankDispatchBarrier.State.IDLE
     }
 
     private fun betaManualTestDeckSelectionPermitValid(
@@ -758,6 +801,9 @@ object ActionDispatchGate {
             StartupInputReadiness.hasSelectedTournamentModeStartPermit(
                 processId, gameWindow.toString(), DeckStrategyManager.currentRunMode?.name,
             )
+        val freshDeckSelectionSelectReady = freshDeckSelectionSelectReady(
+            action, processId, gameWindow, exactGameWindowVerified, paused, working,
+        )
         val manualDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid(
             action, processId, gameWindow, exactGameWindowVerified, currentSessionReady, paused, working,
         )
@@ -792,6 +838,7 @@ object ActionDispatchGate {
             startupQuestOverlayDismissPermitValid = StartupQuestOverlayDismissPolicy.allowedDispatchAction(action) &&
                 startupQuestOverlayDispatchScope.get() == true,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
+            freshDeckSelectionSelectReady = freshDeckSelectionSelectReady,
             selectedModeStartPermitValid = selectedModeStartPermitValid,
             betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             betaScheduledDeckSelectionPermitValid = scheduledDeckSelectionPermitValid,
@@ -805,6 +852,7 @@ object ActionDispatchGate {
                 "ACTION_BLOCKED action=$action reason=startup-screen-not-confirmed " +
                     "currentSessionReady=$currentSessionReady freshOnlineMenuReady=$freshOnlineMenuReady " +
                     "freshDeckSelectionStartReady=$freshDeckSelectionStartReady " +
+                    "freshDeckSelectionSelectReady=$freshDeckSelectionSelectReady " +
                     "selectedModeStartPermitValid=$selectedModeStartPermitValid " +
                     "modeNavigationPermitValid=$startupDeckSelectionModeNavigationReady " +
                     "dispatch=false"
@@ -840,6 +888,7 @@ object ActionDispatchGate {
             startupQuestOverlayDismissPermitValid = StartupQuestOverlayDismissPolicy.allowedDispatchAction(action) &&
                 startupQuestOverlayDispatchScope.get() == true,
             freshDeckSelectionStartReady = freshDeckSelectionStartReady,
+            freshDeckSelectionSelectReady = freshDeckSelectionSelectReady,
             betaManualTestDeckSelectionPermitValid = manualDeckSelectionPermitValid,
             betaScheduledDeckSelectionPermitValid = scheduledDeckSelectionPermitValid,
             startupDeckSelectionModeNavigationPermitValid = startupDeckSelectionModeNavigationReady,
@@ -1000,6 +1049,7 @@ object ActionDispatchGate {
         betaResultConfirmationPermitValid: Boolean = false,
         startupQuestOverlayDismissPermitValid: Boolean = false,
         freshDeckSelectionStartReady: Boolean = false,
+        freshDeckSelectionSelectReady: Boolean = false,
         selectedModeStartPermitValid: Boolean = false,
         betaManualTestDeckSelectionPermitValid: Boolean = false,
         betaScheduledDeckSelectionPermitValid: Boolean = false,
@@ -1027,6 +1077,7 @@ object ActionDispatchGate {
                 betaResultConfirmationPermitValid = betaResultConfirmationPermitValid,
                 startupQuestOverlayDismissPermitValid = startupQuestOverlayDismissPermitValid,
                 freshDeckSelectionStartReady = freshDeckSelectionStartReady,
+                freshDeckSelectionSelectReady = freshDeckSelectionSelectReady,
                 selectedModeStartPermitValid = selectedModeStartPermitValid,
                 betaManualTestDeckSelectionPermitValid = betaManualTestDeckSelectionPermitValid,
                 betaScheduledDeckSelectionPermitValid = betaScheduledDeckSelectionPermitValid,
@@ -1040,6 +1091,7 @@ object ActionDispatchGate {
                 "ACTION_BLOCKED action=$action reason=startup-screen-not-confirmed " +
                     "currentSessionReady=$currentSessionReady freshOnlineMenuReady=$freshOnlineMenuReady " +
                     "freshDeckSelectionStartReady=$freshDeckSelectionStartReady " +
+                    "freshDeckSelectionSelectReady=$freshDeckSelectionSelectReady " +
                     "selectedModeStartPermitValid=$selectedModeStartPermitValid " +
                     "dispatch=false"
             }

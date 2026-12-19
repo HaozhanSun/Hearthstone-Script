@@ -63,4 +63,27 @@ try {
     Remove-Item -LiteralPath $tempRoot -Recurse -Force
 }
 
-Write-Output 'LauncherGuardianPolicy.Tests.ps1: 14 assertions passed'
+# Deployment identity separator reconciliation: manifest/marker/launcher use
+# "jar|hash16"; older app builds wrote "jar_hash16" in guardian-state.json.
+Assert-Equal $true (Test-HsScriptDeploymentIdMatch -Left 'hs-script_v4.16.985.jar_0123456789abcdef' -Right 'hs-script_v4.16.985.jar|0123456789abcdef') 'Underscore guardian state matches pipe manifest'
+Assert-Equal $true (Test-HsScriptDeploymentIdMatch -Left 'hs-script_v4.16.985.jar|0123456789abcdef' -Right 'hs-script_v4.16.985.jar_0123456789abcdef') 'Pipe guardian state matches underscore manifest'
+Assert-Equal $true (Test-HsScriptDeploymentIdMatch -Left 'hs-script_v4.16.985.jar|0123456789abcdef' -Right 'hs-script_v4.16.985.jar|0123456789abcdef') 'Identical pipe deployment IDs match'
+Assert-Equal $false (Test-HsScriptDeploymentIdMatch -Left 'hs-script_v4.16.985.jar_0123456789abcdef' -Right 'hs-script_v4.16.985.jar|fedcba9876543210') 'Different hash still mismatches'
+Assert-Equal $false (Test-HsScriptDeploymentIdMatch -Left 'hs-script_v4.16.986.jar_0123456789abcdef' -Right 'hs-script_v4.16.985.jar|0123456789abcdef') 'Different jar still mismatches'
+Assert-Equal $false (Test-HsScriptDeploymentIdMatch -Left '' -Right 'hs-script_v4.16.985.jar|0123456789abcdef') 'Blank deployment ID never matches'
+
+$pipeRun = [pscustomobject]@{
+    Identity = [pscustomobject]@{ ProcessId = 43012; ProcessStartTimeUtc = $start }
+    Deployment = [pscustomobject]@{ DeploymentId = 'hs-script_v4.16.985.jar|0123456789abcdef' }
+}
+$underscoreState = $freshRc | Select-Object *
+$underscoreState.deploymentId = 'hs-script_v4.16.985.jar_0123456789abcdef'
+$underscoreObservation = Get-HsScriptGuardianObservation -State $underscoreState -Run $pipeRun -NowUtc $now
+Assert-Equal $true $underscoreObservation.IdentityMatches 'Guardian observation accepts underscore state vs pipe manifest'
+Assert-Equal 'HEALTHY' (Get-HsScriptLiveGuardianDecision -ChildAlive:$true -Observation $underscoreObservation -HearthstoneAlive:$true -HearthstoneMissingSeconds:0) 'Reconciled identity is not DO_NOT_RESTART_UNVERIFIED'
+$foreignState = $freshRc | Select-Object *
+$foreignState.deploymentId = 'hs-script_v4.16.985.jar_fedcba9876543210'
+$foreignObservation = Get-HsScriptGuardianObservation -State $foreignState -Run $pipeRun -NowUtc $now
+Assert-Equal $false $foreignObservation.IdentityMatches 'Foreign hash observation still unverified'
+
+Write-Output 'LauncherGuardianPolicy.Tests.ps1: 23 assertions passed'

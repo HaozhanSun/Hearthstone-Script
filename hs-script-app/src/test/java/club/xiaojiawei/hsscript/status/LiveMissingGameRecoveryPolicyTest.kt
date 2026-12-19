@@ -746,6 +746,29 @@ class LiveMissingGameRecoveryPolicyTest {
 
             val foreign = GuardianRunStateReader.read(path, 43, start, "beta-1", now)
             assertFalse(foreign!!.identityMatches)
+
+            // Separator reconciliation: manifest/marker use "jar|hash16",
+            // older app builds wrote "jar_hash16" in guardian-state.json.
+            Files.writeString(
+                path,
+                """{"pid":42,"processStartTimeUtc":"$start","deploymentId":"hs-script_v4.16.985.jar_0123456789abcdef","intent":"RUNNING","working":true,"paused":false,"heartbeatAtUtc":"$heartbeat"}""",
+            )
+            assertTrue(
+                GuardianRunStateReader.read(
+                    path, 42, start, "hs-script_v4.16.985.jar|0123456789abcdef", now,
+                )!!.identityMatches,
+                "underscore guardian state must match pipe manifest deployment ID",
+            )
+            assertFalse(
+                GuardianRunStateReader.read(
+                    path, 42, start, "hs-script_v4.16.985.jar|fedcba9876543210", now,
+                )!!.identityMatches,
+                "different hash must still mismatch",
+            )
+            assertTrue(DeploymentIdentity.matches("a.jar|0123", "a.jar_0123"))
+            assertTrue(DeploymentIdentity.matches("a.jar_0123", "a.jar|0123"))
+            assertFalse(DeploymentIdentity.matches("", "a.jar|0123"))
+            assertFalse(DeploymentIdentity.matches("a.jar|0123", "b.jar|0123"))
             val stale = GuardianRunStateReader.read(
                 path, 42, start, "beta-1", now.plusMillis(GuardianRunStateReader.MAX_HEARTBEAT_AGE_MS + 1),
             )
