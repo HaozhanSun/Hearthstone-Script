@@ -4,7 +4,7 @@ import java.util.concurrent.TimeUnit
 
 /** Synchronous, probe-local diagnostics. No timing value participates in capture decisions. */
 internal object ResultCapturePhaseTrace {
-    enum class Phase { LOCK_WAIT, FOREGROUND_SETTLE, SCREEN_CAPTURE, FOREGROUND_RELEASE, SAVE }
+    enum class Phase { LOCK_WAIT, FOREGROUND_SETTLE, SCREEN_CAPTURE, FOREGROUND_RELEASE, SAVE, AUTHORIZATION }
 
     data class Snapshot(val probeId: Long, val nanos: Map<Phase, Long>) {
         fun format(): String = Phase.entries.joinToString(" ") { phase ->
@@ -14,6 +14,7 @@ internal object ResultCapturePhaseTrace {
                 Phase.SCREEN_CAPTURE -> "screenCaptureMs"
                 Phase.FOREGROUND_RELEASE -> "foregroundReleaseMs"
                 Phase.SAVE -> "captureSaveMs"
+                Phase.AUTHORIZATION -> "captureAuthorizationMs"
             }
             "$name=${nanos[phase]?.let(TimeUnit.NANOSECONDS::toMillis)?.toString() ?: "NA"}"
         }

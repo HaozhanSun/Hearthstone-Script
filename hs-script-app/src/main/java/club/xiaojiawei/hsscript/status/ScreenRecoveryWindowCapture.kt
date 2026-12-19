@@ -25,6 +25,25 @@ internal data class AuthorizedGameWindowFrame(
     val evidence: ScreenRecoveryCaptureEvidence,
 )
 
+/**
+ * Capture-authorization dedupe: owner/process-name resolution repeats the
+ * same key many times per probe (63 grid points, every top-level window).
+ * Resolve each distinct key once, including null results; order and null
+ * keys are preserved so authorization evidence is byte-identical.
+ */
+internal object CaptureAuthorizationDedupe {
+    fun <K, V> resolveAll(keys: List<K?>, resolve: (K) -> V?): List<V?> {
+        val cache = HashMap<K, V?>()
+        return keys.map { key ->
+            when {
+                key == null -> null
+                cache.containsKey(key) -> cache[key]
+                else -> resolve(key).also { cache[key] = it }
+            }
+        }
+    }
+}
+
 /** Captures only the current game's client rectangle and rejects foreign pixels/occlusion. */
 internal object ScreenRecoveryWindowCapture {
     private const val GA_ROOT = WinUser.GA_ROOT
@@ -49,8 +68,12 @@ internal object ScreenRecoveryWindowCapture {
         if (hwnd == null || !User32.INSTANCE.IsWindow(hwnd) || !User32.INSTANCE.IsWindowVisible(hwnd)) {
             return reject("game-window-missing-or-hidden", hwnd)
         }
+        val authorizationStarted = ResultCapturePhaseTrace.start()
         val targetWindowVisibleBefore = User32.INSTANCE.IsWindowVisible(hwnd)
-        if (!GameUtil.isAliveOfGame() || !GameUtil.isVerifiedCurrentGameWindow(hwnd)) {
+        // One verified-window result feeds both the gate below and the
+        // session-readiness check; it was previously resolved twice.
+        val gameWindowVerified = GameUtil.isAliveOfGame() && GameUtil.isVerifiedCurrentGameWindow(hwnd)
+        if (!gameWindowVerified) {
             return reject("current-game-window-unverified", hwnd)
         }
 
@@ -62,7 +85,7 @@ internal object ScreenRecoveryWindowCapture {
         val attachedPowerLog = PowerLogListener.logFile
         val currentPowerLog = GameUtil.getLatestLogDir()?.resolve(GAME_WAR_LOG_NAME)
         val currentPowerLogReady = CurrentGameScreenReadinessPolicy.isReady(
-            gameWindowVerified = GameUtil.isVerifiedCurrentGameWindow(hwnd),
+            gameWindowVerified = gameWindowVerified,
             attachedPowerLogPath = attachedPowerLog?.path(),
             currentSessionPowerLogPath = currentPowerLog?.absolutePath,
             powerLogLength = attachedPowerLog?.length() ?: 0L,
@@ -120,6 +143,7 @@ internal object ScreenRecoveryWindowCapture {
 
         val foregroundBefore = identity(User32.INSTANCE.GetForegroundWindow())
         val ownersBefore = sampleVisibleOwners(clientBounds)
+        ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.AUTHORIZATION, authorizationStarted)
         val image = runCatching {
             runCaptureIfForeignSurfaceClear(hwnd, foreignSurfaceReason) {
                 ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.SCREEN_CAPTURE) {
@@ -133,6 +157,7 @@ internal object ScreenRecoveryWindowCapture {
             }
             return null
         } ?: return null
+        val authorizationAfterStarted = ResultCapturePhaseTrace.start()
         val ownersAfter = sampleVisibleOwners(clientBounds)
         val foregroundAfter = identity(User32.INSTANCE.GetForegroundWindow())
         val currentPidAfter = GameUtil.findGameProcessIdForDiagnostics()
@@ -174,6 +199,7 @@ internal object ScreenRecoveryWindowCapture {
             targetWindowVisibleAfter = targetWindowVisibleAfter,
         )
         val reason = ScreenRecoveryCaptureAuthority.failureReason(evidence)
+        ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.AUTHORIZATION, authorizationAfterStarted)
         log.info {
             "GAME_WINDOW_PIXEL_AUTHORITY hwnd=$hwnd targetPid=${target.processId} " +
                 "clientBounds=$clientBounds source=robot-client-window image=${image.width}x${image.height} " +
@@ -244,13 +270,18 @@ internal object ScreenRecoveryWindowCapture {
         Rectangle(topLeft.x, topLeft.y, width, height)
     }.getOrNull()
 
-    private fun sampleVisibleOwners(bounds: Rectangle): List<CapturedWindowIdentity?> =
-        ScreenRecoveryCaptureAuthority.samplePoints(bounds).map { point ->
-            val hit = runCatching {
+    private fun sampleVisibleOwners(bounds: Rectangle): List<CapturedWindowIdentity?> {
+        val hits = ScreenRecoveryCaptureAuthority.samplePoints(bounds).map { point ->
+            runCatching {
                 CaptureUser32.INSTANCE.WindowFromPoint(WinDef.POINT.ByValue(point.x, point.y))
             }.getOrNull()
-            identity(hit)
         }
+        // Most grid points hit the same window; resolve its root/PID once.
+        val hitByKey = hits.filterNotNull().associateBy { Pointer.nativeValue(it.pointer) }
+        return CaptureAuthorizationDedupe.resolveAll(
+            hits.map { hit -> hit?.let { Pointer.nativeValue(it.pointer) } },
+        ) { key -> identity(hitByKey[key]) }
+    }
 
     private fun detectForeignFullscreenSurface(
         target: CapturedWindowIdentity,
@@ -264,7 +295,13 @@ internal object ScreenRecoveryWindowCapture {
         }
         if (!fillsDisplay) return null
 
-        val surfaces = mutableListOf<VisibleWindowSurface>()
+        data class RawSurface(
+            val rootWindow: Long,
+            val processId: Int,
+            val bounds: Rectangle,
+            val enumerationOrder: Int,
+        )
+        val rawSurfaces = mutableListOf<RawSurface>()
         var order = 0
         val enumerated = runCatching {
             User32.INSTANCE.EnumWindows(WinUser.WNDENUMPROC { candidate, _ ->
@@ -275,18 +312,9 @@ internal object ScreenRecoveryWindowCapture {
                 if (!User32.INSTANCE.IsWindowVisible(root) || !User32.INSTANCE.GetWindowRect(root, rect)) {
                     return@WNDENUMPROC true
                 }
-                val processName = runCatching {
-                    ProcessHandle.of(candidateIdentity.processId.toLong())
-                        .filter { it.isAlive }
-                        .flatMap { it.info().command() }
-                        .map { File(it).name }
-                        .orElse(null)
-                }.getOrNull()
-                surfaces += VisibleWindowSurface(
+                rawSurfaces += RawSurface(
                     rootWindow = candidateIdentity.rootWindow,
                     processId = candidateIdentity.processId,
-                    processName = processName,
-                    visible = true,
                     bounds = Rectangle(
                         rect.left,
                         rect.top,
@@ -298,6 +326,27 @@ internal object ScreenRecoveryWindowCapture {
                 true
             }, null)
         }.getOrDefault(false)
+        // ProcessHandle command lookup is the expensive part and repeats per
+        // window; resolve each distinct PID once.
+        val processNames = CaptureAuthorizationDedupe.resolveAll(rawSurfaces.map { it.processId }) { pid ->
+            runCatching {
+                ProcessHandle.of(pid.toLong())
+                    .filter { it.isAlive }
+                    .flatMap { it.info().command() }
+                    .map { File(it).name }
+                    .orElse(null)
+            }.getOrNull()
+        }
+        val surfaces = rawSurfaces.mapIndexed { index, raw ->
+            VisibleWindowSurface(
+                rootWindow = raw.rootWindow,
+                processId = raw.processId,
+                processName = processNames[index],
+                visible = true,
+                bounds = raw.bounds,
+                enumerationOrder = raw.enumerationOrder,
+            )
+        }
         if (!enumerated) return "top-level-surface-enumeration-failed"
         return foreignFullscreenSurfaceReason(
             target = target,

@@ -42,6 +42,18 @@ class ResultCapturePhaseTraceTest {
     }
 
     @Test
+    fun `authorization phase is reported and accumulates across segments`() {
+        val (_, trace) = ResultCapturePhaseTrace.probe(4L) {
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.AUTHORIZATION) { Unit }
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.AUTHORIZATION) { Unit }
+        }
+        assertTrue(trace.nanos.containsKey(ResultCapturePhaseTrace.Phase.AUTHORIZATION))
+        assertTrue(trace.format().contains("captureAuthorizationMs="))
+        val (_, unmeasured) = ResultCapturePhaseTrace.probe(5L) { Unit }
+        assertTrue(unmeasured.format().contains("captureAuthorizationMs=NA"))
+    }
+
+    @Test
     fun `repeated phases accumulate within one probe only`() {
         val (_, trace) = ResultCapturePhaseTrace.probe(3L) {
             repeat(2) { ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.SAVE) { Unit } }
