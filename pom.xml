@@ -4,7 +4,7 @@
 
     <groupId>com.github.xjw580.Hearthstone-Script</groupId>
     <artifactId>hs-script</artifactId>
-    <version>v4.16.983-local-20261218-144132PST</version>
+    <version>v4.16.989-local-20261218-221633PST</version>
     <packaging>pom</packaging>
 
     <name>Hearthstone-Script</name>
