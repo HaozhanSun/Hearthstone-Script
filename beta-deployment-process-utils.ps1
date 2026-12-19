@@ -229,8 +229,8 @@ function Stop-ManagedHsScriptProcesses(
     [scriptblock]$StopProcess = { param($ProcessId) Stop-Process -Id ([int]$ProcessId) -Force -ErrorAction Stop }
 ) {
     $root = Get-HsScriptCanonicalRuntimeRoot $RuntimeRoot
-    if ((Split-Path -Leaf $root) -cne 'Hearthstone Script Beta') {
-        throw "Beta process stop refuses a non-Beta runtime root: $root"
+    if ((Split-Path -Leaf $root) -notin @('Hearthstone Script Beta', 'Hearthstone Script Release Candidate', 'Hearthstone Script')) {
+        throw "Managed process stop refuses an unknown runtime root: $root"
     }
 
     $processes = @(& $GetProcessRecords)
