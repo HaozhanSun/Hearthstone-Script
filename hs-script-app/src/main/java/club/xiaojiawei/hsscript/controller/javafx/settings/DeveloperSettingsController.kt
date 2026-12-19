@@ -24,7 +24,8 @@ import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.util.isFalse
 import club.xiaojiawei.hsscriptbase.util.isTrue
-import club.xiaojiawei.hsscriptcardsdk.config.DBConfig.CARD_DB_NAME
+import club.xiaojiawei.hsscriptcardsdk.config.DBConfig
+import club.xiaojiawei.hsscriptcardsdk.util.CardDatabaseAutoUpdater
 import javafx.animation.KeyFrame
 import javafx.animation.KeyValue
 import javafx.animation.Timeline
@@ -272,29 +273,11 @@ class DeveloperSettingsController : Initializable, StageHook {
     }
 
     @FXML
-    @Suppress("DEPRECATION")
     protected fun updateCardDB(actionEvent: ActionEvent) {
-        SystemUtil.getExeFilePath(HS_CARD_UTIL_FILE)?.let { exeFile ->
-            var proxyPath = ""
-            if (ConfigUtil.getBoolean(ConfigEnum.USE_PROXY)) {
-                NetUtil.getSystemProxy()?.let { proxy ->
-                    proxyPath = proxy.address().toString().removePrefix("/")
-                }
-            }
-            go {
-                Runtime.getRuntime()
-                    .exec(
-                        "cmd /c start ${exeFile.absolutePath} --proxyAddress=$proxyPath --dbPath=${
-                            Path.of(
-                                ROOT_PATH,
-                                CARD_DB_NAME
-                            )
-                        }"
-                    )
-            }
-        } ?: let {
-            log.error { "找不到${HS_CARD_UTIL_FILE.name}" }
-        }
+        // Automatic updater (startup + daily); this button only forces a check now.
+        val proxy = if (ConfigUtil.getBoolean(ConfigEnum.USE_PROXY)) NetUtil.getSystemProxy() else null
+        CardDatabaseAutoUpdater.checkAsync(DBConfig.cardDBPath, proxy)
+        log.info { "CARD_DB_AUTO_UPDATE force check requested from developer settings" }
     }
 
     @FXML

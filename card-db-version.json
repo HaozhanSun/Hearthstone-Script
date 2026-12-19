@@ -1,0 +1,11 @@
+{
+  "source": "https://api.hearthstonejson.com/v1/latest/zhCN/cards.json",
+  "locale": "zhCN",
+  "etag": "\"2030b4fa8e3869450949ce9caf76f1eb-2\"",
+  "lastModified": "Tue, 15 Dec 2026 20:41:19 GMT",
+  "upstreamSha256": "71623ae5469a21917bec06dbbc5acdfbaf09f6f52a33bfd1bc790deb06909e9c",
+  "upstreamCount": 36803,
+  "totalCount": 36932,
+  "retainedLegacyCount": 129,
+  "refreshedAt": "2026-12-19"
+}

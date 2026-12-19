@@ -33,6 +33,8 @@ import club.xiaojiawei.hsscriptbase.const.SoftRunMode
 import club.xiaojiawei.hsscriptbase.util.isFalse
 import club.xiaojiawei.hsscriptbase.util.isTrue
 import club.xiaojiawei.hsscriptcardsdk.CardAction
+import club.xiaojiawei.hsscriptcardsdk.config.DBConfig
+import club.xiaojiawei.hsscriptcardsdk.util.CardDatabaseAutoUpdater
 import com.sun.jna.Memory
 import com.sun.jna.WString
 import javafx.application.Application
@@ -244,6 +246,18 @@ class MainApplication : Application() {
         // The isolated E2E runner may pre-arm DebugRun before the first
         // WorkTimeListener poll.  Normal launches remain unchanged.
         DebugRunController.prearmBeforeScheduleChecks()
+        // Card DB: startup + daily automatic check (HearthstoneJSON zhCN),
+        // validated atomic swap, old DB kept on any failure. No manual update.
+        // Started before launchService so a staged pending DB applies first.
+        runCatching {
+            val primaryDb = java.nio.file.Path.of(ROOT_PATH, DBConfig.CARD_DB_NAME)
+            val dbPath = if (java.nio.file.Files.isRegularFile(primaryDb) ||
+                java.nio.file.Files.isRegularFile(primaryDb.resolveSibling(DBConfig.CARD_DB_NAME + ".pending"))
+            ) primaryDb else DBConfig.cardDBPath
+            CardDatabaseAutoUpdater.start(dbPath) {
+                if (ConfigUtil.getBoolean(ConfigEnum.USE_PROXY)) NetUtil.getSystemProxy() else null
+            }
+        }.onFailure { log.error(it) { "CARD_DB_AUTO_UPDATE start failed" } }
         launchService()
         LifecycleTrace.start()
         DiagnosticRetentionService.start()
