@@ -83,6 +83,12 @@ internal class DiagnosticRetentionCleaner(
                 }
                 Files.walkFileTree(normalizedRoot, object : SimpleFileVisitor<Path>() {
                     override fun preVisitDirectory(dir: Path, attrs: BasicFileAttributes): FileVisitResult {
+                        if (dir != normalizedRoot &&
+                            root.scope == DiagnosticRootScope.DESKTOP_CAPTURE_TREE
+                        ) {
+                            // Direct children only; never walk sibling channels.
+                            return FileVisitResult.SKIP_SUBTREE
+                        }
                         if (dir != normalizedRoot && isReparsePoint(dir)) {
                             result.skippedReparse++
                             return FileVisitResult.SKIP_SUBTREE
@@ -106,7 +112,17 @@ internal class DiagnosticRetentionCleaner(
                             result.skippedActiveOrLocked++
                             return FileVisitResult.CONTINUE
                         }
+                        // Content-age semantics with fail-closed timestamp
+                        // guard: implausible/future times never expire.
                         val modified = attrs.lastModifiedTime().toInstant()
+                        val created = attrs.creationTime().toInstant()
+                        val plausibleEpoch = Instant.parse("2000-01-01T00:00:00Z")
+                        if (modified.isBefore(plausibleEpoch) || created.isBefore(plausibleEpoch) ||
+                            modified.isAfter(cutoff.plusSeconds(31L * 24 * 3600))
+                        ) {
+                            result.retainedFresh++
+                            return FileVisitResult.CONTINUE
+                        }
                         if (!DiagnosticRetentionPolicy.isExpired(modified, cutoff)) {
                             result.retainedFresh++
                             return FileVisitResult.CONTINUE
@@ -195,8 +211,12 @@ object DiagnosticRetentionService {
             ?.takeIf(String::isNotBlank)?.let(Path::of)
             ?: if (Platform.isWindows()) Path.of("D:\\HearthstoneScriptArchives") else null
         val sharedGameLogRoot = if (Platform.isWindows()) Path.of("D:\\Hearthstone\\Logs") else null
+        val legacyDiagnosticsRoot = System.getProperty("hs.script.legacy-diagnostics-root")
+            ?.takeIf(String::isNotBlank)?.let(Path::of)
+            ?: if (Platform.isWindows()) Path.of("D:\\Workspace\\HearthstoneDiagnostics") else null
         val roots = DiagnosticRetentionPolicy.rootsForChannel(
             channel, runtime, logDirectory, artifactRoot, betaRuntimeLogRoot, sharedGameLogRoot,
+            legacyDiagnosticsRoot,
         ) + DiagnosticRetentionPolicy.archiveRootsForChannel(channel, archiveRoot)
         val externalLogRoot = logDirectory.parent
         val active = buildSet {

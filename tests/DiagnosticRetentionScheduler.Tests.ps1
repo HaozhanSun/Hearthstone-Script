@@ -151,6 +151,36 @@ try {
     Assert-True (Test-Path -LiteralPath $archiveFresh) 'fresh preservation archive diagnostics remain'
     Assert-True (Test-Path -LiteralPath $archiveForbidden) 'preservation archive config data remains outside the allowlist'
     Assert-True (Test-Path -LiteralPath $archiveOtherChannel) 'Stable cleanup does not scan Release Candidate archive roots'
+    Assert-True ($sourceText -match 'desktop-capture' -and $sourceText -match 'beta-window') 'loose desktop/beta-window captures have an exact direct-child scope'
+    $betaRuntime = Join-Path $tempRoot 'Hearthstone Script Beta'
+    New-Item -ItemType Directory -Path $betaRuntime -Force | Out-Null
+    [ordered]@{ releaseChannel = 'beta'; runtimeDirectoryName = 'Hearthstone Script Beta' } | ConvertTo-Json |
+        Set-Content -LiteralPath (Join-Path $betaRuntime 'deployment-manifest.json') -Encoding UTF8
+    $legacyRoot = Join-Path $tempRoot 'HearthstoneDiagnostics'
+    $legacyOldPng = Join-Path $legacyRoot 'Artifacts\Beta\hash\unknown-states\old.png'
+    $legacyFreshPng = Join-Path $legacyRoot 'Artifacts\Beta\hash\unknown-states\fresh.png'
+    $legacyOldTxt = Join-Path $legacyRoot 'Artifacts\Beta\hash\notes.txt'
+    $legacyOldLog = Join-Path $legacyRoot 'Logs\Beta\hash\runtime-log\old.log'
+    $legacyManifest = Join-Path $legacyRoot 'migration-verification.csv'
+    $legacyZeroPng = Join-Path $legacyRoot 'Artifacts\Beta\hash\mcts-replay\zero-time.png'
+    foreach ($path in @($legacyOldPng, $legacyFreshPng, $legacyOldTxt, $legacyOldLog, $legacyManifest, $legacyZeroPng)) {
+        New-Item -ItemType Directory -Path (Split-Path -Parent $path) -Force | Out-Null
+        [System.IO.File]::WriteAllText($path, 'legacy fixture')
+    }
+    foreach ($path in @($legacyOldPng, $legacyOldTxt, $legacyOldLog, $legacyManifest)) {
+        [System.IO.File]::SetLastWriteTimeUtc($path, $now.AddDays(-31))
+    }
+    [System.IO.File]::SetLastWriteTimeUtc($legacyFreshPng, $now.AddDays(-1))
+    [System.IO.File]::SetLastWriteTimeUtc($legacyZeroPng, [datetime]::FromFileTimeUtc(0))
+    $null = & $source -Channel stable -RuntimeRoot $runtimeRoot -NowUtc ($now.AddMinutes(2)) -LegacyDiagnosticsRoot $legacyRoot
+    Assert-True (Test-Path -LiteralPath $legacyOldPng) 'legacy diagnostics cleanup is beta-gated, stable does not scan it'
+    $null = & $source -Channel beta -RuntimeRoot $betaRuntime -NowUtc ($now.AddMinutes(2)) -LegacyDiagnosticsRoot $legacyRoot
+    Assert-True (-not (Test-Path -LiteralPath $legacyOldPng)) 'expired legacy screenshots expire after 30 days'
+    Assert-True (-not (Test-Path -LiteralPath $legacyOldLog)) 'expired legacy logs expire after 30 days'
+    Assert-True (Test-Path -LiteralPath $legacyFreshPng) 'fresh legacy screenshots remain'
+    Assert-True (Test-Path -LiteralPath $legacyOldTxt) 'legacy scope admits images/logs only, not text/state files'
+    Assert-True (Test-Path -LiteralPath $legacyManifest) 'legacy root migration manifests are never scanned'
+    Assert-True (Test-Path -LiteralPath $legacyZeroPng) 'implausible zero timestamps fail closed and are retained'
     $longLines = [string[]]@(1..140 | ForEach-Object { 'X' * 2048 })
     [System.IO.File]::WriteAllLines($summaryPath, $longLines, [System.Text.UTF8Encoding]::new($false))
     $null = & $source -Channel stable -RuntimeRoot $runtimeRoot -NowUtc ($now.AddMinutes(1))
