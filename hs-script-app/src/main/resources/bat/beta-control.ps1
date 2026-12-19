@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')][string]$Operation,
+    [Parameter(Mandatory)][ValidateSet('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete','StatsSnapshot','RestoreStats','UpdateStatus','DownloadUpdate','LaunchGame','LaunchPlatform','InjectGame','InjectStatus','CardGroupList','CardGroupGet','CardGroupCreate','CardGroupUpdate','CardGroupDelete','CardGroupCopy','CardGroupImport','CardGroupExport','PluginList','PluginSetEnabled','PluginControlList','PluginControlInvoke')][string]$Operation,
     [ValidateSet('stable','beta','release-candidate','rc')][string]$Channel = 'beta',
     [Parameter(Mandatory)][ValidateRange(1,2147483647)][int]$ProcessId,
     [Parameter(Mandatory)][string]$DeploymentId,
@@ -36,6 +36,14 @@ param(
     [ValidateSet('','summary','filter','both')][string]$StatsMode = '',
     [ValidateRange(-1,31)][int]$CopyFromRuleIndex = -1,
     [ValidateSet('','true','false')][string]$ClearWeekdays = '',
+    [string]$GroupName = '',
+    [string]$NewGroupName = '',
+    [string]$PluginId = '',
+    [ValidateRange(-1,255)][int]$ControlIndex = -1,
+    [ValidateSet('','true','false')][string]$ControlValue = '',
+    [string]$CardsJson = '',
+    [string]$BackupJsonB64 = '',
+    [ValidateSet('','true','false')][string]$Overwrite = '',
     [string]$RuntimeRoot = $PSScriptRoot,
     [ValidateRange(1,30)][int]$TimeoutSeconds = 10
 )
@@ -49,15 +57,16 @@ $null = Assert-HsPidMarker -Identity $identity -ProcessId $ProcessId
 $requestId = [guid]::NewGuid().ToString('N')
 $requestPath = Join-Path $root 'beta-control.request'; $responsePath = Join-Path $root 'beta-control.response'; $lockPath = Join-Path $root 'beta-control.lock'
 if (Test-Path -LiteralPath $requestPath -PathType Leaf) { throw 'Control request slot is busy.' }
-$op = @{ GetState='GET_STATE'; Start='START'; Pause='PAUSE'; Select='SELECT'; SaveDefaultDeck='SAVE_DEFAULT_DECK'; SetAutoStart='SET_AUTO_START'; SetDebugRun='SET_DEBUG_RUN'; SetScheduleRule='SET_SCHEDULE_RULE'; SetSchedulePriority='SET_SCHEDULE_PRIORITY'; ShowLog='SHOW_LOG'; HideLog='HIDE_LOG'; OpenSettings='OPEN_SETTINGS'; OpenStatistics='OPEN_STATISTICS'; OpenTimeSettings='OPEN_TIME_SETTINGS'; Resume='RESUME'; CheckUpdate='CHECK_UPDATE'; ResetStats='RESET_STATS'; OpenVersion='OPEN_VERSION'; ClearLog='CLEAR_LOG'; OpenSettingsTab='OPEN_SETTINGS_TAB'; GetConfig='GET_CONFIG'; SetConfig='SET_CONFIG'; Statistics='STATISTICS'; TimePresetList='TIME_PRESET_LIST'; TimePresetCreate='TIME_PRESET_CREATE'; TimePresetUpdate='TIME_PRESET_UPDATE'; TimePresetDelete='TIME_PRESET_DELETE'; TimeRuleList='TIME_RULE_LIST'; TimeRuleCreate='TIME_RULE_CREATE'; TimeRuleUpdate='TIME_RULE_UPDATE'; TimeRuleDelete='TIME_RULE_DELETE' }[$Operation]
+$op = @{ GetState='GET_STATE'; Start='START'; Pause='PAUSE'; Select='SELECT'; SaveDefaultDeck='SAVE_DEFAULT_DECK'; SetAutoStart='SET_AUTO_START'; SetDebugRun='SET_DEBUG_RUN'; SetScheduleRule='SET_SCHEDULE_RULE'; SetSchedulePriority='SET_SCHEDULE_PRIORITY'; ShowLog='SHOW_LOG'; HideLog='HIDE_LOG'; OpenSettings='OPEN_SETTINGS'; OpenStatistics='OPEN_STATISTICS'; OpenTimeSettings='OPEN_TIME_SETTINGS'; Resume='RESUME'; CheckUpdate='CHECK_UPDATE'; ResetStats='RESET_STATS'; OpenVersion='OPEN_VERSION'; ClearLog='CLEAR_LOG'; OpenSettingsTab='OPEN_SETTINGS_TAB'; GetConfig='GET_CONFIG'; SetConfig='SET_CONFIG'; Statistics='STATISTICS'; TimePresetList='TIME_PRESET_LIST'; TimePresetCreate='TIME_PRESET_CREATE'; TimePresetUpdate='TIME_PRESET_UPDATE'; TimePresetDelete='TIME_PRESET_DELETE'; TimeRuleList='TIME_RULE_LIST'; TimeRuleCreate='TIME_RULE_CREATE'; TimeRuleUpdate='TIME_RULE_UPDATE'; TimeRuleDelete='TIME_RULE_DELETE'; StatsSnapshot='STATS_SNAPSHOT'; RestoreStats='RESTORE_STATS'; UpdateStatus='UPDATE_STATUS'; DownloadUpdate='DOWNLOAD_UPDATE'; LaunchGame='LAUNCH_GAME'; LaunchPlatform='LAUNCH_PLATFORM'; InjectGame='INJECT_GAME'; InjectStatus='INJECT_STATUS'; CardGroupList='CARD_GROUP_LIST'; CardGroupGet='CARD_GROUP_GET'; CardGroupCreate='CARD_GROUP_CREATE'; CardGroupUpdate='CARD_GROUP_UPDATE'; CardGroupDelete='CARD_GROUP_DELETE'; CardGroupCopy='CARD_GROUP_COPY'; CardGroupImport='CARD_GROUP_IMPORT'; CardGroupExport='CARD_GROUP_EXPORT'; PluginList='PLUGIN_LIST'; PluginSetEnabled='PLUGIN_SET_ENABLED'; PluginControlList='PLUGIN_CONTROL_LIST'; PluginControlInvoke='PLUGIN_CONTROL_INVOKE' }[$Operation]
 if ($Operation -in @('Select','SaveDefaultDeck','SetScheduleRule') -and [string]::IsNullOrWhiteSpace($StrategyId) -and $Operation -ne 'SetScheduleRule') { throw "$Operation requires -StrategyId." }
 if ($Operation -eq 'SetDebugRun' -and $Enabled -eq 'true' -and $Minutes -le 0) { throw 'Enabling Debug Run requires bounded -Minutes 1..30.' }
 if ($Operation -eq 'SetScheduleRule' -and ($RuleIndex -lt 0 -or [string]::IsNullOrWhiteSpace($PresetId) -or [string]::IsNullOrWhiteSpace($ExpectedRuleToken) -or [string]::IsNullOrWhiteSpace($RunMode) -or [string]::IsNullOrWhiteSpace($StrategyId) -or [string]::IsNullOrWhiteSpace($StartTime) -or [string]::IsNullOrWhiteSpace($EndTime) -or [string]::IsNullOrWhiteSpace($Enabled))) { throw 'SetScheduleRule requires the FULL rule from one GetState snapshot: preset, rule index, CAS token, runMode, strategyId, startTime, endTime, enabled (partial rules rejected).' }
-if ($Operation -eq 'ResetStats' -and -not $Confirm) { throw 'ResetStats requires -Confirm.' }
+$confirmOps = @('ResetStats','RestoreStats','DownloadUpdate','LaunchGame','LaunchPlatform','InjectGame','CardGroupUpdate','CardGroupDelete','CardGroupImport','PluginSetEnabled','PluginControlInvoke')
+if ($Operation -in $confirmOps -and -not $Confirm) { throw "$Operation requires -Confirm (destructive/fenced operation)." }
 if ($Operation -eq 'SaveDefaultDeck' -and $DeckSlot -le 0) { throw 'SaveDefaultDeck requires -DeckSlot 1..9.' }
-$safeUiOps = @('GetState','Pause','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','Statistics','TimePresetList','TimeRuleList')
+$safeUiOps = @('GetState','Pause','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','Statistics','TimePresetList','TimeRuleList','StatsSnapshot','UpdateStatus','InjectStatus','CardGroupList','CardGroupGet','CardGroupExport','PluginList','PluginControlList')
 if ($Operation -notin $safeUiOps -and [string]::IsNullOrWhiteSpace($ExpectedStateToken)) { throw "$Operation requires -ExpectedStateToken from a single fresh GetState snapshot (stale/missing token rejected)." }
-$genericOps = @('Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')
+$genericOps = @('Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete','StatsSnapshot','RestoreStats','UpdateStatus','DownloadUpdate','LaunchGame','LaunchPlatform','InjectGame','InjectStatus','CardGroupList','CardGroupGet','CardGroupCreate','CardGroupUpdate','CardGroupDelete','CardGroupCopy','CardGroupImport','CardGroupExport','PluginList','PluginSetEnabled','PluginControlList','PluginControlInvoke')
 if ($ParamsJsonB64 -and $ParamsJsonB64 -notmatch '^[A-Za-z0-9+/=]+$') { throw 'ParamsJsonB64 must be base64 JSON.' }
 if (-not $ParamsJsonB64) {
     if ($Operation -eq 'OpenSettingsTab' -and [string]::IsNullOrWhiteSpace($SettingsTab)) { throw 'OpenSettingsTab requires -SettingsTab (or -ParamsJsonB64).' }
@@ -68,6 +77,11 @@ if (-not $ParamsJsonB64) {
     if ($Operation -eq 'TimePresetUpdate' -and $DayIndex -lt 0 -and [string]::IsNullOrWhiteSpace($PresetId)) { throw 'TimePresetUpdate requires -PresetId, or -DayIndex 0..6 for weekday assignment (omit -PresetId to clear).' }
     if ($Operation -in @('TimeRuleUpdate','TimeRuleDelete') -and ($RuleIndex -lt 0 -or [string]::IsNullOrWhiteSpace($ExpectedRuleToken))) { throw "$Operation requires -RuleIndex and -ExpectedRuleToken (CAS)." }
     if ($Operation -eq 'TimeRuleCreate' -and $CopyFromRuleIndex -ge 0 -and [string]::IsNullOrWhiteSpace($ExpectedRuleToken)) { throw 'TimeRuleCreate copy form requires -ExpectedRuleToken (CAS).' }
+    if ($Operation -in @('CardGroupGet','CardGroupCreate','CardGroupUpdate','CardGroupDelete','CardGroupCopy','CardGroupImport','CardGroupExport') -and [string]::IsNullOrWhiteSpace($GroupName)) { throw "$Operation requires -GroupName." }
+    if ($Operation -eq 'CardGroupCopy' -and [string]::IsNullOrWhiteSpace($NewGroupName)) { throw 'CardGroupCopy requires -NewGroupName.' }
+    if ($Operation -in @('PluginSetEnabled','PluginControlList','PluginControlInvoke') -and [string]::IsNullOrWhiteSpace($PluginId)) { throw "$Operation requires -PluginId." }
+    if ($Operation -eq 'PluginControlInvoke' -and $ControlIndex -lt 0) { throw 'PluginControlInvoke requires -ControlIndex.' }
+    if ($Operation -eq 'RestoreStats' -and [string]::IsNullOrWhiteSpace($BackupJsonB64)) { throw 'RestoreStats requires -BackupJsonB64 (from StatsSnapshot/ResetStats payload).' }
     # Build the group-C paramsJsonB64 payload from the typed parameters.
     $params = [ordered]@{}
     if ($SettingsTab) { $params.tab = $SettingsTab }
@@ -97,6 +111,15 @@ if (-not $ParamsJsonB64) {
     if ($StatsKnownSurrenderOnly) { $params.knownSurrenderOnly = [bool]::Parse($StatsKnownSurrenderOnly) }
     if ($StatsExcludePractice) { $params.excludePractice = [bool]::Parse($StatsExcludePractice) }
     if ($StatsResult) { $params.result = $StatsResult }
+    if ($Confirm) { $params.confirm = $true }
+    if ($GroupName) { $params.groupName = $GroupName }
+    if ($NewGroupName) { $params.newGroupName = $NewGroupName }
+    if ($PluginId) { $params.pluginId = $PluginId }
+    if ($ControlIndex -ge 0) { $params.controlIndex = $ControlIndex }
+    if ($ControlValue) { $params.controlValue = [bool]::Parse($ControlValue) }
+    if ($CardsJson) { $params.cards = $CardsJson | ConvertFrom-Json }
+    if ($BackupJsonB64) { $params.backupJsonB64 = $BackupJsonB64 }
+    if ($Overwrite) { $params.overwrite = [bool]::Parse($Overwrite) }
     if ($Operation -in $genericOps) {
         $paramsJson = $params | ConvertTo-Json -Compress
         $ParamsJsonB64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($paramsJson))

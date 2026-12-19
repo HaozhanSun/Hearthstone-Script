@@ -14,7 +14,7 @@ clear `missing bridge` error (channel/script/expected path), never a
 fallback to another channel.
 
 Commands: status | state | log | shots | fetch | capture | bundle |
-control <op> | selector <action> | window <action>
+readiness | control <op> | selector <action> | window <action>
 
 - control ops: getstate start pause select save-default auto-start
   debug-run (Beta-only) schedule-priority schedule-rule show/hide-log
@@ -43,13 +43,30 @@ per-channel runtime dirs), `HS_DEBUG_PWSH`. No credentials belong in this
 tool or its config.
 
 Coverage: resume, bounded debug-run (1-30 min hard cap), schedule-rule
-full-rule CAS edit, deck-slot select/save-default, settings tabs, tier-1
-get/set config, statistics summary/filter, time preset/rule CRUD,
-selector lease/cancel, check-update, open-version, clear-log, and
-reset-stats (confirm-gated) are implemented app-side (schema=2,
-paramsJsonB64) and bridged for stable/beta/release-candidate. Remaining
-gaps by design: surrender/queue-cancel/in-game actions, force-close/
-restart/launch, config keys outside the tier-1 allowlist, card-group CRUD.
+full-rule CAS edit, deck-slot select/save-default, settings tabs,
+get/set config (every ConfigEnum key classified: writable with ranges,
+read-only paths/update switches, or excluded credentials/fences;
+confirm-required keys need --confirm), statistics summary/filter, time
+preset/rule CRUD, selector lease/cancel, check-update (check-only),
+update-status, download-update (--confirm, download only, never
+executes), open-version, clear-log, stats-snapshot, reset-stats
+(--confirm, returns pre-reset backup; --backup-file writes it),
+restore-stats (--confirm --backup-file), launch-game/launch-platform/
+inject-game (--confirm), inject-status, card-group
+list/get/create/update/delete/copy/import/export (--group/--new-group/
+--cards-json/--cards-file/--import-file/--export-file/--overwrite;
+update/delete/import need --confirm; delete returns the export payload
+for restore), plugin-list, plugin-set-enabled (--confirm),
+plugin-control-list, plugin-control-invoke (--confirm --control-index;
+toggles report previous state) are implemented app-side (schema=2,
+paramsJsonB64) and bridged for stable/beta/release-candidate.
+`readiness [--channel stable|beta|rc|all]` reports manifest, bridge
+scripts/params, and pid-marker liveness per channel without sending a
+control op (live-drill readiness while live locks are held elsewhere).
+Remaining gaps by design: surrender/queue-cancel/in-game actions,
+force-close/restart, PLATFORM_PASSWORD and other credentials, update
+sources, hotkey JSON, PREVENT_AC, uninstall-injection, arbitrary
+plugin text/combo controls (list-only).
 
 Safety: read-only commands never launch, pause, resume, or kill anything.
 Control mutations require explicit operator authorization; restore original

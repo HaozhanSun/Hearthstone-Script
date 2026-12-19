@@ -3,7 +3,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..\..\..')).Path
 $script = (Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\beta-control.ps1') -Raw) + (Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\resources\bat\channel-bridge.psm1') -Raw)
 $protocol = Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\java\club\xiaojiawei\hsscript\status\BetaControlCommand.kt') -Raw
 $watcher = Get-Content -LiteralPath (Join-Path $root 'hs-script-app\src\main\java\club\xiaojiawei\hsscript\status\BetaControlCommandWatcher.kt') -Raw
-foreach ($operation in @('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete')) {
+foreach ($operation in @('GetState','Start','Pause','Select','SaveDefaultDeck','SetAutoStart','SetDebugRun','SetScheduleRule','SetSchedulePriority','ShowLog','HideLog','OpenSettings','OpenStatistics','OpenTimeSettings','Resume','CheckUpdate','ResetStats','OpenVersion','ClearLog','OpenSettingsTab','GetConfig','SetConfig','Statistics','TimePresetList','TimePresetCreate','TimePresetUpdate','TimePresetDelete','TimeRuleList','TimeRuleCreate','TimeRuleUpdate','TimeRuleDelete','StatsSnapshot','RestoreStats','UpdateStatus','DownloadUpdate','LaunchGame','LaunchPlatform','InjectGame','InjectStatus','CardGroupList','CardGroupGet','CardGroupCreate','CardGroupUpdate','CardGroupDelete','CardGroupCopy','CardGroupImport','CardGroupExport','PluginList','PluginSetEnabled','PluginControlList','PluginControlInvoke')) {
     if ($script -notmatch [regex]::Escape($operation)) { throw "Missing CLI operation $operation" }
 }
 foreach ($required in @('ValidateSet','deployment-manifest.json','Get-FileHash','build.info','ProcessId','requestId','beta-control.lock','File]::Move','expectedStateToken','expectedRuleToken')) {
@@ -16,7 +16,7 @@ if ($script -match 'manifest\.version|manifest\.artifactId') { throw 'Control cl
 foreach ($required in @('request-replayed','request-expiry-too-long','process-id-mismatch','manifest-app-hash-mismatch','operation-outcome-unknown','terminal-cleanup-pending','active-matchmaking','gameAlive','currentSessionReady','processId')) {
     if ($script + $protocol + $watcher -notmatch [regex]::Escape($required)) { throw "Missing safe-failure reason $required" }
 }
-foreach ($required in @('Confirm','ExpectedStateToken','ResetStats requires -Confirm','SaveDefaultDeck requires -DeckSlot')) {
+foreach ($required in @('Confirm','ExpectedStateToken','requires -Confirm (destructive/fenced operation)','SaveDefaultDeck requires -DeckSlot')) {
     if ($script -notmatch [regex]::Escape($required)) { throw "Missing CLI guard $required" }
 }
 foreach ($stateField in @('effectiveDeckSlot','globalDeckSlot','debugRunRefusalReason','updateChecking','updateCheckResult')) {

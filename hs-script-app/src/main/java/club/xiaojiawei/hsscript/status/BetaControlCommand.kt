@@ -55,6 +55,21 @@ data class BetaControlRequest(
     val copyFromRuleIndex: Int? = null,
     /** TimePresetDelete: clear weekday mappings in the same clone. */
     val clearWeekdays: Boolean = false,
+    // CLI-remaining fields (generic params): destructive / launch /
+    // download / card-group / plugin operations.
+    /** Explicit confirm flag for destructive or fenced operations. */
+    val confirm: Boolean = false,
+    val groupName: String = "",
+    val newGroupName: String = "",
+    /** Raw JSON array of card entries for card-group create/update/import. */
+    val cardsJson: String = "",
+    val overwrite: Boolean = false,
+    val pluginId: String = "",
+    val controlIndex: Int? = null,
+    /** Plugin control invoke value; null toggles. */
+    val controlValue: Boolean? = null,
+    /** Base64 JSON stats backup for RestoreStats. */
+    val backupJsonB64: String = "",
 )
 
 data class BetaControlSafeState(
@@ -142,6 +157,28 @@ object BetaControlOperation {
     const val TIME_RULE_CREATE = "TIME_RULE_CREATE"
     const val TIME_RULE_UPDATE = "TIME_RULE_UPDATE"
     const val TIME_RULE_DELETE = "TIME_RULE_DELETE"
+    // CLI-remaining: stats backup/restore, update download fence, launch
+    // buttons, card-group CRUD/import/export, plugin controls.
+    const val STATS_SNAPSHOT = "STATS_SNAPSHOT"
+    const val RESTORE_STATS = "RESTORE_STATS"
+    const val UPDATE_STATUS = "UPDATE_STATUS"
+    const val DOWNLOAD_UPDATE = "DOWNLOAD_UPDATE"
+    const val LAUNCH_GAME = "LAUNCH_GAME"
+    const val LAUNCH_PLATFORM = "LAUNCH_PLATFORM"
+    const val INJECT_GAME = "INJECT_GAME"
+    const val INJECT_STATUS = "INJECT_STATUS"
+    const val CARD_GROUP_LIST = "CARD_GROUP_LIST"
+    const val CARD_GROUP_GET = "CARD_GROUP_GET"
+    const val CARD_GROUP_CREATE = "CARD_GROUP_CREATE"
+    const val CARD_GROUP_UPDATE = "CARD_GROUP_UPDATE"
+    const val CARD_GROUP_DELETE = "CARD_GROUP_DELETE"
+    const val CARD_GROUP_COPY = "CARD_GROUP_COPY"
+    const val CARD_GROUP_IMPORT = "CARD_GROUP_IMPORT"
+    const val CARD_GROUP_EXPORT = "CARD_GROUP_EXPORT"
+    const val PLUGIN_LIST = "PLUGIN_LIST"
+    const val PLUGIN_SET_ENABLED = "PLUGIN_SET_ENABLED"
+    const val PLUGIN_CONTROL_LIST = "PLUGIN_CONTROL_LIST"
+    const val PLUGIN_CONTROL_INVOKE = "PLUGIN_CONTROL_INVOKE"
 
     val genericValues = setOf(
         OPEN_SETTINGS_TAB, GET_CONFIG, SET_CONFIG, STATISTICS,
@@ -149,6 +186,13 @@ object BetaControlOperation {
         TIME_PRESET_DELETE, TIME_RULE_LIST, TIME_RULE_CREATE,
         TIME_RULE_UPDATE, TIME_RULE_DELETE,
         RESUME, CHECK_UPDATE, RESET_STATS, OPEN_VERSION, CLEAR_LOG,
+        STATS_SNAPSHOT, RESTORE_STATS, UPDATE_STATUS, DOWNLOAD_UPDATE,
+        LAUNCH_GAME, LAUNCH_PLATFORM, INJECT_GAME, INJECT_STATUS,
+        CARD_GROUP_LIST, CARD_GROUP_GET, CARD_GROUP_CREATE,
+        CARD_GROUP_UPDATE, CARD_GROUP_DELETE, CARD_GROUP_COPY,
+        CARD_GROUP_IMPORT, CARD_GROUP_EXPORT,
+        PLUGIN_LIST, PLUGIN_SET_ENABLED, PLUGIN_CONTROL_LIST,
+        PLUGIN_CONTROL_INVOKE,
     )
 
     val values = setOf(
@@ -160,6 +204,13 @@ object BetaControlOperation {
         TIME_PRESET_LIST, TIME_PRESET_CREATE, TIME_PRESET_UPDATE,
         TIME_PRESET_DELETE, TIME_RULE_LIST, TIME_RULE_CREATE,
         TIME_RULE_UPDATE, TIME_RULE_DELETE,
+        STATS_SNAPSHOT, RESTORE_STATS, UPDATE_STATUS, DOWNLOAD_UPDATE,
+        LAUNCH_GAME, LAUNCH_PLATFORM, INJECT_GAME, INJECT_STATUS,
+        CARD_GROUP_LIST, CARD_GROUP_GET, CARD_GROUP_CREATE,
+        CARD_GROUP_UPDATE, CARD_GROUP_DELETE, CARD_GROUP_COPY,
+        CARD_GROUP_IMPORT, CARD_GROUP_EXPORT,
+        PLUGIN_LIST, PLUGIN_SET_ENABLED, PLUGIN_CONTROL_LIST,
+        PLUGIN_CONTROL_INVOKE,
     )
 
     /** Settings tabs the bridge may open, by WindowEnum name. */
@@ -172,7 +223,7 @@ object BetaControlOperation {
 
 object BetaControlCommandCodec {
     const val SCHEMA = "2"
-    private const val MAX_BYTES = 24 * 1024
+    private const val MAX_BYTES = 128 * 1024
     private val KEY = Regex("[A-Za-z][A-Za-z0-9]*")
     private val ID = Regex("[A-Za-z0-9-]{1,96}")
 
@@ -185,7 +236,7 @@ object BetaControlCommandCodec {
             val key = line.substring(0, split)
             val value = line.substring(split + 1)
             require(KEY.matches(key)) { "malformed-request-key" }
-            require(value.length <= (if (key == "paramsJsonB64") 16384 else 1024) && !value.contains('\r') && !value.contains('\n')) { "malformed-request-value" }
+            require(value.length <= (if (key == "paramsJsonB64") 98304 else 1024) && !value.contains('\r') && !value.contains('\n')) { "malformed-request-value" }
             require(fields.put(key, value) == null) { "duplicate-request-field" }
         }
         val required = setOf(
@@ -255,6 +306,8 @@ object BetaControlCommandCodec {
         "statsNonSurrenderOnly", "knownSurrenderOnly",
         "statsKnownSurrenderOnly", "excludePractice", "statsExcludePractice",
         "result", "statsResult",
+        "confirm", "groupName", "newGroupName", "cards", "overwrite",
+        "pluginId", "controlIndex", "controlValue", "backupJsonB64",
     )
 
     private fun JsonNode?.textOrNull(): String? = when {
@@ -285,7 +338,7 @@ object BetaControlCommandCodec {
         val json = runCatching {
             String(Base64.getDecoder().decode(paramsB64), Charsets.UTF_8)
         }.getOrElse { throw IllegalArgumentException("invalid-paramsJsonB64") }
-        require(json.toByteArray(Charsets.UTF_8).size <= 8192) { "params-too-large" }
+        require(json.toByteArray(Charsets.UTF_8).size <= 65536) { "params-too-large" }
         val root = runCatching { mapper.readTree(json) }
             .getOrElse { throw IllegalArgumentException("invalid-params-json") }
         require(root.isObject) { "invalid-params-json" }
@@ -353,6 +406,18 @@ object BetaControlCommandCodec {
             },
             copyFromRuleIndex = node("copyFromRuleIndex").intOrNull(),
             clearWeekdays = node("clearWeekdays").boolOrNull() ?: false,
+            confirm = node("confirm").boolOrNull() ?: false,
+            groupName = text("groupName").orEmpty(),
+            newGroupName = text("newGroupName").orEmpty(),
+            cardsJson = node("cards")?.let { cardsNode ->
+                require(cardsNode.isArray) { "invalid-params-value" }
+                mapper.writeValueAsString(cardsNode)
+            }.orEmpty(),
+            overwrite = node("overwrite").boolOrNull() ?: false,
+            pluginId = text("pluginId").orEmpty(),
+            controlIndex = node("controlIndex").intOrNull(),
+            controlValue = node("controlValue").boolOrNull(),
+            backupJsonB64 = text("backupJsonB64").orEmpty(),
         )
     }
 
@@ -390,6 +455,17 @@ object BetaControlCommandCodec {
         put("knownSurrenderOnly", request.statsKnownSurrenderOnly)
         put("excludePractice", request.statsExcludePractice)
         put("result", request.statsResult)
+        if (request.confirm) params["confirm"] = true
+        put("groupName", request.groupName)
+        put("newGroupName", request.newGroupName)
+        if (request.cardsJson.isNotEmpty()) {
+            params["cards"] = mapper.readTree(request.cardsJson)
+        }
+        if (request.overwrite) params["overwrite"] = true
+        put("pluginId", request.pluginId)
+        put("controlIndex", request.controlIndex)
+        put("controlValue", request.controlValue)
+        put("backupJsonB64", request.backupJsonB64)
         val json = mapper.writeValueAsString(params)
         return Base64.getEncoder().encodeToString(json.toByteArray(Charsets.UTF_8))
     }
@@ -476,6 +552,10 @@ object BetaControlCommandPolicy {
         BetaControlOperation.OPEN_SETTINGS_TAB, BetaControlOperation.GET_CONFIG,
         BetaControlOperation.STATISTICS,
         BetaControlOperation.TIME_PRESET_LIST, BetaControlOperation.TIME_RULE_LIST,
+        BetaControlOperation.STATS_SNAPSHOT, BetaControlOperation.UPDATE_STATUS,
+        BetaControlOperation.INJECT_STATUS, BetaControlOperation.CARD_GROUP_LIST,
+        BetaControlOperation.CARD_GROUP_GET, BetaControlOperation.CARD_GROUP_EXPORT,
+        BetaControlOperation.PLUGIN_LIST, BetaControlOperation.PLUGIN_CONTROL_LIST,
     )
 
     fun validateIdentity(
@@ -508,6 +588,17 @@ object BetaControlCommandPolicy {
         // mutation (START, SET_CONFIG, TIME_* CRUD, ...) keeps the full idle fence.
         when (request.operation) {
             BetaControlOperation.PAUSE, BetaControlOperation.CHECK_UPDATE -> Unit
+            // Launch/inject mirror the developer-settings buttons: paused
+            // and not working, but the game/platform may already be alive
+            // (the UI launch path is platform + game + inject).
+            BetaControlOperation.LAUNCH_GAME, BetaControlOperation.LAUNCH_PLATFORM,
+            BetaControlOperation.INJECT_GAME -> {
+                if (!state.paused) return "paused-required"
+                if (state.working) return "working"
+                if (state.inWar) return "active-game"
+                if (state.activeMatchmaking) return "active-matchmaking"
+                if (state.terminalCleanupPending) return "terminal-cleanup-pending"
+            }
             BetaControlOperation.RESUME -> if (!state.paused) return "paused-required"
             else -> {
                 if (!state.paused) return "paused-required"
@@ -523,7 +614,69 @@ object BetaControlCommandPolicy {
             BetaControlOperation.START, BetaControlOperation.RESUME,
             BetaControlOperation.CHECK_UPDATE -> Unit
             BetaControlOperation.RESET_STATS ->
-                if (request.enabled != true) return "reset-stats-confirm-required"
+                if (request.enabled != true && !request.confirm) {
+                    return "reset-stats-confirm-required"
+                }
+            BetaControlOperation.RESTORE_STATS -> {
+                if (!request.confirm) return "restore-stats-confirm-required"
+                if (request.backupJsonB64.isBlank()) return "stats-backup-required"
+            }
+            BetaControlOperation.DOWNLOAD_UPDATE ->
+                // Check-only by default: downloading a release always
+                // needs the explicit confirm flag, and never executes it.
+                if (!request.confirm) return "download-update-confirm-required"
+            BetaControlOperation.LAUNCH_GAME, BetaControlOperation.LAUNCH_PLATFORM,
+            BetaControlOperation.INJECT_GAME ->
+                if (!request.confirm) return "launch-confirm-required"
+            BetaControlOperation.CARD_GROUP_CREATE, BetaControlOperation.CARD_GROUP_IMPORT -> {
+                if (!BetaControlCardGroups.validGroupName(request.groupName)) {
+                    return "card-group-name-invalid"
+                }
+                if (request.operation == BetaControlOperation.CARD_GROUP_IMPORT &&
+                    !request.confirm
+                ) {
+                    return "card-group-import-confirm-required"
+                }
+            }
+            BetaControlOperation.CARD_GROUP_UPDATE -> {
+                if (!request.confirm) return "card-group-update-confirm-required"
+                if (!BetaControlCardGroups.validGroupName(request.groupName)) {
+                    return "card-group-name-invalid"
+                }
+                if (request.newGroupName.isNotEmpty() &&
+                    !BetaControlCardGroups.validGroupName(request.newGroupName)
+                ) {
+                    return "card-group-name-invalid"
+                }
+            }
+            BetaControlOperation.CARD_GROUP_DELETE -> {
+                if (!request.confirm) return "card-group-delete-confirm-required"
+                if (!BetaControlCardGroups.validGroupName(request.groupName)) {
+                    return "card-group-name-invalid"
+                }
+            }
+            BetaControlOperation.CARD_GROUP_COPY -> {
+                if (!BetaControlCardGroups.validGroupName(request.groupName) ||
+                    !BetaControlCardGroups.validGroupName(request.newGroupName)
+                ) {
+                    return "card-group-name-invalid"
+                }
+            }
+            BetaControlOperation.PLUGIN_SET_ENABLED -> {
+                if (!request.confirm) return "plugin-set-enabled-confirm-required"
+                if (request.pluginId.isBlank() || request.enabled == null) {
+                    return "plugin-id-and-enabled-required"
+                }
+            }
+            BetaControlOperation.PLUGIN_CONTROL_INVOKE -> {
+                if (!request.confirm) return "plugin-control-confirm-required"
+                if (request.pluginId.isBlank() ||
+                    request.controlIndex == null ||
+                    request.controlIndex !in 0 until BetaControlPluginControls.MAX_CONTROLS
+                ) {
+                    return "plugin-control-invalid"
+                }
+            }
             BetaControlOperation.SELECT -> {
                 if (request.runMode !in BetaSelectorAllowlist.runModes) return "run-mode-not-allowlisted"
                 if (request.strategyId !in BetaSelectorAllowlist.strategyIds || request.strategyId !in loadedStrategyIds) return "strategy-not-allowlisted"
@@ -547,9 +700,14 @@ object BetaControlCommandPolicy {
                     RunModeEnum.valueOf(request.runMode) !in strategyModes[request.strategyId].orEmpty()) return "schedule-selection-invalid"
                 if (request.enabled == null) return "enabled-required"
             }
-            BetaControlOperation.SET_CONFIG ->
+            BetaControlOperation.SET_CONFIG -> {
                 BetaControlConfigAllowlist.validate(request.configKey, request.configValue)
                     ?.let { return it }
+                val spec = BetaControlConfigAllowlist.byKey[request.configKey]
+                if (spec?.confirmRequired == true && !request.confirm) {
+                    return "config-confirm-required"
+                }
+            }
             BetaControlOperation.TIME_PRESET_CREATE -> {
                 if (!BetaControlTimeModel.validPresetName(request.presetName)) return "preset-name-invalid"
                 if (request.jitterSeconds != null &&
@@ -648,6 +806,14 @@ object BetaControlCommandPolicy {
                 }
             }
         BetaControlOperation.TIME_PRESET_LIST, BetaControlOperation.TIME_RULE_LIST -> null
+        BetaControlOperation.CARD_GROUP_GET, BetaControlOperation.CARD_GROUP_EXPORT ->
+            if (BetaControlCardGroups.validGroupName(request.groupName)) {
+                null
+            } else {
+                "card-group-name-invalid"
+            }
+        BetaControlOperation.PLUGIN_CONTROL_LIST ->
+            if (request.pluginId.isNotBlank()) null else "plugin-id-required"
         else -> null
     }
 

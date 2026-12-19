@@ -334,13 +334,34 @@ GENERIC_OPS = {
     "time-preset-update": "TimePresetUpdate", "time-preset-delete": "TimePresetDelete",
     "time-rule-list": "TimeRuleList", "time-rule-create": "TimeRuleCreate",
     "time-rule-update": "TimeRuleUpdate", "time-rule-delete": "TimeRuleDelete",
+    "stats-snapshot": "StatsSnapshot", "restore-stats": "RestoreStats",
+    "update-status": "UpdateStatus", "download-update": "DownloadUpdate",
+    "launch-game": "LaunchGame", "launch-platform": "LaunchPlatform",
+    "inject-game": "InjectGame", "inject-status": "InjectStatus",
+    "card-group-list": "CardGroupList", "card-group-get": "CardGroupGet",
+    "card-group-create": "CardGroupCreate", "card-group-update": "CardGroupUpdate",
+    "card-group-delete": "CardGroupDelete", "card-group-copy": "CardGroupCopy",
+    "card-group-import": "CardGroupImport", "card-group-export": "CardGroupExport",
+    "plugin-list": "PluginList", "plugin-set-enabled": "PluginSetEnabled",
+    "plugin-control-list": "PluginControlList",
+    "plugin-control-invoke": "PluginControlInvoke",
 }
+# Destructive / fenced ops: CLI refuses without --confirm, and forwards
+# -Confirm to the bridge ps1 plus confirm=true in params. Download is
+# check-only by default: check-update/update-status never download.
+CONFIRM_OPS = {"reset-stats", "restore-stats", "download-update",
+               "launch-game", "launch-platform", "inject-game",
+               "card-group-update", "card-group-delete", "card-group-import",
+               "plugin-set-enabled", "plugin-control-invoke"}
 # Ops the app treats as safe-UI (no state token). Everything else must carry
 # the token from a single fresh GetState snapshot.
 SAFE_UI_OPS = {"getstate", "pause", "show-log", "hide-log", "open-settings",
                "open-statistics", "open-time", "open-version", "clear-log",
                "open-settings-tab", "get-config", "statistics",
-               "time-preset-list", "time-rule-list"}
+               "time-preset-list", "time-rule-list",
+               "stats-snapshot", "update-status", "inject-status",
+               "card-group-list", "card-group-get", "card-group-export",
+               "plugin-list", "plugin-control-list"}
 
 
 def control_op(channel, op, extra="", state=None):
@@ -355,6 +376,30 @@ def control_op(channel, op, extra="", state=None):
     out = ps(pwsh_encoded(bridge_inner(channel, "beta-control.ps1", _ps_op(op), extra)))
     print(out.strip()[-2000:])
     return out
+
+
+def parse_bridge_response(out):
+    """Last JSON object line from a bridge invocation, or None."""
+    for line in reversed((out or "").splitlines()):
+        line = line.strip()
+        if line.startswith("{"):
+            try:
+                return json.loads(line)
+            except ValueError:
+                continue
+    return None
+
+
+def decode_payload(out):
+    """Decoded base64-JSON payload from a bridge response, or None."""
+    response = parse_bridge_response(out)
+    payload = (response or {}).get("payload") or ""
+    if not payload:
+        return None
+    try:
+        return json.loads(base64.b64decode(payload))
+    except (ValueError, TypeError):
+        return None
 
 
 def _ps_op(op):
@@ -398,6 +443,46 @@ def generic_params(args):
             params[key] = val
     if getattr(args, "rule", None) is not None:
         params["ruleIndex"] = args.rule
+    if getattr(args, "confirm", False):
+        params["confirm"] = True
+    if getattr(args, "group", None):
+        params["groupName"] = args.group
+    if getattr(args, "new_group", None):
+        params["newGroupName"] = args.new_group
+    if getattr(args, "plugin_id", None):
+        params["pluginId"] = args.plugin_id
+    if getattr(args, "control_index", None) is not None:
+        params["controlIndex"] = args.control_index
+    if getattr(args, "control_value", None) is not None:
+        params["controlValue"] = args.control_value
+    if getattr(args, "enabled", None) is not None:
+        params["enabled"] = args.enabled
+    if getattr(args, "overwrite", False):
+        params["overwrite"] = True
+    cards = None
+    if getattr(args, "cards_file", None):
+        cards = json.loads(open(args.cards_file, encoding="utf-8").read())
+    elif getattr(args, "cards_json", None):
+        cards = json.loads(args.cards_json)
+    elif getattr(args, "import_file", None):
+        imported = json.loads(open(args.import_file, encoding="utf-8").read())
+        params.setdefault("groupName", imported.get("name", ""))
+        if "enabled" in imported:
+            params.setdefault("enabled", imported["enabled"])
+        cards = imported.get("cards", [])
+    if cards is not None:
+        if not isinstance(cards, list):
+            raise SystemExit("cards must be a JSON array")
+        params["cards"] = cards
+    if getattr(args, "backup_file", None) and getattr(args, "op", "") == "restore-stats":
+        backup = open(args.backup_file, encoding="utf-8").read().strip()
+        # Accept either the raw payload base64 or the decoded JSON.
+        try:
+            json.loads(backup)
+            backup = base64.b64encode(backup.encode()).decode()
+        except ValueError:
+            pass
+        params["backupJsonB64"] = backup
     return params
 
 
@@ -437,11 +522,28 @@ def cmd_control(args):
             "startTime": args.start, "endTime": args.end, "enabled": args.enabled})
         control_op(ch, op, extra, state=state)
     elif op in GENERIC_OPS:
+        if op in CONFIRM_OPS and not getattr(args, "confirm", False):
+            raise SystemExit(
+                f"{op} is destructive/fenced and requires --confirm; "
+                "refusing to send it")
         params_b64 = base64.b64encode(json.dumps(generic_params(args)).encode()).decode()
         extra = f"-ParamsJsonB64 '{params_b64}'"
-        if op == "reset-stats":
+        if getattr(args, "confirm", False):
             extra += " -Confirm"
-        control_op(ch, op, extra)
+        out = control_op(ch, op, extra)
+        decoded = decode_payload(out)
+        if decoded is not None:
+            print(json.dumps(decoded, ensure_ascii=False, indent=2))
+            export_file = getattr(args, "export_file", None)
+            backup_out = getattr(args, "backup_file", None)
+            if export_file:
+                open(export_file, "w", encoding="utf-8").write(
+                    json.dumps(decoded, ensure_ascii=False, indent=2))
+                print(f"exported to {export_file}")
+            if backup_out and op in ("reset-stats", "stats-snapshot"):
+                open(backup_out, "w", encoding="utf-8").write(
+                    json.dumps(decoded, ensure_ascii=False, indent=2))
+                print(f"stats backup written to {backup_out}")
     elif op in SAFE_UI_OPS:
         control_op(ch, op)
 
@@ -501,6 +603,42 @@ def cmd_window(args):
         window_action(args.action, args.arg or "")
 
 
+def cmd_readiness(args):
+    """RC/stable/beta bridge live-drill readiness, read-only.
+
+    For each channel: manifest identity, bridge scripts present with
+    their declared params (capability preflight), pid marker, and
+    whether the marker process is alive. Never sends a control op, so
+    it is safe while another lane holds the live-channel locks; a live
+    drill still needs those locks plus a fresh GetState token.
+    """
+    channels = [channel_of(args)] if getattr(args, "channel", None) not in (None, "all") \
+        else ["stable", "beta", "release-candidate"]
+    for ch in channels:
+        root = runtime_root(ch)
+        print(f"== {ch} root={root}")
+        print(ps(f"""
+$r='{root}'
+$m=Get-Content "$r\\deployment-manifest.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+if ($m) {{ "manifest channel=$($m.releaseChannel) deploymentId=$($m.deploymentId) source=$($m.sourceBranch)@$($m.sourceCommit)" }} else {{ 'manifest missing' }}
+$mk=Get-Content "$r\\hs-script.pid.json" -Raw -ErrorAction SilentlyContinue | ConvertFrom-Json
+if ($mk) {{
+  $alive=[bool](Get-Process -Id $mk.processId -ErrorAction SilentlyContinue)
+  "marker pid=$($mk.processId) channel=$($mk.releaseChannel) deploymentId=$($mk.deploymentId) alive=$alive"
+}} else {{ 'marker missing' }}
+foreach ($script in @('beta-control.ps1','beta-ui-command.ps1','set-beta-selector.ps1','channel-bridge.psm1')) {{
+  $exists=Test-Path -LiteralPath (Join-Path $r $script) -PathType Leaf
+  "bridge $script exists=$exists"
+}}
+"""))
+        for script in ("beta-control.ps1", "set-beta-selector.ps1"):
+            try:
+                caps = bridge_capabilities(ch, script, refresh=True)
+                print(f"  {script} params={sorted(caps)}")
+            except Exception as exc:  # missing bridge is a readiness result
+                print(f"  {script} unavailable: {exc}")
+
+
 def cmd_bundle(args):
     ch = channel_of(args)
     stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
@@ -540,6 +678,7 @@ def build_parser():
     p = add("shots"); p.add_argument("--category", default="debug-screenshots"); p.add_argument("-n", type=int, default=10); p.set_defaults(fn=cmd_shots)
     p = add("fetch"); p.add_argument("--category", default="debug-screenshots"); p.add_argument("--path"); p.set_defaults(fn=cmd_fetch)
     add("capture").set_defaults(fn=cmd_capture)
+    add("readiness").set_defaults(fn=cmd_readiness)
     add("bundle").set_defaults(fn=cmd_bundle)
     p = add("control"); p.add_argument("op", choices=CONTROL_OPS)
     p.add_argument("--mode"); p.add_argument("--strategy"); p.add_argument("--slot", type=int)
@@ -549,6 +688,23 @@ def build_parser():
     p.add_argument("--start"); p.add_argument("--end")
     p.add_argument("--tab"); p.add_argument("--key"); p.add_argument("--value"); p.add_argument("--name")
     p.add_argument("--params", help="JSON object merged into generic-op params")
+    p.add_argument("--confirm", action="store_true",
+                   help="required for destructive/fenced ops (reset/restore/"
+                        "download/launch/inject/card-group write/plugin invoke)")
+    p.add_argument("--group", help="card-group name")
+    p.add_argument("--new-group", help="card-group new name (rename/copy)")
+    p.add_argument("--plugin-id")
+    p.add_argument("--control-index", type=int)
+    p.add_argument("--control-value", type=lambda x: x.lower() == "true")
+    p.add_argument("--cards-json", help="JSON array of card entries")
+    p.add_argument("--cards-file", help="file with JSON array of card entries")
+    p.add_argument("--import-file", help="card-group export JSON to import")
+    p.add_argument("--export-file", help="write decoded payload JSON here")
+    p.add_argument("--backup-file",
+                   help="stats backup JSON: written by reset-stats/"
+                        "stats-snapshot, read by restore-stats")
+    p.add_argument("--overwrite", action="store_true",
+                   help="card-group-import: replace an existing group")
     p.set_defaults(fn=cmd_control)
     p = add("selector")
     p.add_argument("action", choices=["select", "lease", "cancel-lease", "resume-lease",

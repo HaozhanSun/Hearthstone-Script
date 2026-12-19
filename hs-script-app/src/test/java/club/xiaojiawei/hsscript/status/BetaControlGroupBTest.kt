@@ -46,30 +46,39 @@ class BetaControlGroupBTest {
         )
 
     @Test
-    fun `config allowlist accepts tier one and rejects everything else by absence`() {
+    fun `config allowlist covers every key except credentials and fences`() {
         for (key in listOf(
             "SEND_NOTICE", "RANDOM_EVENT", "RANDOM_EMOTION", "NEVER_SURRENDER",
             "KILLED_SURRENDER", "OPPONENT_HERO_NON_ORIGINAL_SURRENDER",
-            "SAVE_OCR_IMG",
+            "SAVE_OCR_IMG", "WORKING_MINIMIZE", "ONLY_ROBOT", "DISTORTION",
+            "ANALYZE_CARD_DESCRIPTION", "ENABLE_CHANGE_WEIGHT", "AUTO_START",
+            "STRATEGY", "ENABLE_MOUSE", "POWER_BOOT", "ALLOW_GAME_INJECT",
         )) {
             assertNull(BetaControlConfigAllowlist.validate(key, "true"), key)
             assertEquals("config-value-invalid", BetaControlConfigAllowlist.validate(key, "yes"), key)
         }
-        // Paths, credentials, update, injection, boot, hotkeys and other
-        // powerful settings must never be reachable through the bridge.
+        // Paths and update switches are read-only: readable via GetConfig,
+        // never written through the bridge.
         for (key in listOf(
-            "GAME_PATH", "PLATFORM_PATH", "PLATFORM_PASSWORD", "UPDATE_SOURCE",
-            "CUSTOM_UPDATE_SERVER_DOMAIN", "CUSTOM_UPDATE_SERVER_USER",
-            "UPDATE_DEV", "AUTO_UPDATE", "ALLOW_GAME_INJECT",
-            "ALLOW_PLATFORM_INJECT", "UNINSTALL_DLL_AFTER_QUIT_SOFT",
-            "POWER_BOOT", "EXIT_HOT_KEY", "PAUSE_HOT_KEY", "ENABLE_CONSOLE_HOTKEY",
-            "MOUSE_CONTROL_MODE", "USE_PROXY", "PREVENT_AC", "AUTO_START",
+            "GAME_PATH", "PLATFORM_PATH", "PADDLEX_OCR_PYTHON",
+            "AUTO_UPDATE", "UPDATE_DEV", "CURRENT_VERSION",
+        )) {
+            assertTrue(key in BetaControlConfigAllowlist.byKey, key)
+            assertEquals(
+                "config-key-readonly",
+                BetaControlConfigAllowlist.validate(key, "true"),
+                key,
+            )
+        }
+        // Credentials, update sources, hotkeys and covered/internal keys
+        // stay off-bridge with a recorded reason.
+        for (key in listOf(
+            "PLATFORM_PASSWORD", "CUSTOM_UPDATE_SERVER_DOMAIN",
+            "CUSTOM_UPDATE_SERVER_USER", "UPDATE_SOURCE",
+            "EXIT_HOT_KEY", "PAUSE_HOT_KEY", "PREVENT_AC",
             "WORK_TIME_RULE_SET", "CHOOSE_DECK_POS", "DEFAULT_DECK_STRATEGY",
-            "PADDLEX_OCR_PYTHON", "STRATEGY", "ENABLE_MOUSE", "NOT_A_KEY", "",
-            // Beyond tier-1: service-bound / analysis keys stay off-bridge.
-            "ONLY_ROBOT", "WAR_TIMEOUT_SURRENDER", "MATCH_MAXIMUM_TIME",
-            "STARTUP_RUN_WINDOW_MINUTES", "ANALYZE_CARD_DESCRIPTION",
-            "DISTORTION", "AUTO_OPEN_GAME_ANALYSIS", "ENABLE_CHANGE_WEIGHT",
+            "DECK_PLUGIN_DISABLED", "CARD_PLUGIN_DISABLED",
+            "NOT_A_KEY", "",
         )) {
             assertEquals(
                 "config-key-not-allowlisted",
@@ -77,11 +86,28 @@ class BetaControlGroupBTest {
                 key,
             )
         }
-        // Every allowlisted spec is a real ConfigEnum entry.
+        // Every ConfigEnum entry is classified exactly once.
+        val classified = BetaControlConfigAllowlist.specs.map { it.key } +
+            BetaControlConfigAllowlist.excluded.keys
+        assertEquals(
+            ConfigEnum.entries.map { it.name }.sorted(),
+            classified.sorted(),
+        )
         assertTrue(
             BetaControlConfigAllowlist.specs.all {
                 ConfigEnum.entries.contains(it.config)
             },
+        )
+        // Confirm-required keys are exactly the fenced set.
+        assertEquals(
+            setOf(
+                "POWER_BOOT", "UNINSTALL_DLL_AFTER_QUIT_SOFT",
+                "ALLOW_GAME_INJECT", "ALLOW_PLATFORM_INJECT",
+                "STRATEGY", "ENABLE_MOUSE",
+                "MOUSE_CONTROL_MODE", "SOFT_PROTECTED_MODE",
+            ),
+            BetaControlConfigAllowlist.specs
+                .filter { it.confirmRequired }.map { it.key }.toSet(),
         )
     }
 
@@ -113,6 +139,18 @@ class BetaControlGroupBTest {
         assertEquals("7", BetaControlConfigAllowlist.canonical("OVER_TURN_SURRENDER", "007"))
         assertEquals("true", BetaControlConfigAllowlist.canonical("SEND_NOTICE", "true"))
         assertNull(BetaControlConfigAllowlist.canonical("GAME_PATH", "C:\\Games"))
+        assertNull(BetaControlConfigAllowlist.validate("GAME_WINDOW_OPACITY", "255"))
+        assertEquals(
+            "config-value-out-of-range",
+            BetaControlConfigAllowlist.validate("GAME_WINDOW_OPACITY", "256"),
+        )
+        assertEquals("1.5", BetaControlConfigAllowlist.canonical("GAME_WINDOW_REDUCTION_FACTOR", "1.50"))
+        assertNull(BetaControlConfigAllowlist.validate("MOUSE_CONTROL_MODE", "DRIVE"))
+        assertNull(BetaControlConfigAllowlist.validate("PADDLEX_OCR_DEVICE", "gpu:0"))
+        assertEquals(
+            "config-value-invalid",
+            BetaControlConfigAllowlist.validate("PADDLEX_OCR_DEVICE", "gpu 0; rm"),
+        )
     }
 
     @Test
@@ -186,12 +224,37 @@ class BetaControlGroupBTest {
                 working = true,
             ),
         )
-        assertEquals(
-            "config-key-not-allowlisted",
+        // Paths are readable (read + validate), credentials are not.
+        assertNull(
             evaluate(
                 request(BetaControlOperation.GET_CONFIG, token = "") {
                     copy(configKey = "GAME_PATH")
                 },
+                working = true,
+            ),
+        )
+        assertEquals(
+            "config-key-not-allowlisted",
+            evaluate(
+                request(BetaControlOperation.GET_CONFIG, token = "") {
+                    copy(configKey = "PLATFORM_PASSWORD")
+                },
+            ),
+        )
+        // Confirm-required config writes need the confirm flag.
+        assertEquals(
+            "config-confirm-required",
+            evaluate(
+                setConfig.copy(configKey = "POWER_BOOT", configValue = "true"),
+            ),
+        )
+        assertNull(
+            evaluate(
+                setConfig.copy(
+                    configKey = "POWER_BOOT",
+                    configValue = "true",
+                    confirm = true,
+                ),
             ),
         )
     }

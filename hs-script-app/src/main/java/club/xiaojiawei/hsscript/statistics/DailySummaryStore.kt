@@ -114,6 +114,18 @@ class DailySummaryStore(
         }
     }
 
+    /**
+     * Restore a previously snapshotted day (stats reset drill). Only the
+     * exact snapshot is written back; records stay intact.
+     */
+    @Synchronized
+    fun restore(summary: DailySummary): DailySummary {
+        summaries[summary.date] = summary
+        persist()
+        notifyListeners(summary)
+        return summary
+    }
+
     @Synchronized
     fun record(event: DailyGameSummaryEvent): DailySummary {
         val date = event.completedAt.atZone(zoneId).toLocalDate()
@@ -250,6 +262,9 @@ object DailySummaryService {
     fun current(): DailySummary = store.current()
 
     fun clearToday(): DailySummary = store.clear().also(DurableTelemetryArchiveService::archiveSummary)
+
+    fun restoreToday(summary: DailySummary): DailySummary =
+        store.restore(summary).also(DurableTelemetryArchiveService::archiveSummary)
 
     fun bootstrap(events: Iterable<DailyGameSummaryEvent>) {
         val byDate = events.groupBy { it.completedAt.atZone(DailySummaryStore.PACIFIC_ZONE).toLocalDate() }

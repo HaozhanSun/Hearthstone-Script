@@ -199,5 +199,47 @@ class CapabilityPreflightTest(unittest.TestCase):
         self.assertIn('-Operation Pause', invocation)
         self.assertNotIn('-Channel', invocation)
 
+class RemainingOpsTest(unittest.TestCase):
+    def test_remaining_ops_present(self):
+        for op in ("stats-snapshot", "restore-stats", "update-status",
+                   "download-update", "launch-game", "launch-platform",
+                   "inject-game", "inject-status", "card-group-list",
+                   "card-group-create", "card-group-delete",
+                   "card-group-import", "card-group-export",
+                   "plugin-list", "plugin-set-enabled",
+                   "plugin-control-list", "plugin-control-invoke"):
+            self.assertIn(op, h.CONTROL_OPS)
+    def test_confirm_ops_refused_without_confirm(self):
+        for op in sorted(h.CONFIRM_OPS):
+            with self.assertRaises(SystemExit, msg=op):
+                h.cmd_control(argparse.Namespace(
+                    channel='beta', op=op, confirm=False))
+    def test_generic_params_card_group_and_plugin(self):
+        a = argparse.Namespace(
+            params=None, tab=None, key=None, value=None, preset=None,
+            name=None, rule=None, confirm=True, group='cli-temp',
+            new_group=None, plugin_id='p1', control_index=2,
+            control_value=False, enabled=True, overwrite=True,
+            cards_file=None, cards_json='[{"cardId":"CS2_231"}]',
+            import_file=None, backup_file=None, op='card-group-import')
+        params = h.generic_params(a)
+        self.assertEqual(params['groupName'], 'cli-temp')
+        self.assertEqual(params['cards'], [{"cardId": "CS2_231"}])
+        self.assertTrue(params['confirm']); self.assertTrue(params['overwrite'])
+        self.assertEqual(params['pluginId'], 'p1')
+        self.assertEqual(params['controlIndex'], 2)
+    def test_decode_payload(self):
+        payload = base64.b64encode(json.dumps({"a": 1}).encode()).decode()
+        out = 'noise\n' + json.dumps({"accepted": "true", "payload": payload})
+        self.assertEqual(h.decode_payload(out), {"a": 1})
+        self.assertIsNone(h.decode_payload('no json here'))
+    def test_readiness_command_registered(self):
+        parser = h.build_parser()
+        args = parser.parse_args(['readiness'])
+        self.assertEqual(args.fn, h.cmd_readiness)
+        args = parser.parse_args(
+            ['control', 'card-group-delete', '--group', 'x', '--confirm'])
+        self.assertTrue(args.confirm); self.assertEqual(args.group, 'x')
+
 if __name__ == '__main__':
     unittest.main()

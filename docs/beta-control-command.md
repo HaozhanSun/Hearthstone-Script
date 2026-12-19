@@ -164,3 +164,63 @@ The wrapper reads the real manifest identity and callers must use the returned
 PID, deployment id, and state token; the numbers above are illustrative only.
 There is intentionally no arbitrary click, key, process, force-close, restart,
 direct config-file, or unsupported UI-control operation.
+
+## CLI-remaining operations (2026-12-18)
+
+Added operations: `StatsSnapshot`, `RestoreStats`, `UpdateStatus`,
+`DownloadUpdate`, `LaunchGame`, `LaunchPlatform`, `InjectGame`,
+`InjectStatus`, `CardGroupList/Get/Create/Update/Delete/Copy/Import/
+Export`, `PluginList`, `PluginSetEnabled`, `PluginControlList`,
+`PluginControlInvoke`. All are generic paramsJsonB64 operations.
+
+Fences: read-only ops (snapshot/status/list/get/export/inject-status)
+are safe-UI. Mutations keep the state-token + idle fence (paused, not
+working, no game/session/queue/terminal cleanup). Launch/inject keep
+paused + not-working but allow an already-alive game/platform, matching
+the developer-settings button chains. Destructive/fenced ops require
+`confirm=true` in params and `-Confirm` on the bridge script:
+ResetStats, RestoreStats, DownloadUpdate, LaunchGame, LaunchPlatform,
+InjectGame, CardGroupUpdate/Delete/Import, PluginSetEnabled,
+PluginControlInvoke, plus confirm-required config keys.
+
+Stats: `StatsSnapshot` returns the live counters + today's summary as
+Base64 JSON payload. `ResetStats` returns the same snapshot taken
+before the reset, so a drill is snapshot -> reset -> verify zero ->
+`RestoreStats` with that backup -> verify restored. Restore only
+accepts today's date and validated counter ranges; statistics records
+are never touched.
+
+Update: `CheckUpdate`/`UpdateStatus` are check-only. `DownloadUpdate`
+requires confirm, an available update, and downloads only 鈥?it never
+executes the update. `AUTO_UPDATE`/`UPDATE_DEV` are read-only config.
+
+Card groups: CRUD/copy/import/export go through CardGroupUtil (the
+settings UI store) and re-apply enabled groups. Create rejects an
+existing name; import overwrites only with `overwrite=true`. Delete
+returns the deleted group export as payload for restore. Card entries
+are validated (id, dbfId, effect/action enums, weight bounds, at most
+500 cards, no duplicates).
+
+Plugins: `PluginList` enumerates deck-strategy and card-action plugins
+(id/name/version/author/kind/enabled/spiCount). `PluginSetEnabled`
+persists through the same disabled-list config as the settings
+checkbox and reports the previous state. `PluginControlList`
+enumerates the controls in the plugin-supplied
+`graphicDescription()` pane (type/text/id/disabled/selected/invokeKind;
+text-field contents are never surfaced). `PluginControlInvoke`
+re-enumerates, bounds/type-checks the index, toggles
+CheckBox/RadioButton/ToggleButton with the previous state reported for
+restore, and fires Button/Hyperlink only under confirm + idle fence.
+Other controls are list-only.
+
+Config: every ConfigEnum key is classified exactly once 鈥?writable
+(bool/int/long/double/enum/bounded string with ranges), read-only
+(paths GAME_PATH/PLATFORM_PATH/PADDLEX_* read + validate, update
+switches, version bookkeeping), or excluded with a recorded reason
+(PLATFORM_PASSWORD and custom update-server username are credentials;
+update sources, hotkey JSON, PREVENT_AC, internal/layout JSON, and
+keys covered by dedicated operations). Confirm-required config keys:
+POWER_BOOT, UNINSTALL_DLL_AFTER_QUIT_SOFT, ALLOW_GAME_INJECT,
+ALLOW_PLATFORM_INJECT, STRATEGY, ENABLE_MOUSE, MOUSE_CONTROL_MODE,
+SOFT_PROTECTED_MODE.
+

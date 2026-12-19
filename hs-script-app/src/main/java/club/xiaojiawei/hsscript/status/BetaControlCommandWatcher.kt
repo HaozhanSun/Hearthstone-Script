@@ -146,6 +146,10 @@ object BetaControlCommandWatcher {
             request.operation == BetaControlOperation.START ||
                 request.operation == BetaControlOperation.RESUME -> "queued"
             request.operation == BetaControlOperation.CHECK_UPDATE -> "checking"
+            request.operation == BetaControlOperation.DOWNLOAD_UPDATE -> "downloading"
+            request.operation == BetaControlOperation.LAUNCH_GAME ||
+                request.operation == BetaControlOperation.LAUNCH_PLATFORM ||
+                request.operation == BetaControlOperation.INJECT_GAME -> "queued"
             else -> "ok"
         }
         write(
@@ -158,12 +162,14 @@ object BetaControlCommandWatcher {
 
     private fun apply(request: BetaControlRequest): Pair<Boolean, String> {
         val controller = WindowUtil.getController(WindowEnum.MAIN) as? MainController
+        if (request.operation in BetaControlRemainingOps.operations) {
+            return BetaControlRemainingOps.apply(request, controller)
+        }
         val accepted = when (request.operation) {
             BetaControlOperation.PAUSE -> controller?.requestPauseFromBetaManualTest() == true
             BetaControlOperation.START -> controller?.requestStartFromBetaManualTest() == true
             BetaControlOperation.RESUME -> controller?.betaControlResume() == true
             BetaControlOperation.CHECK_UPDATE -> controller?.betaControlCheckUpdate() == true
-            BetaControlOperation.RESET_STATS -> controller?.betaControlResetStatistics() == true
             BetaControlOperation.OPEN_VERSION -> controller?.betaControlOpenVersion() == true
             BetaControlOperation.CLEAR_LOG -> controller?.betaControlClearLog() == true
             BetaControlOperation.SELECT -> controller?.betaControlSelect(
@@ -255,7 +261,7 @@ object BetaControlCommandWatcher {
         return statistics.betaControlApplyFilter(filter)
     }
 
-    /** Current canonical values for every tier-1 config key. */
+    /** Current canonical values for every allowlisted config key. */
     internal fun currentConfigValues(): Map<String, String> =
         BetaControlConfigAllowlist.specs.associate { spec ->
             spec.key to when (spec.type) {
@@ -263,8 +269,18 @@ object BetaControlCommandWatcher {
                     ConfigUtil.getBoolean(spec.config).toString()
                 BetaControlConfigAllowlist.Type.INT ->
                     ConfigUtil.getInt(spec.config).toString()
+                BetaControlConfigAllowlist.Type.LONG ->
+                    ConfigUtil.getLong(spec.config).toString()
+                BetaControlConfigAllowlist.Type.DOUBLE ->
+                    BetaControlConfigAllowlist.canonical(
+                        spec.key,
+                        ConfigUtil.getString(spec.config),
+                    ) ?: ConfigUtil.getString(spec.config)
                 BetaControlConfigAllowlist.Type.ENUM ->
                     ConfigUtil.getString(spec.config).uppercase()
+                BetaControlConfigAllowlist.Type.STRING,
+                BetaControlConfigAllowlist.Type.PATH ->
+                    ConfigUtil.getString(spec.config)
             }
         }
 
@@ -276,6 +292,8 @@ object BetaControlCommandWatcher {
                 ConfigUtil.putBoolean(spec.config, canonical.toBooleanStrict())
             spec.type == BetaControlConfigAllowlist.Type.INT ->
                 ConfigUtil.putInt(spec.config, canonical.toInt())
+            spec.type == BetaControlConfigAllowlist.Type.LONG ->
+                ConfigUtil.putLong(spec.config, canonical.toLong())
             else -> ConfigUtil.putString(spec.config, canonical)
         }
     }
@@ -311,7 +329,17 @@ object BetaControlCommandWatcher {
                     bound.valueChanged(from.toInt(), to.toInt())
                     started
                 }
-                BetaControlConfigAllowlist.Type.ENUM -> true
+                BetaControlConfigAllowlist.Type.DOUBLE -> {
+                    @Suppress("UNCHECKED_CAST")
+                    val bound = service as Service<Float>
+                    val started = bound.intelligentStartStop(to.toFloat())
+                    bound.valueChanged(from.toFloat(), to.toFloat())
+                    started
+                }
+                BetaControlConfigAllowlist.Type.ENUM,
+                BetaControlConfigAllowlist.Type.LONG,
+                BetaControlConfigAllowlist.Type.STRING,
+                BetaControlConfigAllowlist.Type.PATH -> true
             }
         }
         val applied = runCatching {
