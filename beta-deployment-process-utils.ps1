@@ -46,9 +46,17 @@ function Get-HsScriptRuntimeChannelFromCommandLine(
     if ([string]::IsNullOrWhiteSpace($CommandLine)) { return $null }
     $root = Get-HsScriptCanonicalRuntimeRoot $BetaRuntimeRoot
     $parent = Split-Path -Parent $root
+    # The passed root may be any managed channel root (Beta, RC, Stable);
+    # derive sibling channel roots from the parent, not from assuming the
+    # passed root is Beta. A non-standard leaf keeps the legacy Beta-root
+    # interpretation so custom Beta roots still resolve.
+    $leaf = Split-Path -Leaf $root
+    $betaRoot = if ($leaf -in @('Hearthstone Script Beta', 'Hearthstone Script Release Candidate', 'Hearthstone Script')) {
+        Join-Path $parent 'Hearthstone Script Beta'
+    } else { $root }
     $channelRoots = [ordered]@{
         stable = Join-Path $parent 'Hearthstone Script'
-        beta = $root
+        beta = $betaRoot
         'release-candidate' = Join-Path $parent 'Hearthstone Script Release Candidate'
     }
     foreach ($channel in $channelRoots.Keys) {

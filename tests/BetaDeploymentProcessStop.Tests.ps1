@@ -423,10 +423,25 @@ Write-Output ("CALLER_RESUMED stoppedCount={0}" -f $result.Count)
     Assert-Equal $true $staleRejected 'reused PID without Beta command line is refused'
     Assert-Equal 4 $stopped.Count 'foreign RC is never stopped; only the four verified Beta marker/JAR PIDs are selected'
 
-    $nonBetaRejected = $false
-    try { Stop-ManagedHsScriptProcesses -RuntimeRoot $otherRoot -GetProcessRecords { @() } | Out-Null }
-    catch { $nonBetaRejected = $_.Exception.Message -match 'non-Beta runtime root' }
-    Assert-Equal $true $nonBetaRejected 'helper refuses RC/Stable roots'
+    # Generalized stop: RC root is a managed channel root now. It selects
+    # only RC-owned PIDs and ignores Beta/Stable JVMs, mirroring Beta.
+    $rcRecords = @(
+        [pscustomobject]@{ Name = 'javaw.exe'; ProcessId = 201; CommandLine = "javaw.exe -jar `"$rcJar`"" },
+        [pscustomobject]@{ Name = 'java.exe'; ProcessId = 202; CommandLine = "java.exe -jar `"$betaJar`"" },
+        [pscustomobject]@{ Name = 'java.exe'; ProcessId = 203; CommandLine = "java.exe -jar `"$stableJar`"" }
+    )
+    $stoppedBeforeRc = $stopped.Count
+    $rcStoppedIds = @(Stop-ManagedHsScriptProcesses -RuntimeRoot $otherRoot -GetProcessRecords { $rcRecords } -StopProcess { param($ProcessId) $stopped.Add([int]$ProcessId) })
+    Assert-Equal 1 $rcStoppedIds.Count 'only exact RC runtime Java PID is selected for RC root'
+    Assert-Equal 201 $rcStoppedIds[0] 'RC PID selected for RC root'
+    Assert-Equal ($stoppedBeforeRc + 1) $stopped.Count 'Beta/Stable JVMs are never sent to the RC stop callback'
+
+    $unknownRoot = Join-Path $tempRoot 'Hearthstone Script Unknown'
+    New-Item -ItemType Directory -Path $unknownRoot -Force | Out-Null
+    $unknownRejected = $false
+    try { Stop-ManagedHsScriptProcesses -RuntimeRoot $unknownRoot -GetProcessRecords { @() } | Out-Null }
+    catch { $unknownRejected = $_.Exception.Message -match 'unknown runtime root' }
+    Assert-Equal $true $unknownRejected 'helper refuses unknown runtime roots'
 } finally {
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }
@@ -471,4 +486,4 @@ if (-not $deployScript.Contains('$betaDeploymentProcessUtilsSource = Join-Path $
     throw 'Beta process-stop helper must be loaded from the Beta source root'
 }
 
-Write-Output 'BetaDeploymentProcessStop.Tests: PASS (Beta-only ownership, exact foreign RC title exclusion with absent/stale marker, unknown-title refusal, stale marker byte preservation, game-preserving restart guard, canonical launch, exact deployment/PID verification, exact marker fallback, PID/name/manifest refusal, missing/corrupt marker, unrelated JVM, original error propagation)'
+Write-Output 'BetaDeploymentProcessStop.Tests: PASS (channel-matched Beta/RC ownership, unknown-root refusal, exact foreign RC title exclusion with absent/stale marker, unknown-title refusal, stale marker byte preservation, game-preserving restart guard, canonical launch, exact deployment/PID verification, exact marker fallback, PID/name/manifest refusal, missing/corrupt marker, unrelated JVM, original error propagation)'
