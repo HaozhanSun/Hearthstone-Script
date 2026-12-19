@@ -14,6 +14,8 @@ import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
  * later phase from winning the current live root.
  */
 enum class MctsActionOrderPhase(val monotonicRank: Int) {
+    /** A generated removal spell that can kill a visible enemy minion. */
+    TACTICAL_SPELL(-1),
     /** Explicit Pirate DH exception after a hero attack. */
     POST_HERO_ATTACK_LOCATION(7),
     /** Explicit Pirate DH exception between two Cliffside activations. */
@@ -55,6 +57,13 @@ interface MctsDecisionModel {
     /** A soft timing rule. Returning true removes a card from this node. */
     fun shouldDefer(card: Card, war: War): Boolean = false
 
+    /**
+     * Optional stable diagnostic for a card that [shouldDefer] removes.
+     * Implementations must return null unless they also return true from
+     * [shouldDefer]; the value is telemetry only and never changes legality.
+     */
+    fun cardDeferralReason(card: Card, war: War): String? = null
+
     /** Whether a card with no parsed action may use the generic opaque action. */
     fun canCreateOpaqueAction(card: Card, war: War): Boolean = false
 
@@ -84,6 +93,20 @@ interface MctsDecisionModel {
     fun shouldRetryAfterEmptySearch(war: War): Boolean = false
 
     /**
+     * Some cards are created by a long game animation (for example a quest
+     * reward).  The live executor may need to wait before sending the click,
+     * even though the parser has already published the card in hand.
+     */
+    fun preDispatchWaitMillis(action: Action, war: War): Long = 0L
+
+    /**
+     * A dispatch can be valid but temporarily unconfirmed while that card's
+     * creation animation is still settling.  Return true for one bounded
+     * retry instead of quarantining the creator immediately.
+     */
+    fun shouldRetryAfterUnconfirmedDispatch(action: Action, war: War, attempt: Int): Boolean = false
+
+    /**
      * Classify an action for the live/receding-horizon phase fence. The
      * default is deliberately opt-in: only a deck model that understands the
      * semantics of its cards should install a hard action-order fence.
@@ -97,7 +120,15 @@ interface MctsDecisionModel {
      * action may become a valid last-resort choice, while an action rejected
      * here must never be resurrected when every other candidate is filtered.
      */
-    fun isActionLegal(action: Action, war: War): Boolean = true
+    fun isActionLegal(action: Action, war: War): Boolean = CardTimingPolicy.isActionLegal(action, war)
+
+    /**
+     * Allow a deck model to reopen an earlier action-order phase when a
+     * resource-bridge action (for example Coin) has made that action newly
+     * payable. The normal phase fence remains monotonic unless a model opts
+     * into this narrow, state-backed exception.
+     */
+    fun allowsActionOrderReopen(action: Action, war: War): Boolean = false
 
     /**
      * A hard sequencing hook for actions whose timing is part of the card's
@@ -113,6 +144,13 @@ interface MctsDecisionModel {
     fun isDeferredAction(action: Action, war: War): Boolean = false
 
     /**
+     * Optional machine-readable explanation for a model-specific candidate
+     * filter. The MCTS scanner calls this only for actions that the model has
+     * already rejected or deferred, so an explanation cannot change legality.
+     */
+    fun actionFilterReason(action: Action, war: War): String? = null
+
+    /**
      * Hard first-pass lethal gate. When the root contains one or more actions
      * that are part of a currently legal face-lethal route, the tree exposes
      * that route before applying the ordinary phase fence or soft priors.
@@ -122,8 +160,17 @@ interface MctsDecisionModel {
     /** Non-binding action prior used by the experimental expander/rollout. */
     fun actionPrior(action: Action, war: War): Double = 0.0
 
+    /** Optional human-readable explanation for a candidate's numeric prior. */
+    fun actionPriorReason(action: Action, war: War): String? = null
+
     /** Apply deterministic effects that happen before the action resolves. */
     fun beforeSimulatedAction(war: War, action: Action): SimulationResult = SimulationResult()
+
+    /** Allow a deck model to veto a card-specific simulated turn-start trigger. */
+    fun shouldSimulateTurnStart(card: Card, war: War): Boolean = true
+
+    /** Allow a deck model to keep an illegal/stale action out of simulation. */
+    fun shouldSimulateAction(action: Action, war: War): Boolean = true
 
     /** Apply deterministic effects and expected-only rewards after resolution. */
     fun afterSimulatedAction(before: War, after: War, action: Action): SimulationResult = SimulationResult()

@@ -13,6 +13,14 @@ Safety model
 * Dry-run is the DEFAULT. Nothing executes remotely unless ``--execute``
   is passed explicitly. ``--dry-run`` records every command that would
   run (argv + decoded PowerShell) in the JSON report and runs none.
+* User evidence override is explicit and fail-closed:
+  ``--user-override-evidence "<reason>"`` waives ONLY the >=3
+  games/terminal-markers count threshold (still >=1 game, markers >=
+  games). Identity binding (branch/commit/artifact/hash/channel/
+  status/stable-process/screenshot) is never waived, an empty reason
+  or combination with --no-evidence blocks, and the override (reason,
+  counts, waived threshold) is recorded in the JSON report and passed
+  to the promote script as -UserOverrideEvidenceReason.
 * Preflight is fail-closed: channel identity, version and the deployed
   JAR SHA256 are verified against ``deployment-manifest.json`` before
   any mutation; Beta evidence must match the Beta manifest exactly
@@ -110,7 +118,8 @@ import uuid
 from dataclasses import dataclass, field
 
 __all__ = [
-    "validate_manifest", "validate_evidence", "parse_version",
+    "validate_manifest", "validate_evidence", "evidence_override_record",
+    "parse_version",
     "count_log_markers", "check_log_parity",
     "plan_steps", "prune_eligible", "run_promotion", "main",
     "Options", "resolve_options", "DryRunRunner", "SubprocessRunner",
@@ -219,9 +228,14 @@ def _is_int(v):
     return isinstance(v, int) and not isinstance(v, bool)
 
 
-def validate_evidence(evidence, manifest):
+def validate_evidence(evidence, manifest, user_override_reason=None):
     """Return reasons Beta evidence does not exactly prove `manifest`.
-    Pure, fail-closed; empty list means exact-match PASS evidence."""
+    Pure, fail-closed; empty list means exact-match PASS evidence.
+
+    ``user_override_reason`` (explicit user authorization, recorded by
+    the caller) waives ONLY the >=3 games/terminal-markers threshold,
+    and only down to >=1 game with markers >= games. Every identity
+    field still must match exactly; a blank reason waives nothing."""
     reasons = []
     if not isinstance(evidence, dict):
         return [f"evidence is not a JSON object: {type(evidence).__name__}"]
@@ -249,10 +263,15 @@ def validate_evidence(evidence, manifest):
     if not re.fullmatch(r"[0-9a-f]{64}", ev_sha) or ev_sha != mf_sha:
         reasons.append("evidence artifactSha256 does not exactly match manifest")
     games, markers = evidence.get("gamesCompleted"), evidence.get("terminalMarkers")
-    if not _is_int(games) or games < 3:
-        reasons.append(f"evidence gamesCompleted {games!r} < 3")
-    if not _is_int(markers) or markers < 3:
-        reasons.append(f"evidence terminalMarkers {markers!r} < 3")
+    override = bool(str(user_override_reason or "").strip())
+    min_games = 1 if override else 3
+    min_markers = 1 if override else 3
+    if not _is_int(games) or games < min_games:
+        reasons.append(f"evidence gamesCompleted {games!r} < {min_games}"
+                       + (" (user override floor)" if override else ""))
+    if not _is_int(markers) or markers < min_markers:
+        reasons.append(f"evidence terminalMarkers {markers!r} < {min_markers}"
+                       + (" (user override floor)" if override else ""))
     if _is_int(games) and _is_int(markers) and markers < games:
         reasons.append("evidence terminalMarkers < gamesCompleted; inconsistent")
     if evidence.get("scriptProcessStable") is not True:
@@ -261,6 +280,32 @@ def validate_evidence(evidence, manifest):
     if not isinstance(shot, str) or not shot.strip():
         reasons.append("evidence finalScreenshotPath missing")
     return reasons
+
+
+def evidence_override_record(evidence, user_override_reason):
+    """Audit record for an explicit user evidence override, else None.
+
+    Pure. ``applied`` is True only when the override actually waived
+    the >=3 threshold (counts below 3); passing the flag with full
+    evidence records applied=False so the report never overclaims."""
+    reason = str(user_override_reason or "").strip()
+    if not reason:
+        return None
+    ev = evidence if isinstance(evidence, dict) else {}
+    games, markers = ev.get("gamesCompleted"), ev.get("terminalMarkers")
+    applied = bool((_is_int(games) and games < 3)
+                   or (_is_int(markers) and markers < 3))
+    return {
+        "userOverride": True,
+        "reason": reason,
+        "applied": applied,
+        "waived": "gamesCompleted/terminalMarkers >= 3 threshold" if applied else None,
+        "gamesCompleted": games,
+        "terminalMarkers": markers,
+        "sourceBranch": ev.get("sourceBranch"),
+        "sourceCommit": ev.get("sourceCommit"),
+        "artifactName": ev.get("artifactName"),
+    }
 
 
 # ------------------------------------------------------------- log parity
@@ -549,6 +594,7 @@ class Options:
     evidence_json: str = None
     evidence_remote_path: str = None
     no_evidence: bool = False
+    user_override_evidence: str = None
     manifest_json: str = None
     rc_manifest_json: str = None
     worktree: str = None
@@ -667,6 +713,7 @@ def resolve_options(ns):
         evidence_json=evidence_json,
         evidence_remote_path=evidence_remote,
         no_evidence=bool(getattr(ns, "no_evidence", False)),
+        user_override_evidence=getattr(ns, "user_override_evidence", None),
         manifest_json=getattr(ns, "manifest_json", None),
         rc_manifest_json=getattr(ns, "rc_manifest_json", None),
         worktree=worktree,
@@ -761,6 +808,16 @@ def config_missing(command, opts):
     if cmd in ("preflight", "beta-to-rc", "full") and not opts.no_evidence:
         if not opts.evidence_json and not opts.evidence_remote_path:
             missing.append("--evidence-json (or --evidence-remote-path, or --no-evidence)")
+    if getattr(opts, "user_override_evidence", None) is not None:
+        if not str(opts.user_override_evidence).strip():
+            missing.append("--user-override-evidence requires a non-empty "
+                           "reason (explicit user authorization)")
+        if opts.no_evidence:
+            missing.append("--user-override-evidence cannot combine with "
+                           "--no-evidence (override still requires evidence)")
+        if cmd not in ("preflight", "beta-to-rc", "full"):
+            missing.append("--user-override-evidence only applies to "
+                           "preflight/beta-to-rc/full evidence validation")
     launch_rc = bool(opts.launch_rc_command or opts.shortcut_root)
     launch_beta = bool(opts.launch_beta_command or opts.shortcut_root)
     if cmd in ("beta-to-rc", "full") and not launch_rc:
@@ -1278,6 +1335,7 @@ class Promoter:
         self.gaps = list(_STATIC_GAPS)
         self.identity = {}          # channel -> {root, manifest, payload, real}
         self.evidence = None
+        self.evidence_override = None
         self.state = {"beta_stopped": False, "rc_launched": False,
                       "beta_restored": False, "baseline": None,
                       "merge_head": None, "verified_commit": None}
@@ -1452,26 +1510,36 @@ class Promoter:
         if evidence is None:
             raise BlockedError("no evidence source configured")
         self.evidence = evidence
+        self.evidence_override = evidence_override_record(
+            evidence, opts.user_override_evidence)
+        override_note = ""
+        if self.evidence_override:
+            override_note = (
+                f" USER_OVERRIDE applied={self.evidence_override['applied']} "
+                f"reason={self.evidence_override['reason']!r}")
         beta = self.identity.get("beta")
         if beta and beta.get("real"):
-            reasons = validate_evidence(evidence, beta["manifest"])
+            reasons = validate_evidence(evidence, beta["manifest"],
+                                        opts.user_override_evidence)
             if reasons:
                 raise StepError("evidence exact-match failed: " + "; ".join(reasons))
             return (f"evidence PASS exact match: games={evidence.get('gamesCompleted')} "
                     f"markers={evidence.get('terminalMarkers')} "
-                    f"commit={str(evidence.get('sourceCommit'))[:12]}")
+                    f"commit={str(evidence.get('sourceCommit'))[:12]}"
+                    f"{override_note}")
         # Dry-run without a real manifest: internal consistency only.
         pseudo = {"sourceBranch": evidence.get("sourceBranch"),
                   "sourceCommit": evidence.get("sourceCommit"),
                   "appJar": evidence.get("artifactName"),
                   "appJarSha256": evidence.get("artifactSha256")}
-        reasons = validate_evidence(evidence, pseudo)
+        reasons = validate_evidence(evidence, pseudo,
+                                    opts.user_override_evidence)
         if reasons:
             raise StepError("evidence internally invalid: " + "; ".join(reasons))
         return ("dry-run: evidence internally PASS "
                 f"(games={evidence.get('gamesCompleted')}, "
                 f"markers={evidence.get('terminalMarkers')}); exact match "
-                "against remote Beta manifest not executed")
+                f"against remote Beta manifest not executed{override_note}")
 
     def step_verify_evidence_files_remote(self):
         opts = self.opts
@@ -1504,6 +1572,9 @@ class Promoter:
         if not opts.no_evidence:
             params.append("-VerificationEvidencePath "
                           f"{ps_quote(opts.evidence_remote_path or '<evidence-path>')}")
+        if str(getattr(opts, "user_override_evidence", None) or "").strip():
+            params.append("-UserOverrideEvidenceReason "
+                          f"{ps_quote(str(opts.user_override_evidence).strip())}")
         if opts.shortcut_root:
             params.append(f"-ShortcutRoot {ps_quote(opts.shortcut_root)}")
         if preflight_only:
@@ -2250,6 +2321,7 @@ class Promoter:
             "commands": self.command_log,
             "identity": identity,
             "evidence": self.evidence,
+            "evidenceOverride": self.evidence_override,
             "state": self.state,
             "lockReleased": self.lock_released,
             "gaps": self.gaps,
@@ -2312,6 +2384,12 @@ def _add_common_arguments(parser):
                              "(default: same as --evidence-json)")
     parser.add_argument("--no-evidence", action="store_true", default=S,
                         help="skip the evidence gate (operator choice)")
+    parser.add_argument("--user-override-evidence", default=S, metavar="REASON",
+                        help="explicit user override waiving ONLY the >=3 "
+                             "games/markers evidence threshold (floor: >=1 "
+                             "game, markers >= games); identity fields still "
+                             "exact-match; reason is recorded in the report "
+                             "and passed to the promote script")
     parser.add_argument("--manifest-json", default=S,
                         help="local Beta deployment-manifest.json to "
                              "cross-check / validate in dry-run")

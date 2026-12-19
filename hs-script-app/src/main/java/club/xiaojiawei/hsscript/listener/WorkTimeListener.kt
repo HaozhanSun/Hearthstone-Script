@@ -7,6 +7,7 @@ import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.WindowEnum
 import club.xiaojiawei.hsscript.status.DebugRunController
 import club.xiaojiawei.hsscript.status.DebugRunLease
+import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.status.Mode
 import club.xiaojiawei.hsscript.status.PauseStatus
 import club.xiaojiawei.hsscript.status.ScheduleOverrideInfo
@@ -36,6 +37,7 @@ import java.time.ZonedDateTime
 import java.util.Random
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -63,6 +65,14 @@ object WorkTimeListener {
         val scheduleDate: LocalDate,
         val window: WorkTimeJitter.Window,
         val occurrence: WorkTimeWindow.Occurrence,
+    )
+
+    data class ScheduleRuleSnapshot(
+        val ruleSetId: String?,
+        val ruleIndex: Int?,
+        val rule: WorkTimeRule,
+        val scheduleDate: LocalDate?,
+        val effectiveWindow: String,
     )
 
     private val jitterCacheLock = Any()
@@ -229,7 +239,8 @@ object WorkTimeListener {
             val ruleSet: WorkTimeRuleSet = ruleSets.find { it.id == ruleSetId } ?: continue
             val scheduleDate = today.plusDays(dayOffset.toLong())
 
-            for ((ruleIndex, rule) in ruleSet.getTimeRules().filter { it.enable }.withIndex()) {
+            for ((ruleIndex, rule) in ruleSet.getTimeRules().withIndex()) {
+                if (!rule.enable) continue
                 val window = jitteredWindow(ruleSetId, ruleIndex, rule, scheduleDate) ?: continue
                 windows += ScheduledRuleWindow(
                     ruleSetId = ruleSetId,
@@ -346,10 +357,24 @@ object WorkTimeListener {
     /** True only when the ordinary configured schedule contains the current time. */
     private var scheduledDuringWorkDate = false
 
+    /** Exact scheduler-owned active row proof for guarded Beta schedule edits. */
+    fun isCurrentScheduledRule(ruleSetId: String, ruleIndex: Int): Boolean =
+        activeScheduleWindow()?.let { it.ruleSetId == ruleSetId && it.ruleIndex == ruleIndex } == true
+
     /**
      * 是否处于工作中
      */
     private val workingProperty = SimpleBooleanProperty(false)
+    private val recoveryRunGeneration = AtomicLong(0L)
+
+    init {
+        workingProperty.addListener { _, wasWorking, isWorking ->
+            if (!wasWorking && isWorking) recoveryRunGeneration.incrementAndGet()
+        }
+    }
+
+    /** Monotonic identity for an automation run; survives a Hearthstone-only restart. */
+    fun recoveryRunId(): Long = recoveryRunGeneration.get()
 
     /**
      * 当前工作时间规则
@@ -428,6 +453,20 @@ object WorkTimeListener {
     }
 
     fun isInsideConfiguredSchedule(): Boolean = scheduledDuringWorkDate
+
+    @Synchronized
+    fun currentScheduleRuleSnapshot(): ScheduleRuleSnapshot? {
+        if (!scheduledDuringWorkDate) return null
+        val rule = currentWorkTimeRule ?: return null
+        val window = currentScheduleWindow
+        return ScheduleRuleSnapshot(
+            ruleSetId = currentScheduleRuleSetId,
+            ruleIndex = currentScheduleRuleIndex,
+            rule = rule.clone(),
+            scheduleDate = currentScheduleDate,
+            effectiveWindow = if (window == null) "unknown" else "${window.start}-${window.end}",
+        )
+    }
 
     /** Called by DebugRunController after its monotonic lease expires. */
     fun onDebugRunExpired() {
@@ -524,6 +563,7 @@ object WorkTimeListener {
                     "window=${scheduleWindowDescription()}"
             }
         }
+        DeckStrategyManager.refreshRuntimeSelectionSnapshot("schedule-check:$decision")
 
         if (!canWork && overrideInfo != null) {
             suppressionReasons += "outside-hours"

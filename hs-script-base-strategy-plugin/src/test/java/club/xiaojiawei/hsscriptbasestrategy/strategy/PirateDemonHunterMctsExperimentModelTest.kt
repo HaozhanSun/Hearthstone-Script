@@ -26,6 +26,79 @@ import kotlin.test.assertTrue
 class PirateDemonHunterMctsExperimentModelTest {
 
     @Test
+    fun `battlefield is illegal until two friendly minions are established`() {
+        val war = testWar().apply { me.resources = 4 }
+        val battlefield = testCard(PirateDemonHunterMctsExperimentModel.BATTLEFIELD).apply {
+            cardType = CardTypeEnum.SPELL
+            cost = 2
+        }
+        val action = PlayAction({}, {}, battlefield)
+
+        assertFalse(PirateDemonHunterMctsExperimentModel.isActionLegal(action, war))
+
+        repeat(2) {
+            war.addCard(testCard("BATTLEFIELD_MINION_$it"), war.me.playArea)
+        }
+        assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(action, war))
+    }
+
+    @Test
+    fun `magnifying glaive is held when it neither draws nor kills`() {
+        val war = testWar().apply { me.resources = 3 }
+        val glaive = testCard(PirateDemonHunterMctsExperimentModel.MAGNIFYING_GLAIVE).apply {
+            cardType = CardTypeEnum.WEAPON
+            cost = 3
+            atc = 3
+        }
+        repeat(5) {
+            war.addCard(testCard("GLAIVE_HAND_$it"), war.me.handArea)
+        }
+        val action = PlayAction({}, {}, glaive)
+
+        assertFalse(PirateDemonHunterMctsExperimentModel.isActionLegal(action, war))
+
+        val enemy = testCard("GLAIVE_TARGET").apply {
+            cardType = CardTypeEnum.MINION
+            health = 3
+            damage = 0
+        }
+        war.addCard(enemy, war.rival.playArea)
+        assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(action, war))
+    }
+
+    @Test
+    fun `magnifying glaive does not borrow stale hero attack to claim a kill`() {
+        val war = testWar().apply { me.resources = 3 }
+        val hero = testCard("STALE_ATTACK_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            atc = 6
+            health = 30
+        }
+        val rivalMinion = testCard("TOO_HEALTHY_FOR_GLAIVE").apply {
+            cardType = CardTypeEnum.MINION
+            health = 5
+            damage = 0
+        }
+        val glaive = testCard(PirateDemonHunterMctsExperimentModel.MAGNIFYING_GLAIVE).apply {
+            cardType = CardTypeEnum.WEAPON
+            cost = 3
+            atc = 3
+        }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(rivalMinion, war.rival.playArea)
+        repeat(5) {
+            war.addCard(testCard("STALE_ATTACK_HAND_$it"), war.me.handArea)
+        }
+
+        assertFalse(
+            PirateDemonHunterMctsExperimentModel.isActionLegal(
+                PlayAction({}, {}, glaive),
+                war,
+            ),
+        )
+    }
+
+    @Test
     fun `hero attack suppresses nonlethal face and keeps the first deterministic kill target`() {
         val war = testWar()
         val hero = testCard("DH_HERO").apply {
@@ -180,6 +253,161 @@ class PirateDemonHunterMctsExperimentModelTest {
         assertTrue(!PirateDemonHunterMctsExperimentModel.isActionLegal(face, war))
         assertTrue(!PirateDemonHunterMctsExperimentModel.isActionLegal(lowThreatAttack, war))
         assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(highThreatAttack, war))
+    }
+
+    @Test
+    fun `hero attack prefers the healthier equal-attack killable minion over a ready one`() {
+        val war = testWar()
+        val hero = testCard("WEAPON_TRADE_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            // Card.atc is the live attack total after the weapon is equipped;
+            // the weapon entity is kept separately for durability/metadata.
+            atc = 3
+            health = 30
+            isExhausted = false
+        }
+        val weapon = testCard("TLC_833").apply {
+            cardType = CardTypeEnum.WEAPON
+            atc = 2
+            health = 2
+        }
+        val rivalHero = testCard("WEAPON_TRADE_RIVAL_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            health = 20
+        }
+        val healthier = testCard("REV_246").apply {
+            atc = 2
+            health = 3
+            isExhausted = true
+        }
+        val ready = testCard("TLC_903t").apply {
+            atc = 2
+            health = 1
+            isExhausted = false
+        }
+        war.addCard(hero, war.me.playArea)
+        war.me.playArea.weapon = weapon
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(healthier, war.rival.playArea)
+        war.addCard(ready, war.rival.playArea)
+
+        val healthierAttack = AttackAction({}, {}, hero, targetEntityId = healthier.entityId)
+        val readyAttack = AttackAction({}, {}, hero, targetEntityId = ready.entityId)
+
+        assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(healthierAttack, war))
+        assertFalse(PirateDemonHunterMctsExperimentModel.isActionLegal(readyAttack, war))
+    }
+
+    @Test
+    fun `hero cannot attack a seven-health minion when four attack cannot kill it`() {
+        val war = testWar()
+        val hero = testCard("FOUR_ATTACK_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 4
+            health = 30
+            isExhausted = false
+        }
+        val rivalHero = testCard("FOUR_ATTACK_RIVAL_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 20
+        }
+        val killable = testCard("KILLABLE_THREAT").apply { atc = 3; health = 4 }
+        val tooHealthy = testCard("SEVEN_HEALTH_THREAT").apply { atc = 7; health = 7 }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(killable, war.rival.playArea)
+        war.addCard(tooHealthy, war.rival.playArea)
+
+        val killableAttack = AttackAction({}, {}, hero, targetEntityId = killable.entityId)
+        val tooHealthyAttack = AttackAction({}, {}, hero, targetEntityId = tooHealthy.entityId)
+        val face = AttackAction({}, {}, hero, targetEntityId = rivalHero.entityId, targetIsHero = true)
+
+        assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(killableAttack, war))
+        assertTrue(!PirateDemonHunterMctsExperimentModel.isActionLegal(tooHealthyAttack, war))
+        assertTrue(!PirateDemonHunterMctsExperimentModel.isActionLegal(face, war))
+    }
+
+    @Test
+    fun `hero weapon is not double counted when deciding whether an enemy can be killed`() {
+        val war = testWar()
+        val hero = testCard("THREE_ATTACK_HERO_WITH_WEAPON").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 3
+            health = 30
+            isExhausted = false
+        }
+        val weapon = testCard("THREE_ATTACK_WEAPON_ALREADY_MERGED").apply {
+            cardType = CardTypeEnum.WEAPON
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 3
+            durability = 2
+            health = 0
+        }
+        val rivalHero = testCard("RIVAL_HERO_FOR_NO_DOUBLE_COUNT").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 20
+        }
+        val eightAttackFourHealth = testCard("EIGHT_ATTACK_FOUR_HEALTH").apply {
+            cardType = CardTypeEnum.MINION
+            atc = 8
+            health = 4
+            isExhausted = true
+        }
+        war.addCard(hero, war.me.playArea)
+        war.me.playArea.weapon = weapon
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(eightAttackFourHealth, war.rival.playArea)
+
+        val heroAttack = AttackAction(
+            {},
+            {},
+            hero,
+            targetEntityId = eightAttackFourHealth.entityId,
+        )
+
+        assertEquals(3, PirateHeroAttackTargetPolicy.effectiveHeroAttack(hero, war))
+        assertFalse(PirateDemonHunterMctsExperimentModel.isActionLegal(heroAttack, war))
+    }
+
+    @Test
+    fun `exhausted friendly minion cannot be counted for a combined hero kill`() {
+        val war = testWar()
+        val hero = testCard("THREE_ATTACK_HERO_EXHAUSTED_HELPER").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 3
+            health = 30
+            isExhausted = false
+        }
+        val rivalHero = testCard("RIVAL_HERO_FOR_EXHAUSTED_HELPER").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 20
+        }
+        val target = testCard("FOUR_HEALTH_TARGET_WITH_NO_READY_HELPER").apply {
+            cardType = CardTypeEnum.MINION
+            atc = 8
+            health = 4
+            isExhausted = true
+        }
+        val exhaustedHelper = testCard("EXHAUSTED_ONE_ATTACK_HELPER").apply {
+            cardType = CardTypeEnum.MINION
+            atc = 1
+            health = 3
+            isExhausted = true
+        }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(exhaustedHelper, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(target, war.rival.playArea)
+
+        val heroAttack = AttackAction({}, {}, hero, targetEntityId = target.entityId)
+
+        assertFalse(PirateDemonHunterMctsExperimentModel.isActionLegal(heroAttack, war))
     }
 
     @Test
@@ -350,6 +578,35 @@ class PirateDemonHunterMctsExperimentModelTest {
             establishedBoardWar,
         )
         assertTrue(establishedBoardPrior > 0.0)
+    }
+
+    @Test
+    fun `fel barrage is valued by the lowest visible enemy without inventing a target`() {
+        val war = testWar()
+        val barrage = testCard(PirateDemonHunterMctsExperimentModel.FEL_BARRAGE).apply {
+            cardType = CardTypeEnum.SPELL
+            cost = 2
+        }
+        val action = PlayAction({}, {}, barrage)
+
+        val noEnemyPrior = PirateDemonHunterMctsExperimentModel.actionPrior(action, war)
+        assertEquals(1.0, noEnemyPrior)
+
+        val safeEnemy = testCard("SAFE_BARRAGE_ENEMY").apply {
+            cardType = CardTypeEnum.MINION
+            health = 7
+            damage = 0
+        }
+        war.addCard(safeEnemy, war.rival.playArea)
+        val nonLethalPrior = PirateDemonHunterMctsExperimentModel.actionPrior(action, war)
+        assertTrue(nonLethalPrior > noEnemyPrior)
+
+        safeEnemy.damage = 3
+        val lethalPriority = PirateDemonHunterMctsExperimentModel.actionPrior(action, war)
+        assertTrue(lethalPriority > nonLethalPrior)
+        // The model only scores the engine-generated no-target action; it does
+        // not create a target-choice action for SW_040.
+        assertTrue(PirateDemonHunterMctsExperimentModel.isKnownTunedCardId("SW_040"))
     }
 
     @Test
@@ -532,6 +789,186 @@ class PirateDemonHunterMctsExperimentModelTest {
     }
 
     @Test
+    fun `persistent pirate attack support is deferred behind ordinary attack`() {
+        val war = testWar()
+        val rivalHero = testCard("RIVAL_HERO_FOR_SUPPORT_ORDER").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+            atc = 0
+        }
+        val hozen = testCard(PirateDemonHunterMctsExperimentModel.HOZEN_ROUGHHOUSER).apply {
+            entityName = "粗暴的猴孙"
+            isTriggerVisual = true
+            isExhausted = false
+        }
+        val ordinary = testCard("ORDINARY_PIRATE_BEFORE_SUPPORT").apply {
+            isExhausted = false
+        }
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(hozen, war.me.playArea)
+        war.addCard(ordinary, war.me.playArea)
+
+        val hozenAttack = hozen.action.generateAttackActions(war, war.me).single()
+        assertTrue(PirateDemonHunterMctsExperimentModel.isDeferredAction(hozenAttack, war))
+        assertTrue(PirateDemonHunterMctsExperimentModel.actionPrior(hozenAttack, war) < 0.0)
+
+        val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
+        assertTrue(node.actions.any { it.creator?.entityId == ordinary.entityId })
+        assertTrue(node.actions.none { it.creator?.entityId == hozen.entityId })
+    }
+
+    @Test
+    fun `persistent pirate support cards do not defer one another`() {
+        val war = testWar()
+        val rivalHero = testCard("RIVAL_HERO_FOR_SUPPORT_CYCLE").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+            atc = 0
+        }
+        val firstSupport = testCard("PERSISTENT_PIRATE_SUPPORT_ONE").apply {
+            isAura = true
+            isExhausted = false
+        }
+        val secondSupport = testCard("PERSISTENT_PIRATE_SUPPORT_TWO").apply {
+            isAura = true
+            isExhausted = false
+        }
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(firstSupport, war.me.playArea)
+        war.addCard(secondSupport, war.me.playArea)
+
+        val firstAttack = firstSupport.action.generateAttackActions(war, war.me).single()
+        val secondAttack = secondSupport.action.generateAttackActions(war, war.me).single()
+        assertFalse(PirateDemonHunterMctsExperimentModel.isDeferredAction(firstAttack, war))
+        assertFalse(PirateDemonHunterMctsExperimentModel.isDeferredAction(secondAttack, war))
+
+        val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
+        assertTrue(node.actions.any { it.creator?.entityId == firstSupport.entityId })
+        assertTrue(node.actions.any { it.creator?.entityId == secondSupport.entityId })
+    }
+
+    @Test
+    fun `ready cliffside outranks adrenaline fiend attack shortcut`() {
+        val war = testWar()
+        val cliffside = testCard(PirateDemonHunterMctsExperimentModel.DANGEROUS_CLIFFSIDE).apply {
+            cardType = CardTypeEnum.LOCATION
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 0
+            health = 3
+            isExhausted = false
+            isLocationActionCooldown = false
+        }
+        val fiend = testCard(PirateDemonHunterMctsExperimentModel.ADRENALINE_FIEND).apply {
+            isExhausted = false
+        }
+        val ordinary = testCard("ORDINARY_PIRATE_BEHIND_CLIFFSIDE").apply {
+            isExhausted = false
+        }
+        war.addCard(cliffside, war.me.playArea)
+        war.addCard(fiend, war.me.playArea)
+        war.addCard(ordinary, war.me.playArea)
+
+        val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
+        assertEquals(1, node.actions.size)
+        assertTrue(node.actions.single() is PowerAction)
+        assertEquals(cliffside.entityId, node.actions.single().creator?.entityId)
+    }
+
+    @Test
+    fun `weapons attendant is normally playable when a friendly pirate is alive`() {
+        val war = testWar()
+        val attendant = testCard(PirateDemonHunterMctsExperimentModel.WEAPONS_ATTENDANT).apply {
+            cost = 6
+        }
+        val friendlyPirate = testCard("FRIENDLY_PIRATE_FOR_ATTENDANT").apply {
+            isExhausted = true
+        }
+        war.addCard(attendant, war.me.handArea)
+        war.addCard(friendlyPirate, war.me.playArea)
+
+        val play = attendant.action.generatePlayActions(war, war.me).single()
+        assertFalse(PirateDemonHunterMctsExperimentModel.isDeferredAction(play, war))
+        assertTrue(PirateDemonHunterMctsExperimentModel.actionPrior(play, war) > 0.0)
+    }
+
+    @Test
+    fun `weapons attendant waits when no friendly pirate and another card is executable`() {
+        val war = testWar()
+        val attendant = testCard(PirateDemonHunterMctsExperimentModel.WEAPONS_ATTENDANT).apply {
+            cost = 6
+        }
+        val otherCard = testCard("OTHER_EXECUTABLE_CARD_FOR_ATTENDANT").apply {
+            cost = 1
+        }
+        war.addCard(attendant, war.me.handArea)
+        war.addCard(otherCard, war.me.handArea)
+
+        val play = attendant.action.generatePlayActions(war, war.me).single()
+        assertTrue(PirateDemonHunterMctsExperimentModel.isDeferredAction(play, war))
+
+        val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
+        assertTrue(node.actions.any { it.creator?.entityId == otherCard.entityId })
+        assertTrue(node.actions.none { it.creator?.entityId == attendant.entityId })
+    }
+
+    @Test
+    fun `weapons attendant is allowed when it is the only remaining action`() {
+        val war = testWar()
+        val attendant = testCard(PirateDemonHunterMctsExperimentModel.WEAPONS_ATTENDANT).apply {
+            cost = 6
+        }
+        war.addCard(attendant, war.me.handArea)
+
+        val play = attendant.action.generatePlayActions(war, war.me).single()
+        assertFalse(PirateDemonHunterMctsExperimentModel.isDeferredAction(play, war))
+        val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
+        assertTrue(node.actions.any { it.creator?.entityId == attendant.entityId })
+    }
+
+    @Test
+    fun `weapons attendant waits while attack or cliffside action remains`() {
+        val war = testWar()
+        val attendant = testCard(PirateDemonHunterMctsExperimentModel.WEAPONS_ATTENDANT).apply {
+            cost = 6
+        }
+        val attacker = testCard("ATTACKABLE_PIRATE_FOR_ATTENDANT").apply {
+            cardRace = CardRaceEnum.UNKNOWN
+            isExhausted = false
+        }
+        val rivalHero = testCard("RIVAL_HERO_FOR_ATTENDANT").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+            atc = 0
+        }
+        war.addCard(attendant, war.me.handArea)
+        war.addCard(attacker, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+
+        val play = attendant.action.generatePlayActions(war, war.me).single()
+        assertTrue(PirateDemonHunterMctsExperimentModel.isDeferredAction(play, war))
+
+        val withCliffside = testWar()
+        val cliffsideAttendant = testCard(PirateDemonHunterMctsExperimentModel.WEAPONS_ATTENDANT).apply {
+            cost = 6
+        }
+        val cliffside = testCard(PirateDemonHunterMctsExperimentModel.DANGEROUS_CLIFFSIDE).apply {
+            cardType = CardTypeEnum.LOCATION
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 3
+            isExhausted = false
+            isLocationActionCooldown = false
+        }
+        withCliffside.addCard(cliffsideAttendant, withCliffside.me.handArea)
+        withCliffside.addCard(cliffside, withCliffside.me.playArea)
+
+        val cliffsidePlay = cliffsideAttendant.action.generatePlayActions(withCliffside, withCliffside.me).single()
+        assertTrue(PirateDemonHunterMctsExperimentModel.isDeferredAction(cliffsidePlay, withCliffside))
+    }
+
+    @Test
     fun `adrenaline fiend values every pirate attack opportunity as hero attack`() {
         val war = testWar()
         val fiend = testCard(PirateDemonHunterMctsExperimentModel.ADRENALINE_FIEND)
@@ -596,7 +1033,10 @@ class PirateDemonHunterMctsExperimentModelTest {
         val card = testCard(PirateDemonHunterMctsExperimentModel.ADRENALINE_FIEND)
         val war = testWar()
         assertFalse(PirateDemonHunterMctsExperimentModel.shouldDefer(card, war))
-        assertTrue(HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V1.2 · build "))
+        assertTrue(
+            HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name()
+                .startsWith("海盗瞎 V${PirateMctsStrategyVersion.REVISION} · build "),
+        )
     }
 
     @Test
@@ -801,7 +1241,12 @@ class PirateDemonHunterMctsExperimentModelTest {
         })
 
         var afterMinionAttacks = afterSpellPlay
-        repeat(afterSpellPlay.actions.size) {
+        while (
+            afterMinionAttacks.actions.isNotEmpty() &&
+            afterMinionAttacks.actions.all {
+                it is AttackAction && it.creator?.cardType === CardTypeEnum.MINION
+            }
+        ) {
             assertTrue(afterMinionAttacks.actions.isNotEmpty())
             assertTrue(afterMinionAttacks.actions.all {
                 it is AttackAction && it.creator?.cardType === CardTypeEnum.MINION
@@ -948,13 +1393,9 @@ class PirateDemonHunterMctsExperimentModelTest {
 
         val afterPower = root.buildNextNode(root.actions.single())
         assertTrue(afterPower.actions.isNotEmpty())
-        assertTrue(afterPower.actions.all {
-            it is AttackAction && it.creator?.entityId == hero.entityId && it.targetEntityId == taunt.entityId
+        assertTrue(afterPower.actions.none {
+            it is AttackAction && it.creator?.entityId == hero.entityId
         })
-
-        val afterHero = afterPower.buildNextNode(afterPower.actions.single())
-        assertTrue(afterHero.actions.isNotEmpty())
-        assertTrue(afterHero.actions.all { it is AttackAction && it.creator?.entityId == minion.entityId })
     }
 
     @Test
@@ -1386,7 +1827,10 @@ class PirateDemonHunterMctsExperimentModelTest {
 
         assertEquals(MctsRootSelectionPolicy.GLOBAL_TURN_PLAN, global.rootSelectionPolicy)
         assertTrue(global.decisionModel === PirateDemonHunterMctsGlobalPlanModel)
-        assertTrue(HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name().startsWith("海盗瞎 V1.2 · build "))
+        assertTrue(
+            HsPirateDemonHunterMctsGlobalPlanDeckStrategy().name()
+                .startsWith("海盗瞎 V${PirateMctsStrategyVersion.REVISION} · build "),
+        )
     }
 
     @Test
@@ -1616,6 +2060,52 @@ class PirateDemonHunterMctsExperimentModelTest {
         )
         assertFalse(
             PirateDemonHunterMctsExperimentModel.isDeferredAction(PowerAction({}, {}, power), war),
+        )
+    }
+
+    @Test
+    fun `equipped weapon forces usable hero power before hero attack`() {
+        val war = testWar().apply { me.resources = 2 }
+        val hero = testCard("WEAPON_ORDER_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 0
+            health = 30
+            isExhausted = false
+        }
+        val rivalHero = testCard("WEAPON_ORDER_RIVAL_HERO").apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 0
+            health = 30
+        }
+        val weapon = testCard("WEAPON_ORDER_EQUIPPED").apply {
+            cardType = CardTypeEnum.WEAPON
+            cardRace = CardRaceEnum.UNKNOWN
+            atc = 3
+            durability = 2
+        }
+        val power = testCard("WEAPON_ORDER_POWER").apply {
+            cardType = CardTypeEnum.HERO_POWER
+            cardRace = CardRaceEnum.UNKNOWN
+            cost = 2
+            isLaunchpad = true
+            isExhausted = false
+            child += testCard("GDB_905").apply { cost = 2 }
+        }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+        war.me.playArea.weapon = weapon
+        war.addCard(power, war.me.playArea)
+
+        assertTrue(PirateAttackOrderPolicy.shouldUseHeroPowerBeforeWeaponAttack(war))
+        assertEquals(
+            MctsActionOrderPhase.HERO_POWER,
+            PirateDemonHunterMctsExperimentModel.actionOrderPhase(PowerAction({}, {}, power), war),
+        )
+        assertEquals(
+            MctsActionOrderPhase.HERO_ATTACK,
+            PirateDemonHunterMctsExperimentModel.actionOrderPhase(AttackAction({}, {}, hero), war),
         )
     }
 
@@ -1870,6 +2360,65 @@ class PirateDemonHunterMctsExperimentModelTest {
     }
 
     @Test
+    fun `patches is deferred behind another playable card but remains a last resort`() {
+        val war = testWar().apply { me.resources = 4 }
+        val patches = testCard(PirateDemonHunterMctsExperimentModel.PATCHES_THE_PIRATE).apply { cost = 1 }
+        val cliffside = testCard(PirateDemonHunterMctsExperimentModel.DANGEROUS_CLIFFSIDE).apply {
+            cardType = CardTypeEnum.LOCATION
+            cost = 4
+        }
+        war.addCard(patches, war.me.handArea)
+        war.addCard(cliffside, war.me.handArea)
+
+        assertTrue(
+            PirateDemonHunterMctsExperimentModel.isDeferredAction(
+                PlayAction({}, {}, patches),
+                war,
+            ),
+        )
+
+        val onlyPatches = testWar().apply { me.resources = 1 }
+        val onlyCard = testCard(PirateDemonHunterMctsExperimentModel.PATCHES_THE_PIRATE).apply { cost = 1 }
+        onlyPatches.addCard(onlyCard, onlyPatches.me.handArea)
+        assertFalse(
+            PirateDemonHunterMctsExperimentModel.isDeferredAction(
+                PlayAction({}, {}, onlyCard),
+                onlyPatches,
+            ),
+        )
+    }
+
+    @Test
+    fun `coin bridge keeps pilot patches legal after the spell phase`() {
+        val war = testWar().apply {
+            me.resources = 1
+            me.tempResources = 1
+        }
+        val pilotPatches = testCard(PirateDemonHunterMctsExperimentModel.PATCHES_THE_PILOT).apply {
+            cost = 1
+        }
+        val heroPower = testCard("HERO_POWER_AFTER_COIN").apply {
+            cardType = CardTypeEnum.HERO_POWER
+            cardRace = CardRaceEnum.UNKNOWN
+            cost = 1
+            isExhausted = false
+        }
+        war.addCard(pilotPatches, war.me.handArea)
+        war.addCard(heroPower, war.me.playArea)
+
+        val action = PlayAction({}, {}, pilotPatches)
+
+        assertTrue(PirateDemonHunterMctsExperimentModel.isActionLegal(action, war))
+        assertTrue(PirateDemonHunterMctsExperimentModel.allowsActionOrderReopen(action, war))
+        assertFalse(
+            PirateDemonHunterMctsExperimentModel.allowsActionOrderReopen(
+                PowerAction({}, {}, heroPower),
+                war,
+            ),
+        )
+    }
+
+    @Test
     fun `parachute brigand is not resurrected when the board is full`() {
         val war = testWar()
         repeat(war.me.playArea.maxSize) { index ->
@@ -1923,7 +2472,7 @@ class PirateDemonHunterMctsExperimentModelTest {
 
         val node = MonteCarloTreeNode(war, InitAction, testMctsArg(experimentalSearch = true))
 
-        assertTrue(node.actions.any { it is AttackAction && it.targetEntityId == taunt.entityId })
+        assertTrue(node.actions.none { it is AttackAction && it.targetEntityId == taunt.entityId })
         assertTrue(node.actions.none { it is AttackAction && it.targetIsHero })
     }
 

@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscriptbasestrategy.strategy
 
+import club.xiaojiawei.hsscriptbasestrategy.HsBaseStrategyPlugin
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.AttackAction
 import club.xiaojiawei.hsscriptcardsdk.bean.InitAction
@@ -10,6 +11,7 @@ import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
+import club.xiaojiawei.hsscriptcardsdk.cardparser.ParsedCardActionFactory
 import club.xiaojiawei.hsscriptcardsdk.enums.CardRaceEnum
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import club.xiaojiawei.hsscriptcardsdk.mcts.MonteCarloTreeNode
@@ -18,13 +20,25 @@ import club.xiaojiawei.hsscriptcardsdk.mcts.MctsActionOrderPhase
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsTurnPhaseFence
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class PirateWarriorMctsModelTest {
     @Test
+    fun `runtime strategy plugin descriptor reports current strategy version`() {
+        assertEquals("1.1.14", HsBaseStrategyPlugin().version())
+    }
+
+    @Test
     fun `battlefield is downranked until warrior has two friendly minions`() {
         val emptyBoard = testWar(turn = 2, mana = 3)
         val battlefield = testCard(PirateWarriorMctsModel.BATTLEFIELD, cost = 3)
+        assertFalse(
+            PirateWarriorMctsModel.isActionLegal(
+                PlayAction({}, {}, battlefield),
+                emptyBoard,
+            ),
+        )
         val emptyPrior = PirateWarriorMctsModel.actionPrior(
             PlayAction({}, {}, battlefield),
             emptyBoard,
@@ -78,6 +92,36 @@ class PirateWarriorMctsModelTest {
 
         rivalHero.health = 3
         assertTrue(PirateWarriorMctsModel.isActionLegal(face, war))
+    }
+
+    @Test
+    fun `warrior hero cannot attack a seven-health minion with only four attack`() {
+        val war = testWar(turn = 2, mana = 3)
+        val hero = testCard("WARRIOR_FOUR_ATTACK_HERO", cost = 0, attack = 4).apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+            isExhausted = false
+        }
+        val rivalHero = testCard("WARRIOR_FOUR_ATTACK_RIVAL_HERO", cost = 0, attack = 0).apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 20
+        }
+        val killable = testCard("WARRIOR_KILLABLE_THREAT", cost = 0, attack = 2).apply { health = 4 }
+        val tooHealthy = testCard("WARRIOR_SEVEN_HEALTH_THREAT", cost = 0, attack = 7).apply { health = 7 }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(killable, war.rival.playArea)
+        war.addCard(tooHealthy, war.rival.playArea)
+
+        val killableAttack = AttackAction({}, {}, hero, targetEntityId = killable.entityId)
+        val tooHealthyAttack = AttackAction({}, {}, hero, targetEntityId = tooHealthy.entityId)
+        val face = AttackAction({}, {}, hero, targetEntityId = rivalHero.entityId, targetIsHero = true)
+
+        assertTrue(PirateWarriorMctsModel.isActionLegal(killableAttack, war))
+        assertTrue(!PirateWarriorMctsModel.isActionLegal(tooHealthyAttack, war))
+        assertTrue(!PirateWarriorMctsModel.isActionLegal(face, war))
     }
 
     @Test
@@ -173,6 +217,43 @@ class PirateWarriorMctsModelTest {
     }
 
     @Test
+    fun `hero attack prefers the healthier equal-attack killable minion over a ready one`() {
+        val war = testWar(turn = 6, mana = 1)
+        val hero = testCard("WEAPON_TRADE_HERO", cost = 0, attack = 3).apply {
+            cardType = CardTypeEnum.HERO
+            health = 30
+            isExhausted = false
+        }
+        val weapon = testCard("TLC_833", cost = 0, attack = 2).apply {
+            cardType = CardTypeEnum.WEAPON
+            health = 2
+        }
+        val rivalHero = testCard("WEAPON_TRADE_RIVAL_HERO", cost = 0, attack = 0).apply {
+            cardType = CardTypeEnum.HERO
+            health = 20
+        }
+        val healthier = testCard("REV_246", cost = 0, attack = 2).apply {
+            health = 3
+            isExhausted = true
+        }
+        val ready = testCard("TLC_903t", cost = 0, attack = 2).apply {
+            health = 1
+            isExhausted = false
+        }
+        war.addCard(hero, war.me.playArea)
+        war.me.playArea.weapon = weapon
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(healthier, war.rival.playArea)
+        war.addCard(ready, war.rival.playArea)
+
+        val healthierAttack = AttackAction({}, {}, hero, targetEntityId = healthier.entityId)
+        val readyAttack = AttackAction({}, {}, hero, targetEntityId = ready.entityId)
+
+        assertTrue(PirateWarriorMctsModel.isActionLegal(healthierAttack, war))
+        assertFalse(PirateWarriorMctsModel.isActionLegal(readyAttack, war))
+    }
+
+    @Test
     fun `hero may attack face when no enemy minion is killable`() {
         val war = testWar(turn = 2, mana = 3)
         val hero = testCard("FACE_HERO", cost = 0, attack = 3).apply {
@@ -235,6 +316,43 @@ class PirateWarriorMctsModelTest {
     }
 
     @Test
+    fun `fresh combat replan forces a direct minion kill before face`() {
+        val war = testWar(turn = 4, mana = 0)
+        val rivalHero = testCard("DIRECT_KILL_RIVAL_HERO", cost = 0, attack = 0).apply {
+            cardType = CardTypeEnum.HERO
+            health = 30
+        }
+        val damagedThreat = testCard("DAMAGED_FIVE_ATTACK_THREAT", cost = 0, attack = 5).apply {
+            health = 4
+            damage = 2
+            isExhausted = true
+        }
+        val readyPirate = testCard("READY_PIRATE", cost = 0, attack = 2).apply {
+            cardType = CardTypeEnum.MINION
+            cardRace = CardRaceEnum.PIRATE
+            health = 2
+            isExhausted = false
+        }
+        war.addCard(rivalHero, war.rival.playArea)
+        war.addCard(damagedThreat, war.rival.playArea)
+        war.addCard(readyPirate, war.me.playArea)
+
+        val kill = AttackAction({}, {}, readyPirate, targetEntityId = damagedThreat.entityId)
+        val face = AttackAction({}, {}, readyPirate, targetEntityId = rivalHero.entityId, targetIsHero = true)
+
+        assertTrue(PirateWarriorMctsModel.isActionLegal(kill, war))
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(kill, war))
+        assertFalse(PirateWarriorMctsModel.isMandatoryAction(face, war))
+        assertTrue(
+            PirateAttackOrderPolicy.isDirectFriendlyMinionKillAction(
+                kill,
+                war,
+                PirateWarriorMctsModel::effectivePirateAttack,
+            ),
+        )
+    }
+
+    @Test
     fun `hero attack respects a taunt even when it cannot be killed`() {
         val war = testWar(turn = 2, mana = 3)
         val hero = testCard("TAUNT_HERO", cost = 0, attack = 3).apply {
@@ -259,13 +377,234 @@ class PirateWarriorMctsModelTest {
         val face = AttackAction({}, {}, hero, targetEntityId = rivalHero.entityId, targetIsHero = true)
         val tauntAttack = AttackAction({}, {}, hero, targetEntityId = taunt.entityId)
         assertTrue(!PirateWarriorMctsModel.isActionLegal(face, war))
-        assertTrue(PirateWarriorMctsModel.isActionLegal(tauntAttack, war))
+        assertTrue(!PirateWarriorMctsModel.isActionLegal(tauntAttack, war))
     }
 
     @Test
     fun `released pirate warrior strategy exposes a versioned display name`() {
-        assertTrue(HsPirateWarriorMctsDeckStrategy().name().startsWith("海盗战 V1.2 · build "))
+        assertEquals("3.3", PirateMctsStrategyVersion.REVISION)
+        assertTrue(
+            HsPirateWarriorMctsDeckStrategy().name()
+                .startsWith("海盗战 V${PirateMctsStrategyVersion.REVISION} · build "),
+        )
     }
+
+    @Test
+    fun `applause is a midgame draw breakpoint and not an opening hard rule`() {
+        val war = testWar(turn = 3, mana = 2)
+        war.addCard(typedMinion("BEAST_ON_BOARD", CardRaceEnum.PET), war.me.playArea)
+        war.addCard(typedMinion("PIRATE_ON_BOARD", CardRaceEnum.PIRATE), war.me.playArea)
+        val applause = spellCard(PirateWarriorMctsModel.APPLAUSE, cost = 2)
+        val action = PlayAction({}, {}, applause)
+
+        val valuation = PirateWarriorMctsModel.applauseDrawValuation(action, war)
+        assertEquals(2, valuation.currentTypes.size)
+        assertEquals(3, valuation.drawCount)
+        assertTrue(PirateWarriorMctsModel.actionPrior(action, war) >= 34.0)
+        assertEquals(
+            18.0,
+            PirateWarriorMctsModel.afterSimulatedAction(war, war.clone(), action).expectedReward,
+        )
+        assertFalse(PirateWarriorMctsModel.isMandatoryAction(action, war))
+
+        war.addCard(typedMinion("DRAGON_ON_BOARD", CardRaceEnum.DRAGON), war.me.playArea)
+        assertEquals(4, PirateWarriorMctsModel.applauseDrawValuation(action, war).drawCount)
+        assertTrue(PirateWarriorMctsModel.actionPrior(action, war) >= 42.0)
+    }
+
+    @Test
+    fun `mulligan removes applause and patches while retaining ordinary low-cost cards`() {
+        val strategy = HsPirateWarriorMctsDeckStrategy()
+        val applause = spellCard(PirateWarriorMctsModel.APPLAUSE, cost = 2)
+        val patches = testCard(PirateWarriorMctsModel.PATCHES_THE_PIRATE, cost = 1)
+        val keep = testCard("KEEP_ONE_COST_PIRATE", cost = 1)
+        val cards = hashSetOf(applause, patches, keep)
+
+        strategy.executeChangeCard(cards)
+
+        assertFalse(cards.contains(applause))
+        assertFalse(cards.contains(patches))
+        assertTrue(cards.contains(keep))
+    }
+
+    @Test
+    fun `going second original hand forces coin then ships cannon`() {
+        val war = testWar(turn = 1, mana = 1)
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        val pirate = testCard("OPENING_ONE_COST_PIRATE", cost = 1)
+        val coin = testCard("COIN", cost = 0).apply { isCoinCard = true }
+        war.addCard(cannon, war.me.handArea)
+        war.addCard(pirate, war.me.handArea)
+        war.addCard(coin, war.me.handArea)
+        PirateWarriorMctsModel.registerOpeningHandSnapshot(war, listOf(cannon, pirate))
+
+        val coinAction = PlayAction({}, {}, coin)
+        val cannonAction = PlayAction({}, {}, cannon)
+        assertEquals(
+            PirateWarriorMctsModel.OpeningCannonCoinStep.PLAY_COIN,
+            PirateWarriorMctsModel.openingCannonCoinStep(war),
+        )
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(coinAction, war))
+        assertFalse(PirateWarriorMctsModel.isMandatoryAction(cannonAction, war))
+
+        war.me.handArea.removeByEntityId(coin.entityId)
+        war.me.tempResources = 1
+        assertEquals(
+            PirateWarriorMctsModel.OpeningCannonCoinStep.PLAY_CANNON,
+            PirateWarriorMctsModel.openingCannonCoinStep(war),
+        )
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(cannonAction, war))
+        PirateWarriorMctsModel.clearOpeningHandSnapshot(war)
+    }
+
+    @Test
+    fun `opening coin exception fails closed without original one-cost pirate`() {
+        val war = testWar(turn = 1, mana = 1)
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        val coin = testCard("COIN", cost = 0).apply { isCoinCard = true }
+        war.addCard(cannon, war.me.handArea)
+        war.addCard(coin, war.me.handArea)
+        PirateWarriorMctsModel.registerOpeningHandSnapshot(war, listOf(cannon))
+
+        assertEquals(
+            PirateWarriorMctsModel.OpeningCannonCoinStep.NONE,
+            PirateWarriorMctsModel.openingCannonCoinStep(war),
+        )
+        PirateWarriorMctsModel.clearOpeningHandSnapshot(war)
+    }
+
+    @Test
+    fun `quest reward is recognized and must be played before hero power`() {
+        val war = testWar(turn = 9, mana = 6)
+        val reward = testCard(PirateWarriorMctsModel.QUEST_REWARD, cost = 5).apply {
+            entityId = "157"
+            entityName = "船长洛卡拉"
+            cardRace = CardRaceEnum.UNKNOWN
+        }
+        val power = testHeroPower()
+        war.addCard(reward, war.me.handArea)
+        war.addCard(power, war.me.playArea)
+
+        val rewardAction = PlayAction({}, {}, reward)
+        val powerAction = PowerAction({}, {}, power)
+
+        assertTrue(PirateWarriorMctsModel.isQuestReward(reward))
+        assertTrue(PirateWarriorMctsModel.canCreateOpaqueAction(reward, war))
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(rewardAction, war))
+        assertTrue(!PirateWarriorMctsModel.isMandatoryAction(powerAction, war))
+        assertEquals(5_000L, PirateWarriorMctsModel.preDispatchWaitMillis(rewardAction, war))
+        assertTrue(PirateWarriorMctsModel.shouldRetryAfterUnconfirmedDispatch(rewardAction, war, 0))
+        assertTrue(!PirateWarriorMctsModel.shouldRetryAfterUnconfirmedDispatch(rewardAction, war, 1))
+    }
+
+    @Test
+    fun `zero-cost aredar brute is mandatory before quest reward or other cards`() {
+        val war = testWar(turn = 9, mana = 5)
+        val rivalHero = testCard("GDB_FULL_BOARD_RIVAL_HERO", cost = 0).apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+        }
+        war.addCard(rivalHero, war.rival.playArea)
+        repeat(7) { index ->
+            war.addCard(
+                testCard("GDB_FULL_BOARD_MINION_$index", cost = 0).apply {
+                    entityId = "GDB_FULL_BOARD_MINION_$index-entity"
+                    health = 1
+                    isExhausted = true
+                },
+                war.rival.playArea,
+            )
+        }
+        val brute = testCard("GDB_320", cost = 0).apply {
+            entityName = "艾瑞达蛮兵"
+            cardType = CardTypeEnum.MINION
+        }
+        val reward = testCard(PirateWarriorMctsModel.QUEST_REWARD, cost = 5).apply {
+            entityName = "船长洛卡拉"
+        }
+        war.addCard(brute, war.me.handArea)
+        war.addCard(reward, war.me.handArea)
+
+        val bruteAction = PlayAction({}, {}, brute)
+        val rewardAction = PlayAction({}, {}, reward)
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(bruteAction, war))
+        assertTrue(!PirateWarriorMctsModel.isMandatoryAction(rewardAction, war))
+        assertEquals(1_000.0, PirateWarriorMctsModel.actionPrior(bruteAction, war))
+    }
+    @Test
+    fun `aredar brute at cost two is mandatory before prince renathal`() {
+        // Screenshot 2026-12-18 11:40: Brute (printed 7, reduced to 2 by
+        // five enemy minions) ranked below Prince Renathal in the plan.
+        val war = testWar(turn = 10, mana = 10)
+        val brute = testCard("GDB_320", cost = 2).apply {
+            entityName = "Aredar Brute"
+            cardType = CardTypeEnum.MINION
+            atc = 5
+            health = 6
+        }
+        val renathal = testCard("REV_018", cost = 3).apply {
+            entityName = "Prince Renathal"
+            cardType = CardTypeEnum.MINION
+        }
+        war.addCard(renathal, war.me.handArea)
+        war.addCard(brute, war.me.handArea)
+
+        val bruteAction = PlayAction({}, {}, brute)
+        val renathalAction = PlayAction({}, {}, renathal)
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(bruteAction, war))
+        assertFalse(PirateWarriorMctsModel.isMandatoryAction(renathalAction, war))
+        assertEquals(950.0, PirateWarriorMctsModel.actionPrior(bruteAction, war))
+        assertTrue(
+            PirateWarriorMctsModel.actionPrior(bruteAction, war) >
+                PirateWarriorMctsModel.actionPrior(renathalAction, war),
+        )
+        assertEquals(
+            "aredar-brute-priority-cost-le-4-before-opponent-board-changes",
+            PirateWarriorMctsModel.actionFilterReason(renathalAction, war),
+        )
+    }
+
+    @Test
+    fun `aredar brute priority applies at cost four but not cost five`() {
+        val warAtFour = testWar(turn = 10, mana = 10)
+        val bruteAtFour = testCard("GDB_320", cost = 4).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        val renathalAtFour = testCard("REV_018", cost = 3).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        warAtFour.addCard(bruteAtFour, warAtFour.me.handArea)
+        warAtFour.addCard(renathalAtFour, warAtFour.me.handArea)
+        assertTrue(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, bruteAtFour), warAtFour),
+        )
+        assertFalse(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, renathalAtFour), warAtFour),
+        )
+
+        val warAtFive = testWar(turn = 10, mana = 10)
+        val bruteAtFive = testCard("GDB_320", cost = 5).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        val renathalAtFive = testCard("REV_018", cost = 3).apply {
+            cardType = CardTypeEnum.MINION
+        }
+        warAtFive.addCard(bruteAtFive, warAtFive.me.handArea)
+        warAtFive.addCard(renathalAtFive, warAtFive.me.handArea)
+        assertFalse(
+            PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, bruteAtFive), warAtFive),
+        )
+        assertEquals(
+            0.0,
+            PirateWarriorMctsModel.actionPrior(PlayAction({}, {}, bruteAtFive), warAtFive),
+        )
+        assertEquals(
+            null,
+            PirateWarriorMctsModel.actionFilterReason(PlayAction({}, {}, renathalAtFive), warAtFive),
+        )
+    }
+
     @Test
     fun `cannon is mandatory before treasure distributor`() {
         val war = testWar(turn = 1, mana = 2)
@@ -293,6 +632,43 @@ class PirateWarriorMctsModelTest {
         )
         assertTrue(
             !PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, distributor), war),
+        )
+    }
+
+    @Test
+    fun `first turn quest is mandatory before cannon or distributor`() {
+        val war = testWar(turn = 1, mana = 2)
+        val quest = testCard(PirateWarriorMctsModel.QUESTLINE, cost = 1).apply {
+            cardType = CardTypeEnum.SPELL
+        }
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        val distributor = testCard(PirateWarriorMctsModel.TREASURE_DISTRIBUTOR, cost = 1)
+        war.addCard(quest, war.me.handArea)
+        war.addCard(cannon, war.me.handArea)
+        war.addCard(distributor, war.me.handArea)
+
+        assertTrue(PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, quest), war))
+        assertTrue(!PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, cannon), war))
+        assertTrue(!PirateWarriorMctsModel.isMandatoryAction(PlayAction({}, {}, distributor), war))
+    }
+
+    @Test
+    fun `first turn opaque quest survives phase fence`() {
+        val war = testWar(turn = 1, mana = 2)
+        val quest = testCard(PirateWarriorMctsModel.QUESTLINE, cost = 1).apply {
+            cardType = CardTypeEnum.SPELL
+        }
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        val weapon = testCard(PirateWarriorMctsModel.FRONTLINE_AXE, cost = 2).apply {
+            cardType = CardTypeEnum.WEAPON
+        }
+        war.addCard(quest, war.me.handArea)
+        war.addCard(cannon, war.me.handArea)
+        war.addCard(weapon, war.me.handArea)
+
+        assertEquals(
+            MctsActionOrderPhase.MINION_PLAY,
+            PirateWarriorMctsModel.actionOrderPhase(PlayAction({}, {}, quest), war),
         )
     }
 
@@ -403,17 +779,25 @@ class PirateWarriorMctsModelTest {
         })
 
         var afterMinionAttacks = afterMinionPlay
-        repeat(afterMinionPlay.actions.size) {
-            assertTrue(afterMinionAttacks.actions.isNotEmpty())
-            assertTrue(afterMinionAttacks.actions.all {
+        var minionAttackSteps = 0
+        while (afterMinionAttacks.actions.all {
                 it is AttackAction && it.creator?.cardType === CardTypeEnum.MINION
-            })
+            }
+        ) {
+            assertTrue(afterMinionAttacks.actions.isNotEmpty())
             afterMinionAttacks = afterMinionAttacks.buildNextNode(afterMinionAttacks.actions.first())
+            minionAttackSteps++
+            assertTrue(minionAttackSteps <= 7)
         }
         assertTrue(afterMinionAttacks.actions.isNotEmpty())
-        assertTrue(afterMinionAttacks.actions.all {
-            it is PowerAction && it.creator?.cardType === CardTypeEnum.HERO_POWER
-        })
+        if (!afterMinionAttacks.actions.all {
+                it is PowerAction && it.creator?.cardType === CardTypeEnum.HERO_POWER
+            }
+        ) {
+            throw AssertionError(
+                afterMinionAttacks.actions.joinToString { "${it::class.simpleName}:${it.creator?.cardType}:${it.creator?.cardId}" },
+            )
+        }
     }
 
     @Test
@@ -451,6 +835,68 @@ class PirateWarriorMctsModelTest {
             0.0,
             PirateWarriorMctsModel.turnPlanAdjustment(root, terminal, emptyList()),
         )
+    }
+
+    @Test
+    fun `ragewing is deferred behind another playable action but remains a fallback`() {
+        val war = testWar(turn = 2, mana = 4)
+        val ragewing = testCard(PirateWarriorMctsModel.RAGEWING, cost = 4)
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        war.addCard(ragewing, war.me.handArea)
+        war.addCard(cannon, war.me.handArea)
+
+        val ragewingAction = PlayAction({}, {}, ragewing)
+        assertTrue(PirateWarriorMctsModel.isDeferredAction(ragewingAction, war))
+        assertEquals(
+            "ragewing-deferred-behind-other-action",
+            PirateWarriorMctsModel.actionFilterReason(ragewingAction, war),
+        )
+
+        val onlyRagewing = testWar(turn = 2, mana = 4)
+        val onlyCard = testCard(PirateWarriorMctsModel.RAGEWING, cost = 4)
+        onlyRagewing.addCard(onlyCard, onlyRagewing.me.handArea)
+        assertTrue(
+            !PirateWarriorMctsModel.isDeferredAction(
+                PlayAction({}, {}, onlyCard),
+                onlyRagewing,
+            ),
+        )
+    }
+
+    @Test
+    fun `ragewing is deferred during hand scan so later attacks are not hidden by phase fence`() {
+        val war = testWar(turn = 2, mana = 4)
+        val ragewing = testCard(PirateWarriorMctsModel.RAGEWING, cost = 4)
+        val cannon = testCard(PirateWarriorMctsModel.SHIPS_CANNON, cost = 2)
+        war.addCard(ragewing, war.me.handArea)
+        war.addCard(cannon, war.me.handArea)
+
+        assertTrue(PirateWarriorMctsModel.shouldDefer(ragewing, war))
+    }
+
+    @Test
+    fun `ragewing stays last when hook n heave is recognized by built-in action`() {
+        ParsedCardActionFactory.clear()
+        val war = testWar(turn = 2, mana = 4)
+        val ragewing = testCard(PirateWarriorMctsModel.RAGEWING, cost = 2)
+        val hookNHeave = testCard(PirateWarriorMctsModel.HOOK_N_HEAVE, cost = 2).apply {
+            cardType = CardTypeEnum.SPELL
+            val parsedAction = requireNotNull(
+                ParsedCardActionFactory.getOrCreate(cardId, "钩手拖拽")
+            )()
+            parsedAction.belongCard = this
+            action = parsedAction
+        }
+        war.addCard(ragewing, war.me.handArea)
+        war.addCard(hookNHeave, war.me.handArea)
+
+        val ragewingAction = PlayAction({}, {}, ragewing)
+        assertTrue(PirateWarriorMctsModel.isDeferredAction(ragewingAction, war))
+        assertEquals(
+            "ragewing-deferred-behind-other-action",
+            PirateWarriorMctsModel.actionFilterReason(ragewingAction, war),
+        )
+        assertTrue(hookNHeave.action.generatePlayActions(war, war.me).isNotEmpty())
     }
 
     @Test
@@ -555,6 +1001,49 @@ class PirateWarriorMctsModelTest {
     }
 
     @Test
+    fun `equipped weapon forces usable hero power before hero attack`() {
+        val war = testWar(turn = 2, mana = 2)
+        val hero = testCard("WEAPON_ORDER_HERO", cost = 0, attack = 0).apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+            isExhausted = false
+        }
+        val rivalHero = testCard("WEAPON_ORDER_RIVAL_HERO", cost = 0, attack = 0).apply {
+            cardType = CardTypeEnum.HERO
+            cardRace = CardRaceEnum.UNKNOWN
+            health = 30
+        }
+        val weapon = testCard("WEAPON_ORDER_EQUIPPED", cost = 0, attack = 3).apply {
+            cardType = CardTypeEnum.WEAPON
+            cardRace = CardRaceEnum.UNKNOWN
+            durability = 2
+        }
+        val power = testCard("WEAPON_ORDER_POWER", cost = 2, attack = 0).apply {
+            cardType = CardTypeEnum.HERO_POWER
+            cardRace = CardRaceEnum.UNKNOWN
+            entityId = "WEAPON_ORDER_POWER-test"
+            isLaunchpad = true
+            isExhausted = false
+            child += testCard("GDB_905", cost = 2, attack = 0)
+        }
+        war.addCard(hero, war.me.playArea)
+        war.addCard(rivalHero, war.rival.playArea)
+        war.me.playArea.weapon = weapon
+        war.addCard(power, war.me.playArea)
+
+        assertTrue(PirateAttackOrderPolicy.shouldUseHeroPowerBeforeWeaponAttack(war))
+        assertEquals(
+            MctsActionOrderPhase.HERO_POWER,
+            PirateWarriorMctsModel.actionOrderPhase(PowerAction({}, {}, power), war),
+        )
+        assertEquals(
+            MctsActionOrderPhase.HERO_ATTACK,
+            PirateWarriorMctsModel.actionOrderPhase(AttackAction({}, {}, hero), war),
+        )
+    }
+
+    @Test
     fun `taunt exception spends hero power before hero attack then exposes minion attacks`() {
         // TestCardAction models a hero power as a launchpad and therefore
         // falls back to the SDK's five-resource launch cost when no child
@@ -596,13 +1085,9 @@ class PirateWarriorMctsModelTest {
 
         val afterPower = root.buildNextNode(root.actions.single())
         assertTrue(afterPower.actions.isNotEmpty())
-        assertTrue(afterPower.actions.all {
-            it is AttackAction && it.creator?.entityId == hero.entityId && it.targetEntityId == taunt.entityId
+        assertTrue(afterPower.actions.none {
+            it is AttackAction && it.creator?.entityId == hero.entityId
         })
-
-        val afterHero = afterPower.buildNextNode(afterPower.actions.single())
-        assertTrue(afterHero.actions.isNotEmpty())
-        assertTrue(afterHero.actions.all { it is AttackAction && it.creator?.entityId == minion.entityId })
     }
 
     @Test
@@ -670,7 +1155,7 @@ class PirateWarriorMctsModelTest {
 
         val node = MonteCarloTreeNode(war, InitAction, testMctsArg())
 
-        assertTrue(node.actions.any { it is AttackAction && it.targetEntityId == taunt.entityId })
+        assertTrue(node.actions.none { it is AttackAction && it.targetEntityId == taunt.entityId })
         assertTrue(node.actions.none { it is AttackAction && it.targetIsHero })
     }
 
@@ -764,4 +1249,19 @@ class PirateWarriorMctsModelTest {
         health = 3
         action.belongCard = this
     }
+
+    private fun testHeroPower(): Card = testCard("HERO_01bp", 2).apply {
+        cardType = CardTypeEnum.HERO_POWER
+        cardRace = CardRaceEnum.UNKNOWN
+        isExhausted = false
+    }
+
+    private fun typedMinion(cardId: String, race: CardRaceEnum, cost: Int = 0): Card =
+        testCard(cardId, cost).apply { cardRace = race }
+
+    private fun spellCard(cardId: String, cost: Int): Card =
+        testCard(cardId, cost).apply {
+            cardType = CardTypeEnum.SPELL
+            cardRace = CardRaceEnum.UNKNOWN
+        }
 }

@@ -14,9 +14,13 @@ import club.xiaojiawei.hsscript.enums.MouseControlModeEnum
 import club.xiaojiawei.hsscript.status.ScriptStatus
 import club.xiaojiawei.hsscript.status.E2ETrace
 import club.xiaojiawei.hsscript.status.LifecycleTrace
+import club.xiaojiawei.hsscript.status.PrivacyProcessAudit
 import club.xiaojiawei.hsscript.status.RuntimeContractTrace
+import club.xiaojiawei.hsscript.status.BetaLogDirectoryPolicy
+import club.xiaojiawei.hsscript.dll.CSystemDll
 import club.xiaojiawei.hsscript.utils.ConfigExUtil
 import club.xiaojiawei.hsscript.utils.ExistingInstanceSignal
+import club.xiaojiawei.hsscript.utils.NormalUserPlatformLaunch
 import club.xiaojiawei.hsscript.utils.WindowUtil
 import com.sun.jna.platform.win32.Kernel32
 import com.sun.jna.platform.win32.WinError
@@ -24,6 +28,7 @@ import javafx.application.Application
 import javafx.application.Platform
 import org.slf4j.LoggerFactory
 import java.io.File
+import kotlin.system.exitProcess
 
 
 /**
@@ -31,6 +36,15 @@ import java.io.File
  * @date 2024/10/14 17:42
  */
 fun main(args: Array<String>) {
+    NormalUserPlatformLaunch.runHelper(args) { platformExecutable, platformArguments ->
+        CSystemDll.launchAsNormalUser(platformExecutable, platformArguments)
+    }?.let { helperExitCode ->
+        System.err.println("NORMAL_USER_LAUNCH_HELPER_EXIT code=$helperExitCode pid=${ProcessHandle.current().pid()}")
+        exitProcess(helperExitCode)
+    }
+
+    configureBetaLogDirectory()
+
     System.setProperty("jna.library.path", "lib")
     // MESSAGE mode has a safe Java input path and must not load the legacy
     // interception bridge by default. DRIVE mode remains opt-in and keeps
@@ -62,6 +76,7 @@ fun main(args: Array<String>) {
 
     setLogPath()
     RuntimeContractTrace.emit()
+    PrivacyProcessAudit.emit("startup")
 
     // Keep failures that happen outside the application's normal LRunnable
     // wrapper visible.  In particular, a JavaFX/JNA/native failure can make
@@ -82,6 +97,7 @@ fun main(args: Array<String>) {
             LoggerFactory.getLogger("ShutdownTrace").warn(
                 "JVM 正常执行关闭钩子，进程即将退出，pid=${ProcessHandle.current().pid()}"
             )
+            PrivacyProcessAudit.emit("shutdown")
         } catch (_: Throwable) {
             // Logging may already be unavailable during JVM teardown.
         }
@@ -148,6 +164,29 @@ fun main(args: Array<String>) {
         }
         System.err.println("E2E_LAUNCH E2E result recorded; allowing process exit pid=${ProcessHandle.current().pid()}")
     }
+}
+
+private fun configureBetaLogDirectory() {
+    if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta") return
+    val runtimeDirectory = File(System.getProperty("user.dir"))
+    val logDirectory = BetaLogDirectoryPolicy.resolve(
+        channel = BuildInfo.RELEASE_CHANNEL,
+        runtimeDirectory = runtimeDirectory,
+        configuredDirectory = System.getProperty("hs.script.log.dir"),
+        javaTempDirectory = System.getProperty("java.io.tmpdir"),
+    ) ?: run {
+        System.err.println(
+            "BETA_LOG_DIRECTORY_UNAVAILABLE runtime=$runtimeDirectory " +
+                "minimumFreeBytes=${BetaLogDirectoryPolicy.MINIMUM_FREE_BYTES}; refusing C: log fallback",
+        )
+        exitProcess(1)
+    }
+    if (!logDirectory.exists() && !logDirectory.mkdirs()) {
+        System.err.println("BETA_LOG_DIRECTORY_CREATE_FAILED path=${logDirectory.absolutePath}; refusing C: log fallback")
+        exitProcess(1)
+    }
+    System.setProperty("hs.script.log.dir", logDirectory.absolutePath)
+    System.err.println("BETA_LOG_DIRECTORY path=${logDirectory.absolutePath}")
 }
 
 private fun setLogPath() {

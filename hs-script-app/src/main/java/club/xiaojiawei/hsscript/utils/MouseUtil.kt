@@ -4,13 +4,37 @@ import club.xiaojiawei.hsscript.bean.isDiscoverCardThread
 import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.config.DRIVER_LOCK
 import club.xiaojiawei.hsscript.dll.CSystemDll
+import club.xiaojiawei.hsscript.dll.Win32ProcessImagePath
+import club.xiaojiawei.hsscript.dll.User32ExDll
+import club.xiaojiawei.hsscript.dll.User32RawDll
+import club.xiaojiawei.hsscript.dll.User32PostMessageDll
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.MouseControlModeEnum
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
+import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.Mode
 import club.xiaojiawei.hsscript.status.ActionDispatchGate
+import club.xiaojiawei.hsscript.status.GameWindowReadiness
+import club.xiaojiawei.hsscript.status.EventQuestOverlayRecoveryContextPolicy
+import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.PauseStatus
 import club.xiaojiawei.hsscript.status.ScriptStatus
+import club.xiaojiawei.hsscript.status.StartupInputReadiness
+import club.xiaojiawei.hsscript.status.SeasonRankAwardRecoveryPolicy
+import club.xiaojiawei.hsscript.status.StartupModeEntryDispatchPolicy
+import club.xiaojiawei.hsscript.status.BetaStartupResultConfirmationPolicy
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
+import club.xiaojiawei.hsscript.status.StartupNoticeRecoveryPolicy
+import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissAuthorization
+import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissPermitStore
+import club.xiaojiawei.hsscript.status.StartupQuestOverlayDismissPolicy
+import club.xiaojiawei.hsscript.status.StartupQuestOverlayRecoveryFence
+import club.xiaojiawei.hsscript.status.ScreenStateRecovery
+import club.xiaojiawei.hsscript.status.ResultCapturePhaseTrace
+import club.xiaojiawei.hsscript.utils.GameUtil
+import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscriptbase.util.RandomUtil
@@ -21,6 +45,7 @@ import com.sun.jna.platform.win32.WinDef
 import com.sun.jna.platform.win32.WinUser
 import com.sun.jna.platform.win32.WinUser.SW_RESTORE
 import com.sun.jna.platform.win32.Kernel32
+import com.sun.jna.ptr.IntByReference
 import java.awt.Robot
 import java.awt.MouseInfo
 import java.awt.event.InputEvent
@@ -45,6 +70,33 @@ import kotlin.math.sin
  */
 object MouseUtil {
 
+    private inline fun logRoutineE2eInput(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
+
+    // A SetForegroundWindow request can be rejected while another process
+    // owns the foreground lock. A bounded topmost -> normal z-order pulse is
+    // a safer recovery than sending Robot input to the unrelated foreground
+    // window. The handles are the documented Win32 HWND_TOPMOST/NOTOPMOST
+    // sentinels; the window is returned to its normal non-topmost state.
+    private val HWND_TOPMOST = Pointer.createConstant(-1L)
+    private val HWND_NOTOPMOST = Pointer.createConstant(-2L)
+    private val HWND_BOTTOM = Pointer.createConstant(1L)
+    private const val SWP_NOSIZE = 0x0001
+    private const val SWP_NOMOVE = 0x0002
+    private const val SWP_SHOWWINDOW = 0x0040
+    private const val GWL_EXSTYLE = -20
+    private const val WS_EX_TOPMOST = 0x00000008
+
+    internal data class RecoveryForegroundResult<T>(
+        val foregroundConfirmed: Boolean,
+        val value: T?,
+    )
+
     private fun e2eInputEnabled(): Boolean =
         System.getProperty("hs.script.e2e.real-input") == "true" ||
             System.getProperty("hs.script.safe-native") == "true"
@@ -60,7 +112,7 @@ object MouseUtil {
         System.getProperty("hs.script.e2e.native-click") == "true"
 
     private fun hwndIsValid(hwnd: HWND?): Boolean =
-        if (e2eInputEnabled()) hwnd != null else hwnd != null && User32.INSTANCE.IsWindow(hwnd)
+        hwnd != null && User32.INSTANCE.IsWindow(hwnd)
 
     /**
      * AWT Robot crosses into native desktop input.  Creating and using a new
@@ -94,26 +146,35 @@ object MouseUtil {
     private fun focusE2EWindow(
         hwnd: HWND,
         allowE2EWindowRefresh: Boolean = true,
+        recovery: Boolean = false,
     ): Boolean = runCatching {
+        // Keep the already-validated game HWND on the normal click path.
+        // Re-discovering the window before every click can enter the platform
+        // discovery path while Hearthstone is transitioning screens. That
+        // blocks the single Robot worker long enough for its caller timeout,
+        // which strands the queued E2E clicks and makes a turn appear stuck.
+        // Refresh only when the cached HWND is actually invalid; recovery and
+        // the next state observation will then acquire the replacement handle.
         if (!User32.INSTANCE.IsWindow(hwnd)) {
-            // E2E deliberately keeps the discovered HWND stable to avoid a
-            // native poll on every action.  That is safe while the client is
-            // alive, but a manual or recovery restart replaces the Unity
-            // window and leaves the old handle unusable.  Refresh only at the
-            // point an input is already being rejected, then retry this one
-            // focus request against the newly discovered live window.
-            if (allowE2EWindowRefresh && e2eInputEnabled()) {
+            // A manual or recovery restart replaces the Unity window and
+            // leaves the old handle unusable. Refresh the one focus request
+            // against the newly discovered live window before failing closed.
+            if (allowE2EWindowRefresh) {
                 val refreshed = GameUtil.findGameHWND()
                 if (refreshed != null &&
                     Pointer.nativeValue(refreshed.pointer) != Pointer.nativeValue(hwnd.pointer) &&
                     User32.INSTANCE.IsWindow(refreshed)
                 ) {
                     ScriptStatus.gameHWND = refreshed
-                    log.info {
+                    logRoutineE2eInput {
                         "E2E_INPUT_WINDOW_REFRESH old=$hwnd refreshed=$refreshed " +
                             "reason=invalid-window-before-input"
                     }
-                    return@runCatching focusE2EWindow(refreshed, allowE2EWindowRefresh = false)
+                    return@runCatching focusE2EWindow(
+                        refreshed,
+                        allowE2EWindowRefresh = false,
+                        recovery = recovery,
+                    )
                 }
             }
             log.warn { "E2E_INPUT_ROBOT_FOREGROUND_UNAVAILABLE hwnd=$hwnd reason=invalid-window" }
@@ -122,45 +183,93 @@ object MouseUtil {
 
         User32.INSTANCE.ShowWindow(hwnd, SW_RESTORE)
 
-        // Windows may reject SetForegroundWindow from a worker thread when
-        // another application currently owns the foreground lock. Temporarily
-        // attach this thread to that foreground thread, request activation,
-        // then verify the actual foreground HWND before sending input.
-        val foreground = User32.INSTANCE.GetForegroundWindow()
-        val currentThread = Kernel32.INSTANCE.GetCurrentThreadId()
-        val foregroundThread = if (foreground != null) {
-            User32.INSTANCE.GetWindowThreadProcessId(foreground, null)
-        } else {
-            0
-        }
-        val attached = foregroundThread != 0 &&
-            foregroundThread != currentThread &&
-            User32.INSTANCE.AttachThreadInput(
-                WinDef.DWORD(currentThread.toLong()),
-                WinDef.DWORD(foregroundThread.toLong()),
-                true,
-            )
-        try {
-            User32.INSTANCE.BringWindowToTop(hwnd)
-            val requested = User32.INSTANCE.SetForegroundWindow(hwnd)
-            SystemUtil.delay(35)
-            val actual = User32.INSTANCE.GetForegroundWindow()
-            val focused = actual != null &&
-                Pointer.nativeValue(actual.pointer) == Pointer.nativeValue(hwnd.pointer)
-            log.info {
-                "E2E_INPUT_ROBOT_FOREGROUND_RESULT hwnd=$hwnd requested=$requested " +
-                    "focused=$focused actual=$actual foregroundThread=$foregroundThread attached=$attached"
-            }
-            focused
-        } finally {
-            if (attached) {
+        // Windows can reject SetForegroundWindow when the caller and the
+        // current foreground window belong to different input queues. The
+        // normal path keeps the old short confirmation window. Recovery gets
+        // a bounded, focus-first retry sequence because a missed recovery
+        // click leaves the state machine stuck and was previously converted
+        // into a permanent STOP_UNTIL_STATE_CHANGE state.
+        val maxAttempts = if (recovery) 8 else E2EInputRecoveryPolicy.MAX_FOREGROUND_ATTEMPTS
+        var focused = false
+        var lastActual: HWND? = null
+        var lastRequested = false
+        var lastForegroundThread = 0
+        var lastAttached = false
+        for (attempt in 0 until maxAttempts) {
+            // Do this before every recovery attempt, not only after a failed
+            // attempt. A visible always-on-top overlay can otherwise remain
+            // above Hearthstone even while GetForegroundWindow reports the
+            // correct process.
+            if (recovery) forceForegroundZOrder(hwnd)
+            val foreground = User32.INSTANCE.GetForegroundWindow()
+            val currentThread = Kernel32.INSTANCE.GetCurrentThreadId()
+            val foregroundThread = foreground?.let { User32.INSTANCE.GetWindowThreadProcessId(it, null) } ?: 0
+            val targetThread = User32.INSTANCE.GetWindowThreadProcessId(hwnd, null)
+            val attachedForeground = foregroundThread != 0 &&
+                foregroundThread != currentThread &&
                 User32.INSTANCE.AttachThreadInput(
                     WinDef.DWORD(currentThread.toLong()),
                     WinDef.DWORD(foregroundThread.toLong()),
-                    false,
+                    true,
                 )
+            val attachedTarget = targetThread != 0 &&
+                targetThread != currentThread &&
+                targetThread != foregroundThread &&
+                User32.INSTANCE.AttachThreadInput(
+                    WinDef.DWORD(currentThread.toLong()),
+                    WinDef.DWORD(targetThread.toLong()),
+                    true,
+                )
+            try {
+                User32.INSTANCE.BringWindowToTop(hwnd)
+                User32.INSTANCE.SetFocus(hwnd)
+                lastRequested = User32.INSTANCE.SetForegroundWindow(hwnd)
+                SystemUtil.delay(if (recovery) 100 else 35)
+                lastActual = User32.INSTANCE.GetForegroundWindow()
+                focused = isVisibleForegroundOfTarget(hwnd, lastActual)
+                lastForegroundThread = foregroundThread
+                lastAttached = attachedForeground || attachedTarget
+                if (focused) break
+            } finally {
+                if (attachedTarget) {
+                    User32.INSTANCE.AttachThreadInput(
+                        WinDef.DWORD(currentThread.toLong()),
+                        WinDef.DWORD(targetThread.toLong()),
+                        false,
+                    )
+                }
+                if (attachedForeground) {
+                    User32.INSTANCE.AttachThreadInput(
+                        WinDef.DWORD(currentThread.toLong()),
+                        WinDef.DWORD(foregroundThread.toLong()),
+                        false,
+                    )
+                }
+            }
+            if (!focused && attempt + 1 < maxAttempts) {
+                log.warn {
+                    "E2E_INPUT_FOREGROUND_RETRY hwnd=$hwnd " +
+                        "attempt=${attempt + 1}/$maxAttempts reason=foreground-mismatch"
+                }
+                forceForegroundZOrder(hwnd)
+                SystemUtil.delay(if (recovery) 150 else E2EInputRecoveryPolicy.RETRY_DELAY_MS)
             }
         }
+        val actual = lastActual
+        val exact = actual != null &&
+            Pointer.nativeValue(actual.pointer) == Pointer.nativeValue(hwnd.pointer)
+        val targetPid = windowProcessId(hwnd)
+        val foregroundPid = actual?.let(::windowProcessId) ?: 0
+        logRoutineE2eInput {
+            "E2E_INPUT_ROBOT_FOREGROUND_RESULT hwnd=$hwnd requested=$lastRequested " +
+                "focused=$focused actual=$actual exact=$exact " +
+                "targetVisible=${User32.INSTANCE.IsWindowVisible(hwnd)} " +
+                "foregroundVisible=${actual?.let(User32.INSTANCE::IsWindowVisible) ?: false} " +
+                "targetPid=$targetPid foregroundPid=$foregroundPid " +
+                "foregroundThread=$lastForegroundThread attached=$lastAttached " +
+                "recovery=$recovery attempts=$maxAttempts"
+        }
+        focused
     }.getOrElse { error ->
         if (error is InterruptedException) {
             // A phase transition can cancel the focus delay while the click
@@ -175,6 +284,171 @@ object MouseUtil {
     }
 
     /**
+     * Hold Hearthstone above every other top-level window while a recovery
+     * screenshot is taken. The previous implementation confirmed focus and
+     * immediately released z-order, which allowed Kodi/Codex/another
+     * always-on-top window to become the pixels seen by Robot.
+     */
+    internal fun <T> withRecoveryForeground(
+        hwnd: HWND?,
+        captureLockWaitMillis: Long = 0L,
+        block: () -> T?,
+    ): RecoveryForegroundResult<T> {
+        val requestedTarget = hwnd ?: return RecoveryForegroundResult(false, null)
+        val processId = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+            ?: return RecoveryForegroundResult(false, null)
+        var lockWaitStarted = ResultCapturePhaseTrace.start()
+        val coordinated = try {
+            StartupModeEntryDispatchPolicy.withRecoveryCapture(
+                processId,
+                requestedTarget.toString(),
+                waitMillis = captureLockWaitMillis,
+            ) {
+                ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.LOCK_WAIT, lockWaitStarted)
+                lockWaitStarted = 0L
+                withRecoveryForegroundUnlocked(requestedTarget, block)
+            }
+        } finally {
+            ResultCapturePhaseTrace.finish(ResultCapturePhaseTrace.Phase.LOCK_WAIT, lockWaitStarted)
+        }
+        if (coordinated == null) {
+            log.info {
+                "E2E_RECOVERY_FOREGROUND_SKIPPED reason=focus-transaction-busy " +
+                    "pid=$processId hwnd=$requestedTarget"
+            }
+            return RecoveryForegroundResult(false, null)
+        }
+        return coordinated
+    }
+
+    private fun <T> withRecoveryForegroundUnlocked(
+        requestedTarget: HWND,
+        block: () -> T?,
+    ): RecoveryForegroundResult<T> {
+        if (!forceFocusWindowForRecovery(requestedTarget)) {
+            log.warn { "E2E_RECOVERY_FOREGROUND_HOLD_SKIPPED hwnd=$requestedTarget reason=focus-unconfirmed" }
+            return RecoveryForegroundResult(false, null)
+        }
+
+        // forceFocusWindowForRecovery may replace a startup coordinate
+        // sentinel (const@0x1) after the real Hearthstone window appears.
+        // Use the refreshed handle for z-order, readiness, and capture; using
+        // the original argument here was the reason the logs could report a
+        // successful focus while the capture layer still targeted the stale
+        // fallback window.
+        val target = ScriptStatus.gameHWND
+            ?.takeIf { User32.INSTANCE.IsWindow(it) }
+            ?: requestedTarget
+        if (target != requestedTarget) {
+            log.info {
+                "E2E_RECOVERY_FOREGROUND_TARGET_REFRESH old=$requestedTarget " +
+                    "new=$target reason=focus-refresh"
+            }
+        }
+
+        val wasTopmost = (User32.INSTANCE.GetWindowLong(target, GWL_EXSTYLE) and WS_EX_TOPMOST) != 0
+        val flags = SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW
+        val heldTopmost = setTopmostAndVerify(target, flags)
+        val heldStyleTopmost = isTopmost(target)
+        User32.INSTANCE.BringWindowToTop(target)
+        // ForegroundWindow/foreground PID can become correct before DWM has
+        // composed the new z-order. Robot captures pixels, not window
+        // metadata, so re-activate and give the compositor a settling window
+        // before allowing capture.
+        User32ExDll.INSTANCE.SetActiveWindow(target)
+        User32.INSTANCE.SetForegroundWindow(target)
+        val confirmed = ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_SETTLE) {
+            val visible = awaitVisibleForeground(target, "capture-hold")
+            if (visible) {
+                SystemUtil.delay(400)
+                User32.INSTANCE.BringWindowToTop(target)
+                User32ExDll.INSTANCE.SetActiveWindow(target)
+                User32.INSTANCE.SetForegroundWindow(target)
+                SystemUtil.delay(150)
+            }
+            visible
+        }
+        log.info {
+            "E2E_RECOVERY_FOREGROUND_HOLD hwnd=$target heldTopmost=$heldTopmost " +
+                "styleTopmost=$heldStyleTopmost " +
+                "confirmed=$confirmed settled=${confirmed} wasTopmost=$wasTopmost " +
+                "targetPid=${windowProcessId(target)} settleMs=550"
+        }
+        if (!confirmed) {
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_RELEASE) {
+                if (!wasTopmost) setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+            }
+            return RecoveryForegroundResult(false, null)
+        }
+
+        return try {
+            RecoveryForegroundResult(true, block())
+        } finally {
+            ResultCapturePhaseTrace.measure(ResultCapturePhaseTrace.Phase.FOREGROUND_RELEASE) {
+                if (!wasTopmost) {
+                    setWindowPosRaw(target, HWND_NOTOPMOST, flags)
+                }
+            }
+            log.info { "E2E_RECOVERY_FOREGROUND_RELEASE hwnd=$target restoredTopmost=${wasTopmost}" }
+        }
+    }
+
+    private fun awaitVisibleForeground(hwnd: HWND, reason: String): Boolean {
+        repeat(12) { attempt ->
+            val foreground = User32.INSTANCE.GetForegroundWindow()
+            if (isVisibleForegroundOfTarget(hwnd, foreground)) return true
+            if (attempt < 11) SystemUtil.delay(50)
+        }
+        val actual = User32.INSTANCE.GetForegroundWindow()
+        log.warn {
+            "E2E_RECOVERY_FOREGROUND_UNCONFIRMED hwnd=$hwnd reason=$reason actual=$actual " +
+                "targetPid=${windowProcessId(hwnd)} foregroundPid=${actual?.let(::windowProcessId) ?: 0}"
+        }
+        return false
+    }
+
+    private fun forceForegroundZOrder(hwnd: HWND) {
+        runCatching {
+            val flags = SWP_NOMOVE or SWP_NOSIZE or SWP_SHOWWINDOW
+            val raised = setTopmostAndVerify(hwnd, flags)
+            val restored = setWindowPosRaw(hwnd, HWND_NOTOPMOST, flags)
+            User32.INSTANCE.BringWindowToTop(hwnd)
+            logRoutineE2eInput {
+                "E2E_INPUT_FOREGROUND_FORCE hwnd=$hwnd raised=$raised " +
+                    "styleTopmost=${isTopmost(hwnd)} restored=$restored"
+            }
+        }.onFailure { error ->
+            log.warn(error) {
+                "E2E_INPUT_FOREGROUND_FORCE_FAILED hwnd=$hwnd error=${error.javaClass.simpleName}"
+            }
+        }
+    }
+
+    private fun setWindowPosRaw(hwnd: HWND, insertAfter: Pointer, flags: Int): Boolean =
+        User32RawDll.INSTANCE.SetWindowPos(hwnd.pointer, insertAfter, 0, 0, 0, 0, flags)
+
+    private fun isTopmost(hwnd: HWND): Boolean =
+        (User32.INSTANCE.GetWindowLong(hwnd, GWL_EXSTYLE) and WS_EX_TOPMOST) != 0
+
+    private fun setTopmostAndVerify(hwnd: HWND, flags: Int): Boolean {
+        var returned = false
+        repeat(3) { attempt ->
+            returned = setWindowPosRaw(hwnd, HWND_TOPMOST, flags)
+            val observed = isTopmost(hwnd)
+            if (observed) return true
+            // Break a stale z-order relationship before retrying the sentinel
+            // operation. This is harmless for a non-topmost game window and
+            // makes the recovery path deterministic when another overlay owns
+            // the z-order slot.
+            if (attempt < 2) {
+                setWindowPosRaw(hwnd, HWND_BOTTOM, flags)
+                SystemUtil.delay(40)
+            }
+        }
+        return returned && isTopmost(hwnd)
+    }
+
+    /**
      * Focus the game before a keyboard fallback. Keyboard events are sent to
      * the real foreground window, so calling Robot.keyPress without this
      * check can silently deliver Return to the script UI or another app.
@@ -183,13 +457,24 @@ object MouseUtil {
         hwnd?.let(::focusE2EWindow) ?: false
 
     /**
+     * Recovery must own the foreground before it captures or sends a click.
+     * This is intentionally separate from the normal short input gate so a
+     * transient foreground-lock failure cannot disable recovery permanently.
+     */
+    internal fun forceFocusWindowForRecovery(hwnd: HWND?): Boolean =
+        hwnd?.let { focusE2EWindow(it, recovery = true) } ?: false
+
+    /**
      * Send Enter through the same real desktop input path as recovery clicks.
      * AWT Robot can report a successful key event while a full-screen Unity
      * client does not consume it; keep the fallback target explicit and
      * observable for stale result pages.
      */
-    internal fun pressEnterForRecovery(): Boolean {
-        if (!ActionDispatchGate.allow("recovery.enter")) return false
+    internal fun pressEnterForRecovery(
+        terminalCleanupCapability: MandatoryRankSurrenderGuard.TerminalCleanupCapability? = null,
+    ): Boolean {
+        val dispatchAction = if (terminalCleanupCapability == null) "recovery.enter" else "terminal-result.dismiss"
+        if (!ActionDispatchGate.allow(dispatchAction, terminalCleanupCapability = terminalCleanupCapability)) return false
         if (!e2eInputEnabled()) {
             SystemUtil.sendKey(java.awt.event.KeyEvent.VK_ENTER)
             return true
@@ -217,8 +502,8 @@ object MouseUtil {
         }
         try {
             synchronized(e2eRobotLock) {
-                if (!ActionDispatchGate.allow("recovery.enter.locked")) return false
-                if (!focusE2EWindow(hwnd)) {
+                if (!ActionDispatchGate.allow(dispatchAction, terminalCleanupCapability = terminalCleanupCapability)) return false
+                if (!focusE2EWindow(hwnd, recovery = true)) {
                     log.warn { "E2E_RECOVERY_KEY_SKIPPED key=ENTER hwnd=$hwnd reason=foreground-unconfirmed" }
                     return false
                 }
@@ -261,17 +546,292 @@ object MouseUtil {
      * proof that Hearthstone consumed the click.  Keep this method bounded
      * and require the game to be the verified foreground window first.
      */
-    internal fun leftButtonClickForRecovery(pos: Point): Boolean {
-        if (!ActionDispatchGate.allow("recovery.left")) return false
+    internal fun leftButtonClickForRecovery(
+        pos: Point,
+        terminalCleanupCapability: MandatoryRankSurrenderGuard.TerminalCleanupCapability? = null,
+        preSessionReconnect: Boolean = false,
+        preSessionStartupNotice: Boolean = false,
+        preSessionBetaResultConfirmation: Boolean = false,
+        preSessionSeasonRankAwardContinue: Boolean = false,
+        preSessionSeasonRankAwardChestOpen: Boolean = false,
+        preSessionSeasonRankAwardRewardsContinue: Boolean = false,
+    ): Boolean {
+        val dispatchAction = when {
+            terminalCleanupCapability != null -> "terminal-result.dismiss"
+            preSessionSeasonRankAwardRewardsContinue -> SeasonRankAwardRecoveryPolicy.REWARDS_CONTINUE_ACTION
+            preSessionSeasonRankAwardChestOpen -> SeasonRankAwardRecoveryPolicy.OPEN_CHEST_ACTION
+            preSessionSeasonRankAwardContinue -> SeasonRankAwardRecoveryPolicy.DISPATCH_ACTION
+            preSessionBetaResultConfirmation -> BetaStartupResultConfirmationPolicy.DISPATCH_ACTION
+            preSessionStartupNotice -> StartupNoticeRecoveryPolicy.DISPATCH_ACTION
+            preSessionReconnect -> "recovery.reconnect"
+            else -> "recovery.left"
+        }
+        if (!ActionDispatchGate.allow(dispatchAction, terminalCleanupCapability = terminalCleanupCapability)) {
+            if (preSessionStartupNotice) {
+                log.warn {
+                    "STARTUP_NOTICE_DISMISS_BLOCKED stage=dispatch-gate reason=authorization-denied " +
+                        "currentSessionReady=${ScreenStateRecovery.isCurrentGameSessionReadyForStart()} " +
+                        "working=${WorkTimeListener.working} paused=${PauseStatus.isPause} " +
+                        "activeGame=${WarEx.inWar} mode=${Mode.currMode?.name} input=not-sent"
+                }
+            }
+            return false
+        }
+
+        if (preSessionSeasonRankAwardContinue || preSessionSeasonRankAwardChestOpen ||
+            preSessionSeasonRankAwardRewardsContinue
+        ) {
+            val hwnd = ScriptStatus.gameHWND ?: return false
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt() ?: return false
+            fun blockReason(): String? {
+                val context = SeasonRankAwardRecoveryPolicy.ContinueDispatchContext(
+                    action = dispatchAction,
+                    scopedToExactAwardContinue = when {
+                        preSessionSeasonRankAwardRewardsContinue ->
+                            ActionDispatchGate.isSeasonRankAwardRewardsContinueDispatchScoped()
+                        preSessionSeasonRankAwardChestOpen ->
+                            ActionDispatchGate.isSeasonRankAwardChestOpenDispatchScoped()
+                        else -> ActionDispatchGate.isSeasonRankAwardContinueDispatchScoped()
+                    },
+                    expectedProcessId = pid,
+                    currentProcessId = GameUtil.findGameProcessIdForDiagnostics()?.toInt(),
+                    windowVerified = GameUtil.isVerifiedCurrentGameWindow(hwnd, pid.toLong()),
+                    mode = ActionDispatchGate.seasonRankAwardDispatchMode() ?: Mode.currMode?.name,
+                    currentGameSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart(),
+                    activeGame = WarEx.inWar,
+                    currentModeGameplay = Mode.currMode == ModeEnum.GAMEPLAY,
+                    nextModeGameplay = Mode.nextMode == ModeEnum.GAMEPLAY,
+                    terminalOrResult = GameUtil.isTerminalGameState(),
+                    activeQueueScreen = LifecycleTrace.hasRecentActiveMatchmakingScreen(),
+                    activeQueueEntryGuard = LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard(),
+                    rankSurrenderPending = MandatoryRankSurrenderGuard.isPending(),
+                    terminalCleanupPending = MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                    working = WorkTimeListener.working,
+                    paused = PauseStatus.isPause,
+                    windowValid = hwndIsValid(hwnd),
+                )
+                return when {
+                    preSessionSeasonRankAwardRewardsContinue ->
+                        SeasonRankAwardRecoveryPolicy.rewardsContinueDispatchBlockReason(context)
+                    preSessionSeasonRankAwardChestOpen ->
+                        SeasonRankAwardRecoveryPolicy.chestOpenDispatchBlockReason(context)
+                    else -> SeasonRankAwardRecoveryPolicy.continueDispatchBlockReason(context)
+                }
+            }
+            val actionLog = when {
+                preSessionSeasonRankAwardRewardsContinue -> "SEASON_RANK_AWARD_REWARDS_CONTINUE"
+                preSessionSeasonRankAwardChestOpen -> "SEASON_RANK_AWARD_CHEST_OPEN"
+                else -> "SEASON_RANK_AWARD_CONTINUE"
+            }
+            fun logBlocked(stage: String, reason: String) {
+                log.warn {
+                    "${actionLog}_BLOCKED " +
+                        "reason=$reason stage=$stage " +
+                        "pid=$pid hwnd=$hwnd currentSessionReady=${ScreenStateRecovery.isCurrentGameSessionReadyForStart()} " +
+                        "mode=${Mode.currMode?.name} nextMode=${Mode.nextMode?.name} inWar=${WarEx.inWar} " +
+                        "terminal=${GameUtil.isTerminalGameState()} " +
+                        "queueScreen=${LifecycleTrace.hasRecentActiveMatchmakingScreen()} " +
+                        "queueEntryGuard=${LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard()} " +
+                        "rankSurrenderPending=${MandatoryRankSurrenderGuard.isPending()} " +
+                        "terminalCleanupPending=${MandatoryRankSurrenderGuard.isTerminalCleanupPending()} " +
+                        "working=${WorkTimeListener.working} paused=${PauseStatus.isPause} input=not-sent"
+                }
+            }
+            val initialBlockReason = blockReason()
+            if (initialBlockReason != null) {
+                logBlocked("pre-lock", initialBlockReason)
+                return false
+            }
+            val lockAcquired = try { DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS) }
+            catch (error: InterruptedException) { Thread.currentThread().interrupt(); false }
+            if (!lockAcquired) {
+                    log.warn {
+                        "${actionLog}_BLOCKED " +
+                            "reason=input-lock-timeout pid=$pid hwnd=$hwnd input=not-sent"
+                    }
+                return false
+            }
+            try {
+                synchronized(e2eRobotLock) {
+                    if (!ActionDispatchGate.allow(dispatchAction)) {
+                        logBlocked("input-lock-gate", "dispatch-gate-denied")
+                        return false
+                    }
+                    val lockedBlockReason = blockReason()
+                    if (lockedBlockReason != null) {
+                        logBlocked("input-lock-recheck", lockedBlockReason)
+                        return false
+                    }
+                    if (!forceFocusWindowForRecovery(hwnd)) {
+                        logBlocked("foreground-recheck", "foreground-focus-failed")
+                        return false
+                    }
+                    val foregroundBlockReason = blockReason()
+                    if (foregroundBlockReason != null) {
+                        logBlocked("post-focus-recheck", foregroundBlockReason)
+                        return false
+                    }
+                    val accepted = sendE2eWindowsClick(pos)
+                    log.warn {
+                        "${actionLog}_CLICK_SENT pid=$pid hwnd=$hwnd pos=$pos " +
+                            "accepted=$accepted input=SendInput scope=one-use"
+                    }
+                    return accepted
+                }
+            } finally {
+                DRIVER_LOCK.unlock()
+            }
+        }
+
+        if (preSessionStartupNotice) {
+            val hwnd = ScriptStatus.gameHWND ?: return false
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt() ?: return false
+            fun permitStillMatches(): Boolean =
+                StartupInputReadiness.hasNoticeDismissPermit(pid, hwnd.toString(), pos, System.currentTimeMillis()) &&
+                    GameUtil.findGameProcessIdForDiagnostics() == pid.toLong() &&
+                    GameUtil.isVerifiedCurrentGameWindow(hwnd) &&
+                    !WarEx.inWar && Mode.currMode !== ModeEnum.GAMEPLAY &&
+                    !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+                    !LifecycleTrace.hasRecentMatchmakingInputIntent()
+            if (!permitStillMatches() || !hwndIsValid(hwnd) || !WorkTimeListener.working || PauseStatus.isPause) {
+                log.warn {
+                    "STARTUP_NOTICE_DISMISS_BLOCKED reason=stale-or-unsafe-permit pid=$pid hwnd=$hwnd " +
+                        "working=${WorkTimeListener.working} paused=${PauseStatus.isPause} input=not-sent"
+                }
+                return false
+            }
+            val lockAcquired = try {
+                DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS)
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            if (!lockAcquired) {
+                log.warn { "STARTUP_NOTICE_DISMISS_BLOCKED reason=input-lock-timeout pid=$pid hwnd=$hwnd input=not-sent" }
+                return false
+            }
+            try {
+                synchronized(e2eRobotLock) {
+                    if (!ActionDispatchGate.allow(dispatchAction) || !permitStillMatches() ||
+                        !WorkTimeListener.working || PauseStatus.isPause ||
+                        !forceFocusWindowForRecovery(hwnd) || !permitStillMatches()
+                    ) {
+                        log.warn {
+                            "STARTUP_NOTICE_DISMISS_BLOCKED reason=dispatch-recheck-failed " +
+                                "pid=$pid hwnd=$hwnd input=not-sent"
+                        }
+                        return false
+                    }
+                    val accepted = sendE2eWindowsClick(pos)
+                    if (accepted) {
+                        StartupInputReadiness.consumeNoticeDismissPermit(
+                            pid,
+                            hwnd.toString(),
+                            pos,
+                            System.currentTimeMillis(),
+                        )
+                    }
+                    log.warn {
+                        "STARTUP_NOTICE_DISMISS_CLICK_SENT pid=$pid hwnd=$hwnd pos=$pos " +
+                            "accepted=$accepted input=SendInput"
+                    }
+                    return accepted
+                }
+            } finally {
+                DRIVER_LOCK.unlock()
+            }
+        }
+        if (preSessionBetaResultConfirmation) {
+            val hwnd = ScriptStatus.gameHWND ?: return false
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt() ?: return false
+            fun permitStillMatches(): Boolean =
+                StartupInputReadiness.hasBetaResultConfirmationPermit(
+                    pid, hwnd.toString(), pos, System.currentTimeMillis(),
+                ) && GameUtil.findGameProcessIdForDiagnostics() == pid.toLong() &&
+                    GameUtil.isVerifiedCurrentGameWindow(hwnd) && !WarEx.inWar &&
+                    BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+                    !ScreenStateRecovery.isCurrentGameSessionReadyForStart() &&
+                    !GameUtil.isTerminalGameState() &&
+                    Mode.currMode === ModeEnum.LOGIN &&
+                    !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+                    !LifecycleTrace.hasRecentMatchmakingInputIntent()
+            if (!permitStillMatches() || !hwndIsValid(hwnd) || !WorkTimeListener.working || PauseStatus.isPause) {
+                log.warn { "BETA_STARTUP_RESULT_CONFIRMATION_BLOCKED reason=stale-or-unsafe-permit pid=$pid hwnd=$hwnd input=not-sent" }
+                return false
+            }
+            val lockAcquired = try { DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS) }
+            catch (error: InterruptedException) { Thread.currentThread().interrupt(); false }
+            if (!lockAcquired) return false
+            try {
+                synchronized(e2eRobotLock) {
+                    if (!ActionDispatchGate.allow(dispatchAction) || !permitStillMatches() ||
+                        !WorkTimeListener.working || PauseStatus.isPause ||
+                        !forceFocusWindowForRecovery(hwnd) || !permitStillMatches()
+                    ) {
+                        log.warn { "BETA_STARTUP_RESULT_CONFIRMATION_BLOCKED reason=dispatch-recheck-failed pid=$pid hwnd=$hwnd input=not-sent" }
+                        return false
+                    }
+                    val accepted = sendE2eWindowsClick(pos)
+                    if (accepted) StartupInputReadiness.consumeBetaResultConfirmationPermit(
+                        pid, hwnd.toString(), pos, System.currentTimeMillis(),
+                    )
+                    log.warn { "BETA_STARTUP_RESULT_CONFIRMATION_CLICK_SENT pid=$pid hwnd=$hwnd pos=$pos accepted=$accepted input=SendInput" }
+                    return accepted
+                }
+            } finally { DRIVER_LOCK.unlock() }
+        }
         val hwnd = ScriptStatus.gameHWND
+        if (preSessionReconnect) {
+            val pid = GameUtil.findGameProcessIdForDiagnostics()?.toInt()
+            if (hwnd == null || pid == null || !isBoundPreSessionReconnect(pid, hwnd, pos)) {
+                log.warn { "E2E_PRESESSION_RECONNECT_BLOCKED reason=permit-target-mismatch hwnd=$hwnd pos=$pos" }
+                return false
+            }
+            val lockAcquired = try {
+                DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS)
+            } catch (error: InterruptedException) {
+                Thread.currentThread().interrupt()
+                false
+            }
+            if (!lockAcquired) return false
+            try {
+                synchronized(e2eRobotLock) {
+                    if (!ActionDispatchGate.allow("recovery.reconnect") ||
+                        !isBoundPreSessionReconnect(pid, hwnd, pos) ||
+                        !forceFocusWindowForRecovery(hwnd) ||
+                        GameUtil.findGameProcessIdForDiagnostics() != pid.toLong() ||
+                        !GameUtil.isVerifiedCurrentGameWindow(hwnd) ||
+                        !isBoundPreSessionReconnect(pid, hwnd, pos)
+                    ) {
+                        log.warn {
+                            "E2E_PRESESSION_RECONNECT_BLOCKED reason=window-or-permit-changed " +
+                                "pid=$pid hwnd=$hwnd pos=$pos input=not-sent"
+                        }
+                        return false
+                    }
+                    val accepted = sendE2eWindowsClick(pos)
+                    log.warn {
+                        "E2E_PRESESSION_RECONNECT_CLICK_SENT pid=$pid hwnd=$hwnd pos=$pos " +
+                            "accepted=$accepted input=SendInput"
+                    }
+                    return accepted
+                }
+            } finally {
+                DRIVER_LOCK.unlock()
+            }
+        }
         if (!e2eInputEnabled() || hwnd == null) {
-            leftButtonClick(pos, hwnd)
+            leftButtonClick(pos, hwnd, terminalCleanupCapability = terminalCleanupCapability)
             return true
         }
-        if (!hwndIsValid(hwnd) || !WorkTimeListener.working || PauseStatus.isPause) {
+        if (!hwndIsValid(hwnd) ||
+            (!WorkTimeListener.working && !PauseStatus.isAutomaticPause) ||
+            !PauseStatus.canRunAutomaticRecovery()
+        ) {
             log.warn {
                 "E2E_RECOVERY_CLICK_SKIPPED pos=(${pos.x},${pos.y}) hwnd=$hwnd " +
-                    "valid=${hwndIsValid(hwnd)} working=${WorkTimeListener.working} paused=${PauseStatus.isPause}"
+                    "valid=${hwndIsValid(hwnd)} working=${WorkTimeListener.working} " +
+                    "paused=${PauseStatus.isPause} automaticPause=${PauseStatus.isAutomaticPause}"
             }
             return false
         }
@@ -287,8 +847,8 @@ object MouseUtil {
         }
         try {
             synchronized(e2eRobotLock) {
-                if (!ActionDispatchGate.allow("recovery.left.locked")) return false
-                val focused = focusE2EWindow(hwnd)
+                if (!ActionDispatchGate.allow(dispatchAction, terminalCleanupCapability = terminalCleanupCapability)) return false
+                val focused = forceFocusWindowForRecovery(hwnd)
                 if (!focused) {
                     log.warn {
                         "E2E_RECOVERY_CLICK_SKIPPED pos=(${pos.x},${pos.y}) hwnd=$hwnd " +
@@ -315,6 +875,199 @@ object MouseUtil {
         }
     }
 
+    /** Exact client-origin click for the generic idle stuck-screen ladder. */
+    internal fun leftButtonClickForIdleStuckRecovery(
+        pos: Point,
+        expectedPid: Long,
+        expectedWindow: HWND,
+    ): Boolean {
+        fun safe(): Boolean = WorkTimeListener.working && !PauseStatus.isPause && !WarEx.inWar &&
+            Mode.currMode != ModeEnum.GAMEPLAY && Mode.nextMode != ModeEnum.GAMEPLAY &&
+            !ScreenStateRecovery.isCurrentGameSessionReadyForStart() &&
+            !GameUtil.isTerminalGameState() && !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+            !LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() &&
+            GameUtil.findGameProcessIdForDiagnostics() == expectedPid &&
+            ScriptStatus.gameHWND?.toString() == expectedWindow.toString() &&
+            GameUtil.isVerifiedCurrentGameWindow(expectedWindow, expectedPid)
+        if (pos.x < 0 || pos.y < 0 || !safe() || !ActionDispatchGate.allow("startup.stuck-screen-unblock")) return false
+        if (!hwndIsValid(expectedWindow)) return false
+        val lockAcquired = try { DRIVER_LOCK.tryLock(3, TimeUnit.SECONDS) }
+        catch (error: InterruptedException) { Thread.currentThread().interrupt(); false }
+        if (!lockAcquired) return false
+        return try {
+            synchronized(e2eRobotLock) {
+                if (!safe() || !forceFocusWindowForRecovery(expectedWindow) || !safe()) return false
+                val accepted = sendE2eWindowsClick(pos)
+                log.warn {
+                    "STUCK_SCREEN_UNBLOCK_INPUT pid=$expectedPid hwnd=$expectedWindow pos=$pos " +
+                        "accepted=$accepted action=startup.stuck-screen-unblock"
+                }
+                accepted
+            }
+        } finally { DRIVER_LOCK.unlock() }
+    }
+
+    /** Dispatch only the one fresh, permit-bound startup quest-overlay tap. */
+    internal fun dispatchStartupQuestOverlayRecoveryClick(
+        permit: StartupQuestOverlayDismissPermitStore.Permit?,
+        pid: Long?,
+        window: String?,
+        point: Point,
+        nowMs: Long,
+        action: String = StartupQuestOverlayDismissPolicy.DISPATCH_ACTION,
+        dispatch: () -> Boolean,
+    ): Boolean {
+        val accepted = ActionDispatchGate.dispatchStartupQuestOverlayDismiss(
+            permit = permit,
+            pid = pid,
+            window = window,
+            point = point,
+            nowMs = nowMs,
+            action = action,
+            dispatch = dispatch,
+        )
+        if (!accepted) {
+            log.warn {
+                "EVENT_QUEST_RECOVERY_CLICK_BLOCKED stage=mouse-consumer " +
+                    "reason=permit-or-action-gate-rejected action=$action " +
+                    "pid=${pid ?: "none"} window=${window ?: "none"} point=(${point.x},${point.y}) input=not-sent"
+            }
+        }
+        return accepted
+    }
+
+    internal fun leftButtonClickForStartupQuestOverlayRecovery(
+        pos: Point,
+        clientBounds: java.awt.Rectangle,
+        expectedPid: Long,
+        expectedHwnd: HWND,
+        captureCapturedAtNanos: Long,
+        freshCaptureTrusted: Boolean,
+        freshEmptySessionLoginProof: Boolean = false,
+        matchmakingSearchVisual: Boolean = false,
+        reconnectDialogVisual: Boolean = false,
+        dispatchAction: String = StartupQuestOverlayDismissPolicy.DISPATCH_ACTION,
+    ): Boolean {
+        val action = dispatchAction
+        fun contextStillMatches(): Boolean =
+            StartupQuestOverlayRecoveryFence.isActive() &&
+                ScriptStatus.gameHWND?.toString() == expectedHwnd.toString() &&
+                GameUtil.findGameProcessIdForDiagnostics() == expectedPid &&
+                GameUtil.isVerifiedCurrentGameWindow(expectedHwnd, expectedPid) &&
+                clientBounds.contains(pos) &&
+                EventQuestOverlayRecoveryContextPolicy.allowsDismiss(
+                    mode = Mode.currMode?.name,
+                    phase = WarEx.war.currentPhase?.name,
+                    currentSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart(),
+                    nextModeGameplay = Mode.nextMode === ModeEnum.GAMEPLAY,
+                    activeGame = WarEx.inWar || Mode.currMode === ModeEnum.GAMEPLAY,
+                    activeQueueScreen = LifecycleTrace.hasRecentActiveMatchmakingScreen(),
+                    recentInputIntent = LifecycleTrace.hasRecentMatchmakingInputIntent(),
+                    shortRaceWindow = LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard(),
+                    matchmakingSearchVisual = matchmakingSearchVisual,
+                    freshEmptySessionLoginProof = freshEmptySessionLoginProof &&
+                        ScreenStateRecovery.hasVerifiedEmptyCurrentSessionPowerLog() &&
+                        !ScreenStateRecovery.isCurrentGameSessionReadyForStart() &&
+                        !LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+                        !LifecycleTrace.hasRecentMatchmakingInputIntent() &&
+                        !LifecycleTrace.hasActiveMatchmakingEntryRecoveryGuard() &&
+                        !WarEx.inWar && Mode.currMode !== ModeEnum.GAMEPLAY && Mode.nextMode !== ModeEnum.GAMEPLAY &&
+                        !MandatoryRankSurrenderGuard.isPending() && !MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                    reconnectDialogVisual = reconnectDialogVisual,
+                    terminalOrResult = GameUtil.isTerminalGameState() ||
+                        club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isPending() ||
+                        club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                    working = WorkTimeListener.working,
+                    paused = PauseStatus.isPause,
+                    postGameTerminalProof = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+                        PowerLogListener.hasVerifiedCurrentGameTerminalOutcome() &&
+                        !club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isPending() &&
+                        !club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isTerminalCleanupPending(),
+                )
+
+        if (!contextStillMatches() || !hwndIsValid(expectedHwnd)) {
+            log.warn {
+                "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=context-mismatch " +
+                    "pid=$expectedPid hwnd=$expectedHwnd point=$pos pause=${PauseStatus.isPause} " +
+                    "working=${WorkTimeListener.working} input=not-sent"
+            }
+            return false
+        }
+        val lockAcquired = try {
+            DRIVER_LOCK.tryLock(3_000L, TimeUnit.MILLISECONDS)
+        } catch (error: InterruptedException) {
+            Thread.currentThread().interrupt()
+            false
+        }
+        if (!lockAcquired) {
+            log.warn { "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=input-lock-timeout input=not-sent" }
+            return false
+        }
+        try {
+            synchronized(e2eRobotLock) {
+                if (!contextStillMatches() || !forceFocusWindowForRecovery(expectedHwnd) ||
+                    !contextStillMatches() || !hwndIsValid(expectedHwnd)
+                ) {
+                    log.warn {
+                        "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=foreground-or-context-changed " +
+                            "pid=$expectedPid hwnd=$expectedHwnd input=not-sent"
+                    }
+                    return false
+                }
+                val captureAgeMs = ((System.nanoTime() - captureCapturedAtNanos) / 1_000_000L)
+                    .coerceAtLeast(0L)
+                val permit = StartupQuestOverlayDismissAuthorization.permits.issueForFreshCapture(
+                    expectedPid.toLong(),
+                    expectedHwnd.toString(),
+                    pos,
+                    System.currentTimeMillis(),
+                    captureAgeMs,
+                    freshCaptureTrusted,
+                )
+                if (permit == null) {
+                    log.warn {
+                        "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=capture-stale-or-untrusted " +
+                            "captureAgeMs=$captureAgeMs input=not-sent"
+                    }
+                    return false
+                }
+                return dispatchStartupQuestOverlayRecoveryClick(
+                    permit,
+                    expectedPid,
+                    expectedHwnd.toString(),
+                    pos,
+                    System.currentTimeMillis(),
+                    action = action,
+                ) {
+                    if (!ActionDispatchGate.allow(action) || !contextStillMatches()) {
+                        log.warn {
+                            "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_BLOCKED reason=dispatch-gate-recheck " +
+                                "pid=$expectedPid hwnd=$expectedHwnd input=not-sent"
+                        }
+                        false
+                    } else {
+                        val accepted = sendE2eWindowsClick(pos)
+                        log.warn {
+                            "SCREEN_RECOVERY_HOME_TASK_OVERLAY_CLICK_SENT pid=$expectedPid hwnd=$expectedHwnd " +
+                                "pos=$pos accepted=$accepted input=SendInput"
+                        }
+                        accepted
+                    }
+                }
+            }
+        } finally {
+            DRIVER_LOCK.unlock()
+        }
+    }
+
+    private fun isBoundPreSessionReconnect(pid: Int, hwnd: HWND, pos: Point): Boolean =
+        StartupInputReadiness.reconnectPermitMatches(
+            pid = pid,
+            hwnd = hwnd.toString(),
+            point = pos,
+            now = System.currentTimeMillis(),
+        )
+
     /**
      * The native EVENT path is useful for the normal injected runtime, but it
      * can report success without delivering input when the E2E run deliberately
@@ -325,11 +1078,15 @@ object MouseUtil {
         pos: Point,
         hwnd: HWND,
         buttonMask: Int = InputEvent.BUTTON1_DOWN_MASK,
+        recoveryCapability: MandatoryRankSurrenderGuard.RecoveryCapability? = null,
+        dispatchActionOverride: String? = null,
     ): Boolean {
+        val dispatchAction = dispatchActionOverride ?:
+            if (recoveryCapability != null) "rank-surrender.mouse.robot" else "mouse.robot"
         val task: Future<Boolean> = e2eRobotExecutor.submit<Boolean> {
             synchronized(e2eRobotLock) {
-                if (!ActionDispatchGate.allow("mouse.robot")) return@submit false
-                log.info { "E2E_INPUT_ROBOT_BEGIN client=(${pos.x},${pos.y}) hwnd=$hwnd" }
+                if (!ActionDispatchGate.allow(dispatchAction, recoveryCapability)) return@submit false
+                logRoutineE2eInput { "E2E_INPUT_ROBOT_BEGIN client=(${pos.x},${pos.y}) hwnd=$hwnd" }
                 val foregroundFocused = focusE2EWindow(hwnd)
                 if (Thread.currentThread().isInterrupted) {
                     log.info { "E2E_INPUT_ROBOT_CANCELLED_AFTER_FOCUS client=(${pos.x},${pos.y}) hwnd=$hwnd" }
@@ -360,30 +1117,43 @@ object MouseUtil {
                     x = windowRect.left + pos.x
                     y = windowRect.top + pos.y
                 }
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_ROBOT_RECT client=(${pos.x},${pos.y}) screen=(${screenPoint.x},${screenPoint.y}) " +
                         "window=(${windowRect.left},${windowRect.top})-(${windowRect.right},${windowRect.bottom})"
                 }
-                log.info { "E2E_INPUT_ROBOT_FOREGROUND_REQUESTED hwnd=$hwnd confirmed=$foregroundFocused" }
+                logRoutineE2eInput { "E2E_INPUT_ROBOT_FOREGROUND_REQUESTED hwnd=$hwnd confirmed=$foregroundFocused" }
                 if (Thread.currentThread().isInterrupted) {
                     log.info { "E2E_INPUT_ROBOT_CANCELLED_BEFORE_MOVE client=(${pos.x},${pos.y}) hwnd=$hwnd" }
                     return@submit false
                 }
+                val movementStartedAt = System.nanoTime()
                 val sampleCount = moveRobotAlongCurve(e2eRobot, Point(screenPoint.x, screenPoint.y))
-                log.info {
-                    "E2E_INPUT_ROBOT_MOVED screen=(${screenPoint.x},${screenPoint.y}) samples=$sampleCount"
+                val movementMs = (System.nanoTime() - movementStartedAt) / 1_000_000L
+                logRoutineE2eInput {
+                    "E2E_INPUT_ROBOT_MOVED screen=(${screenPoint.x},${screenPoint.y}) " +
+                        "samples=$sampleCount durationMs=$movementMs"
                 }
                 if (Thread.currentThread().isInterrupted) {
                     log.info { "E2E_INPUT_ROBOT_CANCELLED_BEFORE_PRESS client=(${pos.x},${pos.y}) hwnd=$hwnd" }
                     return@submit false
                 }
-                if (!ActionDispatchGate.allow("mouse.robot.before-press")) return@submit false
-                e2eRobot.apply {
-                    mousePress(buttonMask)
-                    log.info { "E2E_INPUT_ROBOT_PRESSED" }
-                    delay(RandomUtil.getInteractionDelay(35))
-                    mouseRelease(buttonMask)
+                val beforePressAction = if (dispatchActionOverride != null) {
+                    dispatchAction
+                } else {
+                    "$dispatchAction.before-press"
                 }
+                val sent = RobotInputDispatchBoundary.dispatchIfAuthorized(
+                    action = beforePressAction,
+                    authorize = { action -> ActionDispatchGate.allow(action, recoveryCapability) },
+                ) {
+                    e2eRobot.apply {
+                        mousePress(buttonMask)
+                        logRoutineE2eInput { "E2E_INPUT_ROBOT_PRESSED" }
+                        delay(RandomUtil.getInteractionDelay(35))
+                        mouseRelease(buttonMask)
+                    }
+                }
+                if (!sent) return@submit false
                 val foregroundAfterInput = User32.INSTANCE.GetForegroundWindow()
                 val focusAfterInput = foregroundAfterInput != null &&
                     Pointer.nativeValue(foregroundAfterInput.pointer) == Pointer.nativeValue(hwnd.pointer)
@@ -648,7 +1418,7 @@ object MouseUtil {
                     mouseMode,
                 )
             }
-            SystemUtil.delay(RandomUtil.getMouseStepDelay())
+            SystemUtil.delay(GameplayMouseMovementTiming.scaleStepDelayMs(RandomUtil.getMouseStepDelay()))
             previous = point
         }
     }
@@ -730,7 +1500,7 @@ object MouseUtil {
         val path = buildSmoothMousePath(current, target)
         path.drop(1).forEach { point ->
             robot.mouseMove(point.x, point.y)
-            SystemUtil.delay(RandomUtil.getMouseStepDelay())
+            SystemUtil.delay(GameplayMouseMovementTiming.scaleStepDelayMs(RandomUtil.getMouseStepDelay()))
         }
         return path.size
     }
@@ -754,11 +1524,24 @@ object MouseUtil {
         pos: Point,
         hwnd: HWND?,
         mouseMode: Int = effectiveMouseMode(),
-    ) {
-        if (!ActionDispatchGate.allow("mouse.left")) return
+        recoveryCapability: MandatoryRankSurrenderGuard.RecoveryCapability? = null,
+        terminalCleanupCapability: MandatoryRankSurrenderGuard.TerminalCleanupCapability? = null,
+        dispatchActionOverride: String? = null,
+    ): Boolean {
+        val dispatchAction = dispatchActionOverride ?: when {
+            terminalCleanupCapability != null -> "terminal-result.dismiss"
+            recoveryCapability != null -> "rank-surrender.mouse.left"
+            else -> "mouse.left"
+        }
+        if (!ActionDispatchGate.allow(
+                dispatchAction,
+                recoveryCapability,
+                terminalCleanupCapability,
+            )
+        ) return false
         val environmentValid = validateEnv(hwnd)
         if (e2eInputEnabled()) {
-                log.info {
+                logRoutineE2eInput {
                     "E2E_INPUT_CLICK_ATTEMPT pos=(${pos.x},${pos.y}) hwnd=$hwnd hwndValid=${hwndIsValid(hwnd)} " +
                     "foreground=robot-requested mode=$mouseMode working=${WorkTimeListener.working} " +
                     "mouseEnabled=${ConfigUtil.getBoolean(ConfigEnum.ENABLE_MOUSE)} envValid=$environmentValid"
@@ -766,11 +1549,12 @@ object MouseUtil {
         }
         if (!environmentValid) {
             if (e2eInputEnabled()) log.warn { "E2E_INPUT_CLICK_SKIPPED envValid=false pos=$pos hwnd=$hwnd" }
-            return
+            return false
         }
         if (validatePoint(pos)) {
+            val lockWaitStartedAt = if (e2eInputEnabled()) System.nanoTime() else 0L
             val lockAcquired = if (e2eInputEnabled()) {
-                log.info { "E2E_INPUT_LOCK_WAIT pos=(${pos.x},${pos.y})" }
+                logRoutineE2eInput { "E2E_INPUT_LOCK_WAIT pos=(${pos.x},${pos.y})" }
                 try {
                     DRIVER_LOCK.tryLock(3000, TimeUnit.MILLISECONDS)
                 } catch (error: InterruptedException) {
@@ -785,6 +1569,12 @@ object MouseUtil {
                 DRIVER_LOCK.lock()
                 true
             }
+            if (e2eInputEnabled() && lockAcquired) {
+                logRoutineE2eInput {
+                    "E2E_INPUT_LOCK_ACQUIRED pos=(${pos.x},${pos.y}) waitMs=" +
+                        "${((System.nanoTime() - lockWaitStartedAt) / 1_000_000L).coerceAtLeast(0L)}"
+                }
+            }
             if (!lockAcquired) {
                 if (e2eInputEnabled()) {
                     if (!WorkTimeListener.working ||
@@ -798,41 +1588,76 @@ object MouseUtil {
                         log.warn { "E2E_INPUT_LOCK_TIMEOUT pos=(${pos.x},${pos.y})" }
                     }
                 }
-                return
+                return false
             }
             try {
-                if (!ActionDispatchGate.allow("mouse.left.locked")) return
-                if (!WorkTimeListener.working && !ScriptStatus.testMode) return
+                if (!ActionDispatchGate.allow(
+                        dispatchAction,
+                        recoveryCapability,
+                        terminalCleanupCapability,
+                    )
+                ) return false
+                if (!WorkTimeListener.working && !ScriptStatus.testMode) return false
 
                 if (e2eNativeClickEnabled() && hwnd != null) {
                     try {
-                        if (!ActionDispatchGate.allow("mouse.left.before-sendinput")) return
+                        if (!ActionDispatchGate.allow(
+                                dispatchAction,
+                                recoveryCapability,
+                                terminalCleanupCapability,
+                            )
+                        ) return false
                         val foregroundFocused = focusE2EWindow(hwnd)
-                        log.info {
+                        logRoutineE2eInput {
                             "E2E_INPUT_SENDINPUT_FOREGROUND hwnd=$hwnd confirmed=$foregroundFocused"
+                        }
+                        if (E2EInputRecoveryPolicy.decide(
+                                attempt = E2EInputRecoveryPolicy.MAX_FOREGROUND_ATTEMPTS - 1,
+                                windowValid = hwndIsValid(hwnd),
+                                foregroundMatches = foregroundFocused,
+                        ) == E2EInputRecoveryPolicy.Decision.BLOCK
+                        ) {
+                            LifecycleTrace.recordForegroundFailure(target = hwnd.toString())
+                            log.warn {
+                                "E2E_INPUT_SENDINPUT_BLOCKED hwnd=$hwnd " +
+                                    "reason=foreground-unconfirmed input=not-sent"
+                            }
+                            return false
                         }
                         if (prevPoint != pos) {
                             moveNativeAlongCurve(prevPoint, pos, hwnd, mouseMode)
                         }
-                        if (!ActionDispatchGate.allow("mouse.left.before-sendinput-click")) return
+                        if (!ActionDispatchGate.allow(
+                                dispatchAction,
+                                recoveryCapability,
+                                terminalCleanupCapability,
+                            )
+                        ) return false
                         val sent = sendE2eWindowsClick(pos)
                         log.info {
                             "E2E_INPUT_SENDINPUT_SENT pos=(${pos.x},${pos.y}) hwnd=$hwnd " +
                                 "mode=$mouseMode accepted=$sent"
                         }
                         savePos(pos)
-                        return
+                        return sent
                     } catch (error: Throwable) {
                         log.error(error) {
                             "E2E_INPUT_NATIVE_FAILED pos=(${pos.x},${pos.y}) hwnd=$hwnd"
                         }
-                        return
+                        return false
                     }
                 }
 
-                if (e2eInputEnabled() && hwnd != null && clickWithE2ERobot(pos, hwnd)) {
+                if (e2eInputEnabled() && hwnd != null &&
+                    clickWithE2ERobot(
+                        pos,
+                        hwnd,
+                        recoveryCapability = recoveryCapability,
+                        dispatchActionOverride = dispatchActionOverride,
+                    )
+                ) {
                     savePos(pos)
-                    return
+                    return true
                 }
 
                 if (e2eInputEnabled()) {
@@ -847,26 +1672,101 @@ object MouseUtil {
                             "E2E_INPUT_SKIPPED_PHASE_CHANGED pos=(${pos.x},${pos.y}) hwnd=$hwnd"
                         }
                     } else {
+                        LifecycleTrace.recordForegroundFailure(target = hwnd?.toString() ?: "none")
                         log.error {
                             "E2E_INPUT_FAILED_NO_NATIVE_FALLBACK pos=(${pos.x},${pos.y}) hwnd=$hwnd"
                         }
                     }
-                    return
+                    return false
                 }
 
                 if (prevPoint != pos) {
                     moveNativeAlongCurve(prevPoint, pos, hwnd, mouseMode)
                 }
-                if (!ActionDispatchGate.allow("mouse.left.before-native")) return
+                if (!ActionDispatchGate.allow("$dispatchAction.before-native", recoveryCapability)) return false
                 CSystemDll.INSTANCE.leftClick(pos.x.toLong(), pos.y.toLong(), hwnd, mouseMode)
                 if (e2eInputEnabled()) {
                     log.info { "E2E_INPUT_NATIVE_SENT pos=(${pos.x},${pos.y}) hwnd=$hwnd mode=$mouseMode" }
                 }
                 savePos(pos)
+                return true
             } finally {
                 DRIVER_LOCK.unlock()
             }
         }
+        return false
+    }
+
+    /**
+     * Use the configured MESSAGE semantics for the Battle.net startup button
+     * when safe-native/E2E would otherwise route the generic click through
+     * foreground Robot input. A successful PostMessage only means Windows
+     * queued the message; GameStarter separately confirms actual game launch.
+     */
+    internal fun postStartupWindowMessageClick(pos: Point, hwnd: HWND?): Boolean {
+        if (!ActionDispatchGate.allow("startup.platform.message")) return false
+        if (!ScriptStatus.testMode &&
+            (!WorkTimeListener.working || !ConfigUtil.getBoolean(ConfigEnum.ENABLE_MOUSE))
+        ) {
+            log.warn { "PLATFORM_MESSAGE_STARTUP_BLOCKED reason=work-or-mouse-disabled" }
+            return false
+        }
+        if (hwnd == null || !User32.INSTANCE.IsWindow(hwnd) || !User32.INSTANCE.IsWindowVisible(hwnd)) {
+            log.warn { "PLATFORM_MESSAGE_STARTUP_BLOCKED reason=launcher-window-not-visible hwnd=$hwnd" }
+            return false
+        }
+
+        val ownerPid = IntByReference()
+        User32.INSTANCE.GetWindowThreadProcessId(hwnd, ownerPid)
+        val ownerImagePath = Win32ProcessImagePath.query(ownerPid.value)
+        val ownerImage = WindowMessageClickPolicy.executableName(ownerImagePath)
+        val configuredPlatformPath = ConfigUtil.getString(ConfigEnum.PLATFORM_PATH)
+        val signatureEvidence = ownerImagePath?.let(WindowsAuthenticodeEvidenceProvider::inspect)
+        val ownerDecision = BattleNetOwnerIdentityPolicy.evaluate(
+            configuredPlatformPath,
+            ownerImagePath,
+            signatureEvidence,
+        )
+        if (!ownerDecision.allowed) {
+            log.warn {
+                "PLATFORM_MESSAGE_STARTUP_BLOCKED reason=launcher-window-owner-unverified " +
+                    "detail=${ownerDecision.reason} hwnd=$hwnd ownerPid=${ownerPid.value} " +
+                    "ownerExecutable=${ownerImage ?: "unknown"} signatureStatus=${signatureEvidence?.status ?: "unknown"}"
+            }
+            return false
+        }
+        log.info {
+            "PLATFORM_MESSAGE_OWNER_VERIFIED hwnd=$hwnd ownerPid=${ownerPid.value} " +
+                "ownerExecutable=${ownerImage ?: "unknown"} signer=${signatureEvidence?.signerSimpleName} " +
+                "identity=${ownerDecision.reason}"
+        }
+
+        val clientRect = WinDef.RECT()
+        if (!User32.INSTANCE.GetClientRect(hwnd, clientRect)) {
+            log.warn { "PLATFORM_MESSAGE_STARTUP_BLOCKED reason=client-rect-unavailable hwnd=$hwnd" }
+            return false
+        }
+        val width = clientRect.right - clientRect.left
+        val height = clientRect.bottom - clientRect.top
+        if (!WindowMessageClickPolicy.isInsideClient(pos.x, pos.y, width, height)) {
+            log.warn {
+                "PLATFORM_MESSAGE_STARTUP_BLOCKED reason=point-outside-client " +
+                    "point=(${pos.x},${pos.y}) client=${width}x$height hwnd=$hwnd"
+            }
+            return false
+        }
+        val packed = WindowMessageClickPolicy.packClientPoint(pos.x, pos.y) ?: return false
+        val lParam = WinDef.LPARAM(packed)
+        val dispatch = StartupWindowMessageDispatch.click(hwnd, lParam) { target, message, wParam, point ->
+            User32PostMessageDll.INSTANCE.PostMessageW(target, message, wParam, point)
+        }
+        log.info {
+            "PLATFORM_MESSAGE_STARTUP_INPUT point=(${pos.x},${pos.y}) hwnd=$hwnd " +
+                "messagesQueued=${dispatch.allMessagesPosted} " +
+                "move=${dispatch.mouseMovePosted} down=${dispatch.mouseDownPosted} up=${dispatch.mouseUpPosted} " +
+                "nativeBindingFailure=${dispatch.nativeBindingFailure} acceptance=not-confirmed"
+        }
+        return dispatch.allMessagesPosted
     }
 
     fun rightButtonClick(hwnd: HWND?) {
@@ -924,6 +1824,29 @@ object MouseUtil {
         foregroundConfirmed: Boolean,
         workerInterrupted: Boolean,
     ): Boolean = foregroundConfirmed && !workerInterrupted
+
+    private fun isVisibleForegroundOfTarget(target: HWND, foreground: HWND?): Boolean {
+        if (foreground == null || !User32.INSTANCE.IsWindow(target) || !User32.INSTANCE.IsWindow(foreground)) {
+            return false
+        }
+        if (!User32.INSTANCE.IsWindowVisible(target) || !User32.INSTANCE.IsWindowVisible(foreground)) {
+            return false
+        }
+        val targetPid = windowProcessId(target)
+        val foregroundPid = windowProcessId(foreground)
+        return GameWindowReadiness.sameVisibleGameProcess(
+            targetVisible = true,
+            foregroundVisible = true,
+            targetPid = targetPid,
+            foregroundPid = foregroundPid,
+        )
+    }
+
+    private fun windowProcessId(hwnd: HWND): Int {
+        val pid = IntByReference()
+        User32.INSTANCE.GetWindowThreadProcessId(hwnd, pid)
+        return pid.value
+    }
 
     /**
      * 鼠标移动

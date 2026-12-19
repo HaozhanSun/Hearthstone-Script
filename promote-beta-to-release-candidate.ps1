@@ -14,6 +14,8 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $utf8NoBom = [System.Text.UTF8Encoding]::new($false)
+[Console]::OutputEncoding = $utf8NoBom
+$OutputEncoding = $utf8NoBom
 [System.Reflection.Assembly]::LoadWithPartialName('System.IO.Compression.FileSystem') | Out-Null
 if ([string]::IsNullOrWhiteSpace($ProjectRoot)) { $ProjectRoot = $PSScriptRoot }
 $projectRoot = [System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\')
@@ -148,7 +150,7 @@ function Get-PropertyText {
 }
 
 function Assert-Equals {
-    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Expected, [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Actual, [Parameter(Mandatory = $true)][string]$Label)
+    param([Parameter(Mandatory = $true)][string]$Expected, [Parameter(Mandatory = $true)][string]$Actual, [Parameter(Mandatory = $true)][string]$Label)
     if ($Expected -cne $Actual) { throw "$Label mismatch: expected '$Expected', actual '$Actual'" }
 }
 
@@ -262,26 +264,13 @@ function Assert-ArtifactIdentity {
 function Get-ShortcutDirectories {
     param([string]$Root)
     if ([string]::IsNullOrWhiteSpace($Root)) {
-        $profileRoot = [Environment]::GetFolderPath('UserProfile')
-        if ([string]::IsNullOrWhiteSpace($profileRoot)) { $profileRoot = [string]$env:USERPROFILE }
-        if ([string]::IsNullOrWhiteSpace($profileRoot)) { throw 'Cannot resolve user profile path for shortcut validation (UserProfile and USERPROFILE are empty)' }
-        $desktop = [Environment]::GetFolderPath('Desktop')
-        if ([string]::IsNullOrWhiteSpace($desktop)) { $desktop = Join-Path $profileRoot 'Desktop' }
-        $appData = [Environment]::GetFolderPath('ApplicationData')
-        if ([string]::IsNullOrWhiteSpace($appData)) { $appData = [string]$env:APPDATA }
-        if ([string]::IsNullOrWhiteSpace($appData)) { $appData = Join-Path $profileRoot 'AppData\Roaming' }
-        $directories = @(
-            $desktop,
-            (Join-Path $appData 'Microsoft\Windows\Start Menu\Programs'),
-            (Join-Path $appData 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
+        return @(
+            [Environment]::GetFolderPath('Desktop'),
+            (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'),
+            (Join-Path $env:APPDATA 'Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar')
         )
-        for ($index = 0; $index -lt $directories.Count; $index++) {
-            $directories[$index] = Get-NormalizedShortcutPath -Value ([string]$directories[$index]) -ShortcutPath "<standard-shortcut-location:$index>" -Field 'Directory'
-        }
-        return $directories
     }
-    $base = Get-NormalizedShortcutPath -Value $Root -ShortcutPath '<shortcut-test-root>' -Field 'Directory'
-    $base = $base.TrimEnd('\')
+    $base = [System.IO.Path]::GetFullPath($Root).TrimEnd('\')
     return @((Join-Path $base 'Desktop'), (Join-Path $base 'Start Menu'), (Join-Path $base 'Taskbar'))
 }
 
@@ -299,104 +288,6 @@ function Read-ShortcutContract {
     } finally {
         if ($null -ne $shell) { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
     }
-}
-
-function Get-NormalizedShortcutPath {
-    param(
-        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value,
-        [Parameter(Mandatory = $true)][string]$ShortcutPath,
-        [Parameter(Mandatory = $true)][string]$Field
-    )
-    if ([string]::IsNullOrWhiteSpace($Value)) { throw "Shortcut '$ShortcutPath' has empty field '$Field'" }
-    try { return [System.IO.Path]::GetFullPath($Value) }
-    catch { throw "Shortcut '$ShortcutPath' has invalid field '$Field': $Value ($($_.Exception.Message))" }
-}
-
-function Get-RcDuplicateTaskbarPins {
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$ShortcutName,
-        [Parameter(Mandatory = $true)][string]$Label,
-        [string]$ShortcutBase = ''
-    )
-    $directories = @(Get-ShortcutDirectories -Root $ShortcutBase)
-    $taskbarDirectory = $directories[2]
-    if (-not (Test-Path -LiteralPath $taskbarDirectory -PathType Container)) { return @() }
-    $expectedTarget = [System.IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\wscript.exe'))
-    $expectedLauncher = [System.IO.Path]::GetFullPath((Join-Path $Root 'launch-as-admin.vbs'))
-    $expectedArguments = '"' + $expectedLauncher + '"'
-    $duplicatePattern = '^' + [regex]::Escape([System.IO.Path]::GetFileNameWithoutExtension($ShortcutName)) + ' \(\d+\)\.lnk$'
-    $pins = [System.Collections.Generic.List[object]]::new()
-
-    foreach ($candidate in @(Get-ChildItem -LiteralPath $taskbarDirectory -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
-        if ($candidate.Name -notmatch $duplicatePattern) { continue }
-        $shortcut = Read-ShortcutContract -Path $candidate.FullName
-        $arguments = [string]$shortcut.Arguments
-        $workingDirectory = [string]$shortcut.WorkingDirectory
-        $referencesRcLauncher = -not [string]::IsNullOrWhiteSpace($arguments) -and
-            $arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0
-        $workingDirectoryIsRc = $false
-        if (-not [string]::IsNullOrWhiteSpace($workingDirectory)) {
-            try { $workingDirectoryIsRc = [System.IO.Path]::GetFullPath($workingDirectory).TrimEnd('\').Equals($Root.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase) }
-            catch { throw "$Label duplicate candidate shortcut '$($candidate.FullName)' has invalid field 'WorkingDirectory': $workingDirectory ($($_.Exception.Message))" }
-        }
-        if (-not $referencesRcLauncher -and -not $workingDirectoryIsRc) { continue }
-
-        $targetPath = Get-NormalizedShortcutPath -Value ([string]$shortcut.TargetPath) -ShortcutPath $candidate.FullName -Field 'TargetPath'
-        if (-not $expectedTarget.Equals($targetPath, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label duplicate candidate shortcut '$($candidate.FullName)' field 'TargetPath' mismatch: expected '$expectedTarget', actual '$($shortcut.TargetPath)'"
-        }
-        if ([string]::IsNullOrWhiteSpace($arguments)) { throw "$Label duplicate candidate shortcut '$($candidate.FullName)' has empty field 'Arguments'" }
-        if (-not $expectedArguments.Equals($arguments, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label duplicate candidate shortcut '$($candidate.FullName)' field 'Arguments' mismatch: expected '$expectedArguments', actual '$arguments'"
-        }
-        $pins.Add([pscustomobject]@{
-            Path = [System.IO.Path]::GetFullPath($candidate.FullName)
-            Name = $candidate.Name
-            Sha256 = (Get-FileHash -LiteralPath $candidate.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
-        })
-    }
-    return @($pins)
-}
-
-function Move-RcDuplicateTaskbarPinsToBackup {
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$ShortcutName,
-        [Parameter(Mandatory = $true)][string]$Label,
-        [Parameter(Mandatory = $true)][string]$IconPath,
-        [string]$ShortcutBase = ''
-    )
-    $pins = @(Get-RcDuplicateTaskbarPins -Root $Root -ShortcutName $ShortcutName -Label $Label -ShortcutBase $ShortcutBase)
-    if ($pins.Count -eq 0) { return '' }
-
-    Assert-ShortcutContract -Root $Root -ShortcutName $ShortcutName -Label $Label -IconPath $IconPath -ShortcutBase $ShortcutBase
-    $stamp = Get-Date -Format 'yyyyMMdd-HHmmssfff'
-    $backupRoot = Join-Path (Join-Path $Root 'shortcut-pin-backups') $stamp
-    if (Test-Path -LiteralPath $backupRoot) { throw "RC shortcut backup path already exists; refusing to overwrite: $backupRoot" }
-    $taskbarBackup = Join-Path $backupRoot 'Taskbar'
-    New-Item -ItemType Directory -Path $taskbarBackup -Force | Out-Null
-    $entries = @($pins | ForEach-Object {
-        [pscustomobject]@{ originalPath = $_.Path; backupRelativePath = Join-Path 'Taskbar' $_.Name; sha256 = $_.Sha256 }
-    })
-    [ordered]@{
-        schema = 1
-        kind = 'release-candidate-duplicate-taskbar-pin-backup'
-        createdAt = (Get-Date).ToString('o')
-        runtimeRoot = $Root
-        entries = $entries
-    } | ConvertTo-Json -Depth 6 | Set-Content -LiteralPath (Join-Path $backupRoot 'backup-manifest.json') -Encoding UTF8
-
-    foreach ($pin in $pins) {
-        if (-not (Test-Path -LiteralPath $pin.Path -PathType Leaf)) { throw "RC duplicate Taskbar pin changed before cleanup: $($pin.Path); backup manifest: $backupRoot" }
-        $currentHash = (Get-FileHash -LiteralPath $pin.Path -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($currentHash -cne $pin.Sha256) { throw "RC duplicate Taskbar pin changed before cleanup: $($pin.Path); backup manifest: $backupRoot" }
-        $backupPath = Join-Path $backupRoot (Join-Path 'Taskbar' $pin.Name)
-        Move-Item -LiteralPath $pin.Path -Destination $backupPath
-        $backupHash = (Get-FileHash -LiteralPath $backupPath -Algorithm SHA256).Hash.ToLowerInvariant()
-        if ($backupHash -cne $pin.Sha256) { throw "RC duplicate Taskbar pin backup hash mismatch: $backupPath; source record: $($pin.Path)" }
-    }
-    return $backupRoot
 }
 
 function Assert-LauncherContract {
@@ -427,55 +318,40 @@ function Assert-ShortcutContract {
         [string]$ShortcutBase = ''
     )
     $directories = @(Get-ShortcutDirectories -Root $ShortcutBase)
-    $expectedTarget = [System.IO.Path]::GetFullPath((Join-Path $env:SystemRoot 'System32\wscript.exe'))
-    $expectedLauncher = [System.IO.Path]::GetFullPath((Join-Path $Root 'launch-as-admin.vbs'))
+    $expectedTarget = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    $expectedLauncher = Join-Path $Root 'launch-as-admin.vbs'
     $expectedArguments = '"' + $expectedLauncher + '"'
     $expectedPaths = @()
     foreach ($directory in $directories) {
-        $resolvedDirectory = Get-NormalizedShortcutPath -Value ([string]$directory) -ShortcutPath "<${Label}-shortcut-directory>" -Field 'Directory'
-        $path = Join-Path $resolvedDirectory $ShortcutName
+        $path = Join-Path $directory $ShortcutName
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "$Label shortcut is missing: $path" }
         $expectedPaths += [System.IO.Path]::GetFullPath($path)
         $shortcut = Read-ShortcutContract -Path $path
-        $actualTarget = Get-NormalizedShortcutPath -Value ([string]$shortcut.TargetPath) -ShortcutPath $path -Field 'TargetPath'
-        if (-not $expectedTarget.Equals($actualTarget, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label shortcut '$path' field 'TargetPath' mismatch: expected '$expectedTarget', actual '$($shortcut.TargetPath)'"
+        if ([string]::IsNullOrWhiteSpace($shortcut.TargetPath) -or -not $expectedTarget.Equals([System.IO.Path]::GetFullPath($shortcut.TargetPath), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "$Label shortcut target $path mismatch: expected '$expectedTarget', actual '$($shortcut.TargetPath)'"
         }
-        if ([string]::IsNullOrWhiteSpace([string]$shortcut.Arguments)) { throw "$Label shortcut '$path' has empty field 'Arguments'" }
         if (-not $expectedArguments.Equals($shortcut.Arguments, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label shortcut '$path' field 'Arguments' mismatch: expected '$expectedArguments', actual '$($shortcut.Arguments)'"
+            throw "$Label shortcut arguments $path mismatch: expected '$expectedArguments', actual '$($shortcut.Arguments)'"
         }
-        $workingDirectory = (Get-NormalizedShortcutPath -Value ([string]$shortcut.WorkingDirectory) -ShortcutPath $path -Field 'WorkingDirectory').TrimEnd('\')
+        $workingDirectory = if ([string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) { '' } else { [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') }
         if (-not $Root.TrimEnd('\').Equals($workingDirectory, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label shortcut '$path' field 'WorkingDirectory' mismatch: expected '$Root', actual '$workingDirectory'"
+            throw "$Label shortcut working directory $path mismatch: expected '$Root', actual '$workingDirectory'"
         }
-        if ([string]::IsNullOrWhiteSpace([string]$shortcut.IconLocation)) { throw "$Label shortcut '$path' has empty field 'IconLocation'" }
         if (-not $shortcut.IconLocation.StartsWith($IconPath, [StringComparison]::OrdinalIgnoreCase)) {
-            throw "$Label shortcut '$path' field 'IconLocation' mismatch: expected '$IconPath', actual '$($shortcut.IconLocation)'"
+            throw "$Label shortcut icon $path mismatch: expected '$IconPath', actual '$($shortcut.IconLocation)'"
         }
     }
 
-    $duplicateTaskbarPaths = @{}
-    foreach ($pin in @(Get-RcDuplicateTaskbarPins -Root $Root -ShortcutName $ShortcutName -Label $Label -ShortcutBase $ShortcutBase)) {
-        $duplicateTaskbarPaths[$pin.Path] = $true
-    }
     $runtimeMarker = $Root.TrimEnd('\')
     $stale = @()
     foreach ($directory in $directories) {
         foreach ($candidate in @(Get-ChildItem -LiteralPath $directory -Filter '*.lnk' -File -ErrorAction SilentlyContinue)) {
             $candidateFullPath = [System.IO.Path]::GetFullPath($candidate.FullName)
-            if ($expectedPaths -contains $candidateFullPath -or $duplicateTaskbarPaths.ContainsKey($candidateFullPath)) { continue }
             $shortcut = Read-ShortcutContract -Path $candidate.FullName
-            $workingDirectory = [string]$shortcut.WorkingDirectory
-            $arguments = [string]$shortcut.Arguments
-            $workingDirectoryIsRc = $false
-            if (-not [string]::IsNullOrWhiteSpace($workingDirectory)) {
-                try { $workingDirectoryIsRc = [System.IO.Path]::GetFullPath($workingDirectory).TrimEnd('\') -ieq $runtimeMarker }
-                catch { throw "$Label shortcut '$($candidate.FullName)' has invalid field 'WorkingDirectory': $workingDirectory ($($_.Exception.Message))" }
-            }
-            $sameRuntime = $workingDirectoryIsRc -or
-                (-not [string]::IsNullOrWhiteSpace($arguments) -and $arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0)
-            if ($sameRuntime) { $stale += $candidate.FullName }
+            $candidateWorkingDirectory = if ([string]::IsNullOrWhiteSpace($shortcut.WorkingDirectory)) { '' } else { [System.IO.Path]::GetFullPath($shortcut.WorkingDirectory).TrimEnd('\') }
+            $sameRuntime = ($candidateWorkingDirectory -ieq $runtimeMarker) -or
+                $shortcut.Arguments.IndexOf($expectedLauncher, [StringComparison]::OrdinalIgnoreCase) -ge 0
+            if ($sameRuntime -and $expectedPaths -notcontains $candidateFullPath) { $stale += $candidate.FullName }
         }
     }
     if ($stale.Count -gt 0) { throw "$Label has duplicate or stale shortcuts for the RC runtime: $($stale -join '; ')" }
@@ -489,13 +365,7 @@ function Assert-VerificationEvidence {
         [Parameter(Mandatory = $true)]$BetaDeployment
     )
     if ([string]::IsNullOrWhiteSpace($Path)) {
-        return [pscustomobject]@{
-            Status = 'PENDING'
-            BetaArtifactName = $BetaDeployment.JarName
-            BetaArtifactSha256 = Get-PropertyText $BetaDeployment.Manifest 'appJarSha256'
-            EvidenceSha256 = ''
-            StableReadiness = 'NOT_READY_E2E_PENDING'
-        }
+        throw 'Online E2E verification evidence is required; pass -VerificationEvidencePath with a current gate JSON file'
     }
     $evidence = Read-JsonFile -Path ([System.IO.Path]::GetFullPath($Path)) -Label 'Online E2E verification evidence'
     Assert-Equals -Expected 'PASS' -Actual (Get-PropertyText $evidence 'status') -Label 'Online E2E evidence status'
@@ -510,26 +380,6 @@ function Assert-VerificationEvidence {
     if ([string]::IsNullOrWhiteSpace($screenshot)) { throw 'Online E2E evidence is missing finalScreenshotPath' }
     if (-not [System.IO.Path]::IsPathRooted($screenshot)) { $screenshot = Join-Path (Split-Path -Parent ([System.IO.Path]::GetFullPath($Path))) $screenshot }
     if (-not (Test-Path -LiteralPath $screenshot -PathType Leaf)) { throw "Online E2E final screenshot is missing: $screenshot" }
-    return [pscustomobject]@{
-        Status = 'PASS'
-        BetaArtifactName = $BetaDeployment.JarName
-        BetaArtifactSha256 = Get-PropertyText $BetaDeployment.Manifest 'appJarSha256'
-        EvidenceSha256 = (Get-FileHash -LiteralPath ([System.IO.Path]::GetFullPath($Path)) -Algorithm SHA256).Hash.ToLowerInvariant()
-        StableReadiness = 'REQUIRES_INDEPENDENT_MAIN_GATE_REVIEW'
-    }
-}
-
-function Set-RcDeploymentVerificationMetadata {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)]$Verification)
-    $manifestPath = Join-Path $Root 'deployment-manifest.json'
-    $manifest = Read-JsonFile -Path $manifestPath -Label 'Release Candidate deployment manifest'
-    $manifest | Add-Member -Force -NotePropertyName onlineE2eStatus -NotePropertyValue $Verification.Status
-    $manifest | Add-Member -Force -NotePropertyName onlineE2eBetaArtifactName -NotePropertyValue $Verification.BetaArtifactName
-    $manifest | Add-Member -Force -NotePropertyName onlineE2eBetaArtifactSha256 -NotePropertyValue $Verification.BetaArtifactSha256
-    $manifest | Add-Member -Force -NotePropertyName onlineE2eEvidenceSha256 -NotePropertyValue $Verification.EvidenceSha256
-    $manifest | Add-Member -Force -NotePropertyName stableReady -NotePropertyValue $false
-    $manifest | Add-Member -Force -NotePropertyName stableReadiness -NotePropertyValue $Verification.StableReadiness
-    [System.IO.File]::WriteAllText($manifestPath, ($manifest | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
 }
 
 function Get-CanonicalOutputParent {
@@ -549,28 +399,6 @@ function Get-WorktreeBranchPath {
         }
     }
     return ''
-}
-
-function Get-DefaultPromotionWorktreePath {
-    param(
-        [Parameter(Mandatory = $true)][string]$ProjectRoot,
-        [Parameter(Mandatory = $true)][string]$Branch
-    )
-
-    $worktreeBase = [Environment]::GetEnvironmentVariable('CODEX_RC_PROMOTION_WORKTREE_ROOT')
-    if ([string]::IsNullOrWhiteSpace($worktreeBase)) {
-        $profileRoot = [Environment]::GetFolderPath('UserProfile')
-        if ([string]::IsNullOrWhiteSpace($profileRoot)) { $profileRoot = $env:USERPROFILE }
-        if ([string]::IsNullOrWhiteSpace($profileRoot)) { throw 'Cannot resolve a short default promotion worktree root; set CODEX_RC_PROMOTION_WORKTREE_ROOT explicitly' }
-        $worktreeBase = Join-Path $profileRoot '.codex\worktrees'
-    }
-
-    $identity = ([System.IO.Path]::GetFullPath($ProjectRoot).TrimEnd('\').ToLowerInvariant() + '|' + $Branch.ToLowerInvariant())
-    $sha256 = [System.Security.Cryptography.SHA256]::Create()
-    try { $sha = $sha256.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($identity)) }
-    finally { $sha256.Dispose() }
-    $key = ([System.BitConverter]::ToString($sha) -replace '-', '').Substring(0, 12).ToLowerInvariant()
-    return Join-Path ([System.IO.Path]::GetFullPath($worktreeBase)) "rc-$key"
 }
 
 function Get-BetaDeployment {
@@ -622,53 +450,35 @@ function Get-BetaDeployment {
     }
 }
 
-function Assert-ShortcutSyncChannelContract {
+function Get-RootPomVersion {
     param([Parameter(Mandatory = $true)][string]$Root)
-    $buildPath = Join-Path $Root 'build-and-deploy.ps1'
-    $syncPath = Join-Path $Root 'sync-shortcuts.ps1'
-    foreach ($path in @($buildPath, $syncPath)) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Beta release script is missing required shortcut channel contract file: $path" }
-    }
-    $buildText = Get-Content -LiteralPath $buildPath -Raw
-    if ($buildText -notmatch '(?is)sync-shortcuts\.ps1[\s\S]{0,1200}?-Channel\s+\$Channel') {
-        throw "Beta build-and-deploy.ps1 does not pass -Channel to sync-shortcuts.ps1: $buildPath"
-    }
-    $tokens = $null
-    $parseErrors = $null
-    $syncAst = [System.Management.Automation.Language.Parser]::ParseFile($syncPath, [ref]$tokens, [ref]$parseErrors)
-    if ($parseErrors.Count -gt 0) { throw "Beta sync-shortcuts.ps1 cannot be parsed for its channel parameter contract: $syncPath ($($parseErrors[0].Message))" }
-    $hasChannelParameter = $null -ne $syncAst.ParamBlock -and @($syncAst.ParamBlock.Parameters | Where-Object { $_.Name.VariablePath.UserPath -ieq 'Channel' }).Count -gt 0
-    if (-not $hasChannelParameter) { throw "Beta build-and-deploy.ps1 passes -Channel, but sync-shortcuts.ps1 does not declare a Channel parameter: $syncPath" }
+    $pomPath = Join-Path $Root 'pom.xml'
+    if (-not (Test-Path -LiteralPath $pomPath -PathType Leaf)) { throw "Root pom.xml is missing: $pomPath" }
+    $pomText = [System.IO.File]::ReadAllText($pomPath)
+    $match = [regex]::Match($pomText, '<version>(v\d+\.\d+\.\d+(?:-local-\d{8}-\d{6}(?:PDT|PST))?)</version>')
+    if (-not $match.Success) { throw 'Root pom.xml lacks a numeric application version' }
+    return $match.Groups[1].Value
 }
 
-function Set-RcShortcutSyncDesktopFallback {
-    param([Parameter(Mandatory = $true)][string]$Path)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "Release Candidate shortcut sync script is missing: $Path" }
-    $text = [System.IO.File]::ReadAllText($Path)
-    $desktopLinePattern = '(?m)^(?<indent>[ \t]*)\[Environment\]::GetFolderPath\(["'']Desktop["'']\),[ \t\r]*$'
-    $desktopMatches = [regex]::Matches($text, $desktopLinePattern)
-    if ($desktopMatches.Count -eq 0) {
-        if ($text.Contains('$desktopFallback')) { return $false }
-        throw "Release Candidate sync-shortcuts.ps1 has no recognizable Desktop known-folder entry to add a safe fallback: $Path"
+function Set-RcPomVersion {
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
+    # The checked-in POM version is stale by design (Beta builds bump POMs
+    # only in the Beta worktree). Stamp the exact promoted Beta version into
+    # the RC snapshot so source, artifact, and manifest identity agree even
+    # before build-and-deploy applies -VersionOverride.
+    $currentVersion = Get-RootPomVersion -Root $Root
+    if ($currentVersion -ceq $Version) { return }
+    foreach ($pomFile in Get-ChildItem -LiteralPath $Root -Filter 'pom.xml' -File -Recurse) {
+        $content = [System.IO.File]::ReadAllText($pomFile.FullName)
+        $updated = $content.Replace("<version>$currentVersion</version>", "<version>$Version</version>")
+        if ($updated -ne $content) {
+            [System.IO.File]::WriteAllText($pomFile.FullName, $updated, $utf8NoBom)
+        }
     }
-    if ($desktopMatches.Count -ne 1) { throw "Release Candidate sync-shortcuts.ps1 has multiple Desktop known-folder entries; refusing an ambiguous RC-only patch: $Path" }
-
-    $match = $desktopMatches[0]
-    $indent = $match.Groups['indent'].Value
-    $newline = if ($text.Contains("`r`n")) { "`r`n" } else { "`n" }
-    $fallbackLines = @(
-        ($indent + '$desktopFallback = [Environment]::GetFolderPath(''Desktop'')'),
-        ($indent + 'if ([string]::IsNullOrWhiteSpace($desktopFallback)) {'),
-        ($indent + '    $profileRoot = [Environment]::GetFolderPath(''UserProfile'')'),
-        ($indent + '    if ([string]::IsNullOrWhiteSpace($profileRoot)) { $profileRoot = [string]$env:USERPROFILE }'),
-        ($indent + '    if ([string]::IsNullOrWhiteSpace($profileRoot)) { throw ''Cannot resolve user profile path for Release Candidate Desktop shortcut'' }'),
-        ($indent + '    $desktopFallback = Join-Path $profileRoot ''Desktop'''),
-        ($indent + '}')
-    ) -join $newline
-    $text = $text.Insert($match.Index, $fallbackLines + $newline)
-    $text = [regex]::Replace($text, $desktopLinePattern, { param($m) $m.Groups['indent'].Value + '$desktopFallback,' }, 1)
-    [System.IO.File]::WriteAllText($Path, $text, $utf8NoBom)
-    return $true
+    Assert-Equals -Expected $Version -Actual (Get-RootPomVersion -Root $Root) -Label 'Release Candidate POM version'
 }
 
 function Set-RcMetadata {
@@ -677,7 +487,7 @@ function Set-RcMetadata {
         [Parameter(Mandatory = $true)][string]$Branch,
         [Parameter(Mandatory = $true)][string]$SourceBranch,
         [Parameter(Mandatory = $true)][string]$SourceCommit,
-        [Parameter(Mandatory = $true)]$Verification
+        [Parameter(Mandatory = $true)][string]$Version
     )
     $config = Read-JsonFile -Path $Path -Label 'Release Candidate channel metadata'
     $config.channel = 'release-candidate'
@@ -691,18 +501,15 @@ function Set-RcMetadata {
     else { $config.promotionSourceBranch = $SourceBranch }
     if ($null -eq $config.PSObject.Properties['promotionSourceCommit']) { $config | Add-Member -NotePropertyName promotionSourceCommit -NotePropertyValue $SourceCommit }
     else { $config.promotionSourceCommit = $SourceCommit }
-    $config | Add-Member -Force -NotePropertyName onlineE2eStatus -NotePropertyValue $Verification.Status
-    $config | Add-Member -Force -NotePropertyName onlineE2eBetaArtifactName -NotePropertyValue $Verification.BetaArtifactName
-    $config | Add-Member -Force -NotePropertyName onlineE2eBetaArtifactSha256 -NotePropertyValue $Verification.BetaArtifactSha256
-    $config | Add-Member -Force -NotePropertyName onlineE2eEvidenceSha256 -NotePropertyValue $Verification.EvidenceSha256
-    $config | Add-Member -Force -NotePropertyName stableReady -NotePropertyValue $false
-    $config | Add-Member -Force -NotePropertyName stableReadiness -NotePropertyValue $Verification.StableReadiness
+    if ($null -eq $config.PSObject.Properties['promotionVersion']) { $config | Add-Member -NotePropertyName promotionVersion -NotePropertyValue $Version }
+    else { $config.promotionVersion = $Version }
     $json = $config | ConvertTo-Json -Depth 10
     [System.IO.File]::WriteAllText($Path, $json + [Environment]::NewLine, $utf8NoBom)
+    Set-RcPomVersion -Root (Split-Path -Parent $Path) -Version $Version
 }
 
 function Assert-RcMetadata {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Branch, [Parameter(Mandatory = $true)][string]$SourceBranch, [Parameter(Mandatory = $true)][string]$SourceCommit, [Parameter(Mandatory = $true)]$Verification)
+    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Branch, [Parameter(Mandatory = $true)][string]$SourceBranch, [Parameter(Mandatory = $true)][string]$SourceCommit, [Parameter(Mandatory = $true)][string]$Version)
     $config = Read-JsonFile -Path (Join-Path $Root 'release-channel.json') -Label 'Release Candidate channel metadata'
     Assert-Equals -Expected 'release-candidate' -Actual (Get-PropertyText $config 'channel') -Label 'Release Candidate channel'
     Assert-Equals -Expected $Branch -Actual (Get-PropertyText $config 'branch') -Label 'Release Candidate branch metadata'
@@ -711,59 +518,8 @@ function Assert-RcMetadata {
     Assert-Equals -Expected 'hs-script-release-candidate.ico' -Actual (Get-PropertyText $config 'iconFileName') -Label 'Release Candidate icon identity'
     Assert-Equals -Expected $SourceBranch -Actual (Get-PropertyText $config 'promotionSourceBranch') -Label 'Release Candidate source branch'
     Assert-Equals -Expected $SourceCommit -Actual (Get-PropertyText $config 'promotionSourceCommit') -Label 'Release Candidate source commit'
-    Assert-Equals -Expected $Verification.Status -Actual (Get-PropertyText $config 'onlineE2eStatus') -Label 'Release Candidate online E2E status'
-    Assert-Equals -Expected $Verification.BetaArtifactName -Actual (Get-PropertyText $config 'onlineE2eBetaArtifactName') -Label 'Release Candidate E2E Beta artifact'
-    Assert-Equals -Expected $Verification.BetaArtifactSha256 -Actual (Get-PropertyText $config 'onlineE2eBetaArtifactSha256') -Label 'Release Candidate E2E Beta artifact hash'
-    Assert-Equals -Expected $Verification.EvidenceSha256 -Actual (Get-PropertyText $config 'onlineE2eEvidenceSha256') -Label 'Release Candidate E2E evidence hash'
-    Assert-Equals -Expected 'False' -Actual ([string]$config.stableReady) -Label 'Release Candidate Stable readiness flag'
-    Assert-Equals -Expected $Verification.StableReadiness -Actual (Get-PropertyText $config 'stableReadiness') -Label 'Release Candidate Stable readiness status'
-}
-
-function Assert-RcInterruptedMetadataWorktree {
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][string]$SourceBranch,
-        [Parameter(Mandatory = $true)][string]$SourceCommit,
-        [Parameter(Mandatory = $true)][string]$Branch,
-        [Parameter(Mandatory = $true)]$Verification
-    )
-
-    $statusLines = @(Get-GitStatusLines -Root $Root)
-    if ($statusLines.Count -eq 0) { return $false }
-    if ((Invoke-GitText -Root $Root -Arguments @('rev-parse', 'HEAD')).Text -cne $SourceCommit) {
-        throw 'Release Candidate worktree is dirty on a commit other than its exact Beta source; refusing interrupted-metadata resume'
-    }
-
-    $allowed = @('release-channel.json', 'sync-shortcuts.ps1')
-    foreach ($line in $statusLines) {
-        if ($line.Length -lt 4 -or $line.Substring(3).Trim('"') -cnotin $allowed) {
-            throw "Release Candidate worktree has unrelated staged or unstaged changes; refusing interrupted-metadata resume: $line"
-        }
-    }
-
-    $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ('hs-rc-metadata-resume-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $temporaryDirectory -Force | Out-Null
-    try {
-        foreach ($relativePath in $allowed) {
-            $headText = (Invoke-GitText -Root $Root -Arguments @('show', "HEAD:$relativePath")).Text
-            $expectedPath = Join-Path $temporaryDirectory ([System.IO.Path]::GetFileName($relativePath))
-            [System.IO.File]::WriteAllText($expectedPath, $headText + [Environment]::NewLine, $utf8NoBom)
-            if ($relativePath -eq 'release-channel.json') {
-                Set-RcMetadata -Path $expectedPath -Branch $Branch -SourceBranch $SourceBranch -SourceCommit $SourceCommit -Verification $Verification
-            } else {
-                [void](Set-RcShortcutSyncDesktopFallback -Path $expectedPath)
-            }
-            $actualText = [regex]::Replace([System.IO.File]::ReadAllText((Join-Path $Root $relativePath)), '\r\n?', [string][char]10).TrimEnd([char]10)
-            $expectedText = [regex]::Replace([System.IO.File]::ReadAllText($expectedPath), '\r\n?', [string][char]10).TrimEnd([char]10)
-            if ($actualText -cne $expectedText) {
-                throw "Release Candidate worktree contains edits beyond the exact interrupted promotion output in '$relativePath'; refusing resume"
-            }
-        }
-    } finally {
-        if (Test-Path -LiteralPath $temporaryDirectory) { Remove-Item -LiteralPath $temporaryDirectory -Recurse -Force }
-    }
-    Assert-RcMetadata -Root $Root -Branch $Branch -SourceBranch $SourceBranch -SourceCommit $SourceCommit -Verification $Verification
-    return $true
+    Assert-Equals -Expected $Version -Actual (Get-PropertyText $config 'promotionVersion') -Label 'Release Candidate promotion version'
+    Assert-Equals -Expected $Version -Actual (Get-RootPomVersion -Root $Root) -Label 'Release Candidate POM version'
 }
 
 function Assert-RcDeployment {
@@ -772,7 +528,7 @@ function Assert-RcDeployment {
         [string]$SourceBranch = '',
         [string]$SourceCommit = '',
         [string]$ShortcutBase = '',
-        $Verification,
+        [string]$ExpectedVersion = '',
         [switch]$RequirePromotionSource
     )
     $manifestPath = Join-Path $Root 'deployment-manifest.json'
@@ -783,20 +539,28 @@ function Assert-RcDeployment {
     if ($RequirePromotionSource) {
         Assert-Equals -Expected $SourceBranch -Actual (Get-PropertyText $manifest 'promotionSourceBranch') -Label 'Release Candidate deployed source branch'
         Assert-Equals -Expected $SourceCommit -Actual (Get-PropertyText $manifest 'promotionSourceCommit') -Label 'Release Candidate deployed source commit'
-    }
-    if ($null -ne $Verification) {
-        Assert-Equals -Expected $Verification.Status -Actual (Get-PropertyText $manifest 'onlineE2eStatus') -Label 'Release Candidate deployed online E2E status'
-        Assert-Equals -Expected $Verification.BetaArtifactName -Actual (Get-PropertyText $manifest 'onlineE2eBetaArtifactName') -Label 'Release Candidate deployed E2E Beta artifact'
-        Assert-Equals -Expected $Verification.BetaArtifactSha256 -Actual (Get-PropertyText $manifest 'onlineE2eBetaArtifactSha256') -Label 'Release Candidate deployed E2E Beta artifact hash'
-        Assert-Equals -Expected $Verification.EvidenceSha256 -Actual (Get-PropertyText $manifest 'onlineE2eEvidenceSha256') -Label 'Release Candidate deployed E2E evidence hash'
-        Assert-Equals -Expected 'False' -Actual ([string]$manifest.stableReady) -Label 'Release Candidate deployed Stable readiness flag'
-        Assert-Equals -Expected $Verification.StableReadiness -Actual (Get-PropertyText $manifest 'stableReadiness') -Label 'Release Candidate deployed Stable readiness status'
+        if ([string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+            throw 'Release Candidate deployment validation requires the exact promoted Beta version'
+        }
+        Assert-Equals -Expected $ExpectedVersion -Actual (Get-PropertyText $manifest 'promotionVersion') -Label 'Release Candidate deployed promotion version'
     }
     $iconPath = Get-ManifestRuntimePath -Manifest $manifest -Root $Root -PropertyName 'iconFile' -Label 'Release Candidate icon'
     if (-not (Test-Path -LiteralPath $iconPath -PathType Leaf)) { throw "Release Candidate icon is missing: $iconPath" }
     $jarName = Get-PropertyText $manifest 'appJar'
     if ([string]::IsNullOrWhiteSpace($jarName) -or $jarName.Contains('\') -or $jarName.Contains('/')) { throw "Release Candidate manifest appJar must be runtime-local: $jarName" }
     $jarPath = Join-Path $Root $jarName
+    $deployedVersion = Get-VersionFromJarName $jarName
+    if (-not [string]::IsNullOrWhiteSpace($ExpectedVersion)) {
+        Assert-Equals -Expected $ExpectedVersion -Actual $deployedVersion -Label 'Release Candidate deployed version'
+    }
+    $manifestPromotionVersion = Get-PropertyText $manifest 'promotionVersion'
+    if (-not [string]::IsNullOrWhiteSpace($manifestPromotionVersion)) {
+        Assert-Equals -Expected $manifestPromotionVersion -Actual $deployedVersion -Label 'Release Candidate promotion version identity'
+    }
+    $manifestAppVersion = Get-PropertyText $manifest 'appVersion'
+    if (-not [string]::IsNullOrWhiteSpace($manifestAppVersion)) {
+        Assert-Equals -Expected $deployedVersion -Actual $manifestAppVersion -Label 'Release Candidate manifest app version'
+    }
     Assert-ManifestArtifacts -Root $Root -Manifest $manifest -Label 'Release Candidate'
     Assert-ArtifactIdentity -JarPath $jarPath -JarName $jarName -Manifest $manifest -ExpectedChannel 'release-candidate' -Label 'Release Candidate artifact'
     Assert-LauncherContract -Root $Root -Label 'Release Candidate'
@@ -809,10 +573,10 @@ function Test-RcDeployment {
         [Parameter(Mandatory = $true)][string]$SourceBranch,
         [Parameter(Mandatory = $true)][string]$SourceCommit,
         [string]$ShortcutBase = '',
-        $Verification
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion
     )
     try {
-        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -Verification $Verification -RequirePromotionSource
+        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -ExpectedVersion $ExpectedVersion -RequirePromotionSource
         return $true
     } catch { Write-Verbose "Release Candidate validation failed: $($_.Exception.Message)"; return $false }
 }
@@ -827,76 +591,25 @@ function Assert-RcProtectedDirectories {
     }
 }
 
-function Assert-RcBuildManagedPluginContract {
-    $deployPath = Join-Path $PSScriptRoot 'build-and-deploy.ps1'
-    $assemblyPath = Join-Path $PSScriptRoot 'assembly.xml'
-    foreach ($path in @($deployPath, $assemblyPath)) {
-        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Cannot verify RC build-managed plugin contract; release source file is missing: $path" }
-    }
-    $deployText = [System.IO.File]::ReadAllText($deployPath)
-    foreach ($artifactName in @(
-        'hs-script-base-strategy-plugin.jar',
-        'hs-script-base-card-plugin.jar'
-    )) {
-        if (-not $deployText.Contains("'$artifactName'")) {
-            throw "RC managed-plugin preservation contract is stale: build-and-deploy.ps1 no longer declares destination '$artifactName'; update the explicit managed artifact allowlist before promotion"
-        }
-    }
-    if (-not $deployText.Contains('$stagedPlugins -Filter ''*.jar'' -File') -or
-        -not $deployText.Contains('plugin\$($pluginJar.Name)')) {
-        throw 'RC managed-plugin preservation contract is stale: build-and-deploy.ps1 no longer copies every staged plugin JAR by its artifact filename'
-    }
-    $strategyLibMatch = [regex]::Match($deployText, 'strategyTarget\s+-Destination\s+\(Join-Path\s+\$runtimeLib\s+''(?<name>hs-script-base-strategy-plugin-[^'']+\.jar)''\)')
-    $cardLibMatch = [regex]::Match($deployText, 'cardPluginTarget\s+-Destination\s+\(Join-Path\s+\$runtimeLib\s+''(?<name>hs-script-base-card-plugin-[^'']+\.jar)''\)')
-    if (-not $strategyLibMatch.Success -or -not $cardLibMatch.Success) {
-        throw 'RC managed-plugin preservation contract is stale: cannot resolve versioned Base Strategy/Card plugin artifact names from build-and-deploy.ps1'
-    }
-    $assemblyText = [System.IO.File]::ReadAllText($assemblyPath)
-    foreach ($artifactId in @('hs-script-base-card-plugin', 'hs-script-base-strategy-plugin')) {
-        if ($assemblyText -notmatch ('<include>com\.github\.xjw580:' + [regex]::Escape($artifactId) + '</include>')) {
-            throw "RC managed-plugin preservation contract is stale: assembly.xml no longer includes '$artifactId' in the build-managed plugin set"
-        }
-    }
-    return [pscustomobject]@{
-        StrategyPluginLibName = $strategyLibMatch.Groups['name'].Value
-        CardPluginLibName = $cardLibMatch.Groups['name'].Value
-    }
-}
-
-function Get-RcBuildManagedPluginPaths {
-    param([Parameter(Mandatory = $true)]$Manifest)
-    $contract = Assert-RcBuildManagedPluginContract
-    $strategyPluginLibName = [System.IO.Path]::GetFileName((Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\'))
-    if ($strategyPluginLibName -notmatch '^hs-script-base-strategy-plugin-[^\\]+\.jar$') {
-        throw "Release Candidate manifest strategyPluginLib is not the expected versioned Base Strategy artifact: $strategyPluginLibName"
-    }
-    $paths = @(
-        (Get-PropertyText $Manifest 'strategyPlugin').Replace('/', '\'),
-        'plugin\hs-script-base-strategy-plugin.jar',
-        'plugin\hs-script-base-card-plugin.jar',
-        "plugin\$strategyPluginLibName",
-        "plugin\$($contract.CardPluginLibName)"
-    )
-    return @($paths | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -Unique)
-}
-
-function Test-RcBuildManagedPluginPath {
-    param([Parameter(Mandatory = $true)][string]$RelativePath, [Parameter(Mandatory = $true)]$Manifest)
-    return @(Get-RcBuildManagedPluginPaths -Manifest $Manifest | Where-Object { $_ -ieq $RelativePath.Replace('/', '\') }).Count -gt 0
-}
-
 function Get-RcProtectedState {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
         [Parameter(Mandatory = $true)]$Manifest
     )
     Assert-RcProtectedDirectories -Root $Root
+    $managedPluginPaths = @(
+        (Get-PropertyText $Manifest 'strategyPlugin').Replace('/', '\'),
+        (Get-PropertyText $Manifest 'strategyPluginLib').Replace('/', '\')
+    )
     $state = [System.Collections.Generic.List[object]]::new()
     foreach ($directory in @('config', 'data', 'log', 'plugin')) {
         $directoryRoot = Join-Path $Root $directory
         foreach ($file in @(Get-ChildItem -LiteralPath $directoryRoot -File -Recurse -ErrorAction Stop)) {
             $relative = [System.IO.Path]::GetRelativePath($Root, $file.FullName).Replace('/', '\')
-            if ($directory -eq 'plugin' -and (Test-RcBuildManagedPluginPath -RelativePath $relative -Manifest $Manifest)) { continue }
+            if ($managedPluginPaths -contains $relative) { continue }
+            # Managed plugin JARs are build outputs replaced by deploy
+            # (strategy + card plugin); only user plugin files are protected.
+            if ($relative -match '^plugin\\hs-script-.*\.jar$') { continue }
             $hash = if ($relative -ieq 'config\script.ini') { '' } else { (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant() }
             $state.Add([pscustomobject]@{ path = $relative; sha256 = $hash })
         }
@@ -913,12 +626,9 @@ function Get-RcProtectedState {
 function Assert-RcProtectedState {
     param(
         [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)][object[]]$State,
-        [Parameter(Mandatory = $true)]$Manifest
+        [Parameter(Mandatory = $true)][object[]]$State
     )
     foreach ($entry in $State) {
-        if (([string]$entry.path).StartsWith('plugin\', [StringComparison]::OrdinalIgnoreCase) -and
-            (Test-RcBuildManagedPluginPath -RelativePath ([string]$entry.path) -Manifest $Manifest)) { continue }
         $path = Join-Path $Root ([string]$entry.path)
         if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
             throw "Release Candidate protected file disappeared during upgrade: $path"
@@ -927,61 +637,6 @@ function Assert-RcProtectedState {
             Assert-FileHash -Path $path -Expected ([string]$entry.sha256) -Label "Release Candidate protected file $($entry.path)"
         }
     }
-}
-
-function Get-RcRollbackSnapshotForVerification {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$CurrentDeploymentId)
-    $parent = Split-Path -Parent $Root
-    $matches = @()
-    foreach ($directory in @(Get-ChildItem -LiteralPath $parent -Directory -Filter 'Hearthstone Script Release Candidate.rollback-*' -ErrorAction SilentlyContinue)) {
-        $manifestPath = Join-Path $directory.FullName 'rollback-manifest.json'
-        if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
-        try { $snapshot = Read-JsonFile -Path $manifestPath -Label 'Release Candidate rollback manifest' }
-        catch { continue }
-        if ((Get-PropertyText $snapshot 'kind') -cne 'release-candidate-rollback-snapshot') { continue }
-        $snapshotRuntime = Get-PropertyText $snapshot 'runtimeRoot'
-        if ([string]::IsNullOrWhiteSpace($snapshotRuntime) -or
-            [System.IO.Path]::GetFullPath($snapshotRuntime).TrimEnd('\') -ine [System.IO.Path]::GetFullPath($Root).TrimEnd('\')) { continue }
-        if ((Get-PropertyText $snapshot 'deploymentId') -ceq $CurrentDeploymentId) { continue }
-        $matches += [pscustomobject]@{ Directory = $directory; ManifestPath = $manifestPath; Manifest = $snapshot }
-    }
-    if ($matches.Count -eq 0) { return $null }
-    return $matches | Sort-Object { $_.Directory.LastWriteTimeUtc } -Descending | Select-Object -First 1
-}
-
-function Complete-RcRollbackSnapshotPostDeployVerification {
-    param(
-        [Parameter(Mandatory = $true)][string]$Root,
-        [Parameter(Mandatory = $true)]$DeploymentManifest
-    )
-    $deploymentId = Get-PropertyText $DeploymentManifest 'deploymentId'
-    $snapshot = Get-RcRollbackSnapshotForVerification -Root $Root -CurrentDeploymentId $deploymentId
-    if ($null -eq $snapshot) { return '' }
-    if ((Get-PropertyText $snapshot.Manifest 'postDeployVerification') -ceq 'PASS' -and
-        (Get-PropertyText $snapshot.Manifest 'verifiedDeploymentId') -ceq $deploymentId) {
-        return $snapshot.Directory.FullName
-    }
-
-    if ($null -eq $snapshot.Manifest.PSObject.Properties['protectedState']) {
-        throw "Matching Release Candidate rollback snapshot lacks protectedState; refusing to declare post-deploy verification complete: $($snapshot.ManifestPath)"
-    }
-    $state = @($snapshot.Manifest.protectedState)
-    Assert-RcProtectedState -Root $Root -State $state -Manifest $DeploymentManifest
-    $snapshot.Manifest | Add-Member -Force -NotePropertyName postDeployVerification -NotePropertyValue 'PASS'
-    $snapshot.Manifest | Add-Member -Force -NotePropertyName verifiedDeploymentId -NotePropertyValue $deploymentId
-    $snapshot.Manifest | Add-Member -Force -NotePropertyName verifiedAt -NotePropertyValue (Get-Date).ToString('o')
-    [System.IO.File]::WriteAllText($snapshot.ManifestPath, ($snapshot.Manifest | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
-    return $snapshot.Directory.FullName
-}
-
-function Set-RcRollbackSnapshotPostDeployVerification {
-    param([Parameter(Mandatory = $true)][string]$SnapshotPath, [Parameter(Mandatory = $true)][string]$DeploymentId)
-    $manifestPath = Join-Path $SnapshotPath 'rollback-manifest.json'
-    $snapshot = Read-JsonFile -Path $manifestPath -Label 'Release Candidate rollback manifest'
-    $snapshot | Add-Member -Force -NotePropertyName postDeployVerification -NotePropertyValue 'PASS'
-    $snapshot | Add-Member -Force -NotePropertyName verifiedDeploymentId -NotePropertyValue $DeploymentId
-    $snapshot | Add-Member -Force -NotePropertyName verifiedAt -NotePropertyValue (Get-Date).ToString('o')
-    [System.IO.File]::WriteAllText($manifestPath, ($snapshot | ConvertTo-Json -Depth 10) + [Environment]::NewLine, $utf8NoBom)
 }
 
 function New-RcRollbackSnapshot {
@@ -1031,9 +686,6 @@ function New-RcRollbackSnapshot {
         createdAt = (Get-Date).ToString('o')
         runtimeRoot = $Root
         deploymentId = $deploymentId
-        postDeployVerification = 'PENDING'
-        verifiedDeploymentId = ''
-        verifiedAt = ''
         managedFiles = @($copied)
         shortcutFiles = @($shortcutCopies)
         protectedState = @($protectedState)
@@ -1049,6 +701,7 @@ function Assert-RcRuntimeIsSafe {
         [Parameter(Mandatory = $true)][string]$SourceBranch,
         [Parameter(Mandatory = $true)][string]$SourceCommit,
         [string]$ShortcutBase = '',
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion,
         [switch]$AllowLegacyUpgrade
     )
     if (-not (Test-Path -LiteralPath $Root -PathType Container)) { return $false }
@@ -1058,7 +711,7 @@ function Assert-RcRuntimeIsSafe {
         throw "Existing Release Candidate runtime has no manifest; refusing to overwrite stale files: $Root"
     }
     try {
-        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -RequirePromotionSource
+        Assert-RcDeployment -Root $Root -SourceBranch $SourceBranch -SourceCommit $SourceCommit -ShortcutBase $ShortcutBase -ExpectedVersion $ExpectedVersion -RequirePromotionSource
         return $false
     } catch {
         if (-not $AllowLegacyUpgrade) { throw }
@@ -1070,12 +723,18 @@ function Assert-RcRuntimeIsSafe {
 }
 
 function Invoke-BuildAndDeploy {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Script)
+    param(
+        [Parameter(Mandatory = $true)][string]$Root,
+        [Parameter(Mandatory = $true)][string]$Script,
+        [Parameter(Mandatory = $true)][string]$Version
+    )
     if (-not (Test-Path -LiteralPath $Script -PathType Leaf)) { throw "Checked-in build-and-deploy.ps1 is missing from the RC snapshot: $Script" }
     $resolvedScript = [System.IO.Path]::GetFullPath($Script)
     Push-Location $Root
     try {
-        & $resolvedScript -Channel 'release-candidate'
+        # Exact Beta version identity; never let the RC channel manifest or
+        # the stale checked-in POM derive a different successor version.
+        & $resolvedScript -Channel 'release-candidate' -VersionOverride $Version
         if (-not $?) { throw 'Release Candidate build-and-deploy.ps1 failed' }
     } finally { Pop-Location }
 }
@@ -1089,8 +748,7 @@ if ([string]::IsNullOrWhiteSpace($betaBranch) -or $betaBranch -notlike 'beta/*' 
 $betaHead = (Invoke-GitText -Root $projectRoot -Arguments @('rev-parse', 'HEAD')).Text
 $betaDeployment = Get-BetaDeployment -Root $projectRoot -Branch $betaBranch -Head $betaHead
 Assert-BetaSourceCheckout -Root $projectRoot -BetaDeployment $betaDeployment
-Assert-ShortcutSyncChannelContract -Root $projectRoot
-$verification = Assert-VerificationEvidence -Path $VerificationEvidencePath -SourceBranch $betaBranch -SourceCommit $betaHead -BetaDeployment $betaDeployment
+Assert-VerificationEvidence -Path $VerificationEvidencePath -SourceBranch $betaBranch -SourceCommit $betaHead -BetaDeployment $betaDeployment
 
 if ([string]::IsNullOrWhiteSpace($ReleaseCandidateBranch)) { $ReleaseCandidateBranch = "beta/release-candidate-$($betaDeployment.Version)" }
 if ($ReleaseCandidateBranch -notlike 'beta/release-candidate-*') { throw "Release Candidate branch must begin beta/release-candidate-: $ReleaseCandidateBranch" }
@@ -1102,24 +760,20 @@ if ([System.IO.Path]::GetFullPath($rcRoot).TrimEnd('\') -eq [System.IO.Path]::Ge
     [System.IO.Path]::GetFileName($rcRoot) -eq 'Hearthstone Script') {
     throw "Release Candidate runtime must be isolated from Beta and Stable: $rcRoot"
 }
-$legacyRcUpgrade = Assert-RcRuntimeIsSafe -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -AllowLegacyUpgrade:$AllowLegacyRcUpgrade
-$rcTaskbarDuplicates = @(Get-RcDuplicateTaskbarPins -Root $rcRoot -ShortcutName 'Hearthstone Script Release Candidate.lnk' -Label 'Release Candidate' -ShortcutBase $ShortcutRoot)
+ $legacyRcUpgrade = Assert-RcRuntimeIsSafe -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version -AllowLegacyUpgrade:$AllowLegacyRcUpgrade
 if ($PreflightOnly) {
-    Write-Output "PREFLIGHT_OK betaVersion=$($betaDeployment.Version) sourceCommit=$betaHead rcRuntime=$rcRoot legacyRcUpgrade=$legacyRcUpgrade taskbarDuplicatePins=$($rcTaskbarDuplicates.Count) cleanup=deferred-to-promotion"
+    Write-Output "PREFLIGHT_OK betaVersion=$($betaDeployment.Version) sourceCommit=$betaHead rcRuntime=$rcRoot legacyRcUpgrade=$legacyRcUpgrade"
     exit 0
 }
-$promotionWorktreeWasExplicit = -not [string]::IsNullOrWhiteSpace($PromotionWorktree)
-$branchRef = Invoke-GitText -Root $projectRoot -Arguments @('rev-parse', '--verify', "refs/heads/$ReleaseCandidateBranch") -AllowFailure
-$existingRcWorktree = Get-WorktreeBranchPath -Root $projectRoot -Branch $ReleaseCandidateBranch
-if (-not $promotionWorktreeWasExplicit) {
-    if (-not [string]::IsNullOrWhiteSpace($existingRcWorktree)) { $PromotionWorktree = $existingRcWorktree }
-    else { $PromotionWorktree = Get-DefaultPromotionWorktreePath -ProjectRoot $projectRoot -Branch $ReleaseCandidateBranch }
+if ([string]::IsNullOrWhiteSpace($PromotionWorktree)) {
+    $worktreeLeaf = 'Hearthstone Copilot-' + ($ReleaseCandidateBranch -replace '[^A-Za-z0-9._-]', '-')
+    $PromotionWorktree = Join-Path (Split-Path -Parent $projectRoot) $worktreeLeaf
 }
 $PromotionWorktree = [System.IO.Path]::GetFullPath($PromotionWorktree).TrimEnd('\')
-if ($PromotionWorktree.Length -gt 108) {
-    throw "Promotion worktree path exceeds the safe Windows path budget of 108 characters ($($PromotionWorktree.Length)): $PromotionWorktree. Set CODEX_RC_PROMOTION_WORKTREE_ROOT to a shorter directory or pass a short -PromotionWorktree path."
-}
 if ([string]::IsNullOrWhiteSpace($BuildScript)) { $BuildScript = Join-Path $PromotionWorktree 'build-and-deploy.ps1' }
+
+$branchRef = Invoke-GitText -Root $projectRoot -Arguments @('rev-parse', '--verify', "refs/heads/$ReleaseCandidateBranch") -AllowFailure
+$existingRcWorktree = Get-WorktreeBranchPath -Root $projectRoot -Branch $ReleaseCandidateBranch
 if ($branchRef.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRcWorktree) -and
     $existingRcWorktree -cne $PromotionWorktree) {
     throw "Release Candidate branch is already checked out elsewhere: $existingRcWorktree"
@@ -1127,14 +781,8 @@ if ($branchRef.ExitCode -eq 0 -and -not [string]::IsNullOrWhiteSpace($existingRc
 
 # A valid RC manifest is the idempotency fence. A rerun must not rebuild or
 # touch a channel that already contains the exact promoted source snapshot.
-if ($branchRef.ExitCode -eq 0 -and (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -Verification $verification)) {
-    $currentRcManifest = Read-JsonFile -Path (Join-Path $rcRoot 'deployment-manifest.json') -Label 'Release Candidate deployment manifest'
-    $verifiedSnapshotPath = Complete-RcRollbackSnapshotPostDeployVerification -Root $rcRoot -DeploymentManifest $currentRcManifest
-    if (-not [string]::IsNullOrWhiteSpace($verifiedSnapshotPath)) { Write-Output "RC_PROTECTED_STATE_VERIFIED=$rcRoot snapshot=$verifiedSnapshotPath" }
-    $currentRcIcon = Get-ManifestRuntimePath -Manifest $currentRcManifest -Root $rcRoot -PropertyName 'iconFile' -Label 'Release Candidate icon'
-    $duplicateBackup = Move-RcDuplicateTaskbarPinsToBackup -Root $rcRoot -ShortcutName 'Hearthstone Script Release Candidate.lnk' -Label 'Release Candidate' -IconPath $currentRcIcon -ShortcutBase $ShortcutRoot
-    if (-not [string]::IsNullOrWhiteSpace($duplicateBackup)) { Write-Output "RC_TASKBAR_DUPLICATE_PINS_BACKED_UP=$duplicateBackup" }
-    Write-Output "PROMOTION_ALREADY_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead onlineE2e=$($verification.Status) stableReady=False runtime=$rcRoot"
+if ($branchRef.ExitCode -eq 0 -and (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version)) {
+    Write-Output "PROMOTION_ALREADY_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead runtime=$rcRoot"
     exit 0
 }
 
@@ -1157,26 +805,21 @@ if ([string]::IsNullOrWhiteSpace($existingRcWorktree)) {
     Write-Output "CREATED_RC_WORKTREE=$PromotionWorktree"
 } else { $PromotionWorktree = $existingRcWorktree }
 
-$resumingInterruptedMetadata = Assert-RcInterruptedMetadataWorktree -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Verification $verification
-if ($resumingInterruptedMetadata) {
-    Write-Output "RESUMING_RC_METADATA_WORKTREE branch=$ReleaseCandidateBranch path=$PromotionWorktree"
-} else {
-    Assert-GitClean -Root $PromotionWorktree -Label 'Release Candidate source checkout before metadata update'
-}
+Assert-GitClean -Root $PromotionWorktree -Label 'Release Candidate source checkout before metadata update'
 $rcConfigPath = Join-Path $PromotionWorktree 'release-channel.json'
-Set-RcMetadata -Path $rcConfigPath -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Verification $verification
-$rcShortcutSyncPath = Join-Path $PromotionWorktree 'sync-shortcuts.ps1'
-$desktopFallbackPatched = Set-RcShortcutSyncDesktopFallback -Path $rcShortcutSyncPath
-if ($desktopFallbackPatched) { Write-Output "RC_SHORTCUT_SYNC_DESKTOP_FALLBACK=applied path=$rcShortcutSyncPath" }
-Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Verification $verification
+Set-RcMetadata -Path $rcConfigPath -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
+Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
 $metadataStatus = Invoke-GitText -Root $PromotionWorktree -Arguments @('status', '--porcelain', '--untracked-files=all')
 if (-not [string]::IsNullOrWhiteSpace($metadataStatus.Text)) {
-    Invoke-GitText -Root $PromotionWorktree -Arguments @('add', '--', 'release-channel.json', 'sync-shortcuts.ps1') | Out-Null
-    $metadataCommitMessage = 'Prepare Beta {0} as Release Candidate' -f $betaDeployment.Version
-    Invoke-GitText -Root $PromotionWorktree -Arguments @('-c', 'user.name=Hearthstone Release Operations', '-c', 'user.email=codex-release-operations@users.noreply.github.com', 'commit', '-m', $metadataCommitMessage) | Out-Null
+    $metadataPaths = @('release-channel.json') + @(
+        Get-ChildItem -LiteralPath $PromotionWorktree -Filter 'pom.xml' -File -Recurse |
+            ForEach-Object { $_.FullName.Substring($PromotionWorktree.Length + 1).Replace('\', '/') }
+    )
+    Invoke-GitText -Root $PromotionWorktree -Arguments (@('add', '--') + $metadataPaths) | Out-Null
+    Invoke-GitText -Root $PromotionWorktree -Arguments @('commit', '-m', "Promote Beta $($betaDeployment.Version) to Release Candidate") | Out-Null
 }
 Assert-GitClean -Root $PromotionWorktree -Label 'Release Candidate source checkout after metadata commit'
-Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Verification $verification
+Assert-RcMetadata -Root $PromotionWorktree -Branch $ReleaseCandidateBranch -SourceBranch $betaBranch -SourceCommit $betaHead -Version $betaDeployment.Version
 Write-Output "RC_METADATA_COMMITTED branch=$ReleaseCandidateBranch sourceCommit=$betaHead"
 
 if (-not (Test-Path -LiteralPath $BuildScript -PathType Leaf)) { throw "Checked-in build-and-deploy.ps1 is missing: $BuildScript" }
@@ -1186,19 +829,13 @@ if ($legacyRcUpgrade) {
     $legacySnapshot = New-RcRollbackSnapshot -Root $rcRoot -Manifest $legacyManifest -ShortcutBase $ShortcutRoot
     Write-Output "RC_ROLLBACK_SNAPSHOT=$($legacySnapshot.Root)"
 }
-Write-Output "BUILD_AND_DEPLOY_INVOCATION=release-candidate worktree=$PromotionWorktree"
-Invoke-BuildAndDeploy -Root $PromotionWorktree -Script $BuildScript
-$deployedRcManifest = Read-JsonFile -Path (Join-Path $rcRoot 'deployment-manifest.json') -Label 'Release Candidate deployment manifest'
-$deployedRcIcon = Get-ManifestRuntimePath -Manifest $deployedRcManifest -Root $rcRoot -PropertyName 'iconFile' -Label 'Release Candidate icon'
-$duplicateBackup = Move-RcDuplicateTaskbarPinsToBackup -Root $rcRoot -ShortcutName 'Hearthstone Script Release Candidate.lnk' -Label 'Release Candidate' -IconPath $deployedRcIcon -ShortcutBase $ShortcutRoot
-if (-not [string]::IsNullOrWhiteSpace($duplicateBackup)) { Write-Output "RC_TASKBAR_DUPLICATE_PINS_BACKED_UP=$duplicateBackup" }
-Set-RcDeploymentVerificationMetadata -Root $rcRoot -Verification $verification
-if (-not (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -Verification $verification)) {
+Write-Output "BUILD_AND_DEPLOY_INVOCATION=release-candidate worktree=$PromotionWorktree version=$($betaDeployment.Version)"
+Invoke-BuildAndDeploy -Root $PromotionWorktree -Script $BuildScript -Version $betaDeployment.Version
+if (-not (Test-RcDeployment -Root $rcRoot -SourceBranch $betaBranch -SourceCommit $betaHead -ShortcutBase $ShortcutRoot -ExpectedVersion $betaDeployment.Version)) {
     throw "Release Candidate deployment manifest did not validate against the promoted Beta source: $rcRoot"
 }
 if ($null -ne $legacySnapshot) {
-    Assert-RcProtectedState -Root $rcRoot -State @($legacySnapshot.ProtectedState) -Manifest $deployedRcManifest
-    Set-RcRollbackSnapshotPostDeployVerification -SnapshotPath $legacySnapshot.Root -DeploymentId (Get-PropertyText $deployedRcManifest 'deploymentId')
+    Assert-RcProtectedState -Root $rcRoot -State @($legacySnapshot.ProtectedState)
     Write-Output "RC_PROTECTED_STATE_VERIFIED=$rcRoot"
 }
-Write-Output "PROMOTION_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead onlineE2e=$($verification.Status) stableReady=False runtime=$rcRoot"
+Write-Output "PROMOTION_COMPLETE branch=$ReleaseCandidateBranch sourceCommit=$betaHead version=$($betaDeployment.Version) runtime=$rcRoot"

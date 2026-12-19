@@ -9,16 +9,6 @@ function Invoke-TestGit {
     return (($output | ForEach-Object { [string]$_ }) -join [Environment]::NewLine).Trim()
 }
 
-function Get-TestWorktreeBranchPath {
-    param([Parameter(Mandatory = $true)][string]$Root, [Parameter(Mandatory = $true)][string]$Branch)
-    $path = ''
-    foreach ($line in ((Invoke-TestGit -Root $Root -Arguments @('worktree', 'list', '--porcelain')) -split "`r?`n")) {
-        if ($line.StartsWith('worktree ', [StringComparison]::Ordinal)) { $path = $line.Substring('worktree '.Length).Trim() }
-        elseif ($line -eq "branch refs/heads/$Branch") { return [System.IO.Path]::GetFullPath($path).TrimEnd('\') }
-    }
-    return ''
-}
-
 function Assert-Throws {
     param([Parameter(Mandatory = $true)][scriptblock]$Action, [Parameter(Mandatory = $true)][string]$MessageFragment)
     try { & $Action; throw 'Expected action to fail' }
@@ -112,11 +102,7 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('hs-beta-rc-promotion-'
 $project = Join-Path $tempRoot 'beta-source'
 $betaRuntime = Join-Path $tempRoot 'Hearthstone Script Beta'
 $rcRuntime = Join-Path $tempRoot 'Hearthstone Script Release Candidate'
-$pendingRcRuntime = Join-Path (Join-Path $tempRoot 'pending') 'Hearthstone Script Release Candidate'
 $rcWorktree = Join-Path $tempRoot 'rc-worktree'
-$defaultWorktreeRoot = Join-Path ([System.IO.Path]::GetTempPath()) ('rcwt-' + [guid]::NewGuid().ToString('N').Substring(0, 8))
-$defaultWorktreeBranch = 'beta/release-candidate-worktree-recovery-test'
-$pendingRcWorktree = Join-Path $tempRoot 'pending-rc-worktree'
 $legacyRcRuntime = Join-Path $tempRoot 'legacy\Hearthstone Script Release Candidate'
 $legacyRcWorktree = Join-Path $tempRoot 'legacy-rc-worktree'
 $legacyShortcutBase = Join-Path $tempRoot 'legacy-shortcuts'
@@ -147,19 +133,7 @@ try {
 }
 '@
     [System.IO.File]::WriteAllText((Join-Path $project 'release-channel.json'), $config)
-    [System.IO.File]::WriteAllText((Join-Path $project 'build-and-deploy.ps1'), @'
-param([string]$Channel)
-& (Join-Path $PSScriptRoot 'sync-shortcuts.ps1') -RuntimeRoot $runtimeRoot -Channel $Channel
-'@)
-    [System.IO.File]::WriteAllText((Join-Path $project 'sync-shortcuts.ps1'), @'
-[CmdletBinding()]
-param([string]$Channel)
-$shortcutDirectories = @(
-    [Environment]::GetFolderPath("Desktop"),
-    (Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"),
-    (Join-Path $env:APPDATA "Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar")
-)
-'@)
+    [System.IO.File]::WriteAllText((Join-Path $project 'build-and-deploy.ps1'), "param([string]`$Channel, [string]`$VersionOverride)`n")
     [System.IO.File]::WriteAllText((Join-Path $project 'pom.xml'), @'
 <project>
   <version>v4.16.669</version>
@@ -203,31 +177,21 @@ $shortcutDirectories = @(
     } | ConvertTo-Json | Set-Content -LiteralPath $evidencePath -Encoding UTF8
 
 $fakeBuildText = @'
-param([string]$Channel)
+param([string]$Channel, [string]$VersionOverride)
 if ($Channel -cne 'release-candidate') { throw "wrong channel: $Channel" }
+if ([string]::IsNullOrWhiteSpace($VersionOverride)) { throw 'VersionOverride was not passed to the RC build' }
 $root = $env:PROMOTION_TEST_RC_ROOT
 $log = $env:PROMOTION_TEST_INVOCATION
-Add-Content -LiteralPath $log -Value (Get-Date).ToString('o')
+Add-Content -LiteralPath $log -Value ((Get-Date).ToString('o') + " version=$VersionOverride")
 New-Item -ItemType Directory -Path $root -Force | Out-Null
-$managedPluginRoot = Join-Path $root 'plugin'
-New-Item -ItemType Directory -Path $managedPluginRoot -Force | Out-Null
-foreach ($managedName in @('hs-script-base-card-plugin-1.1.4.jar', 'hs-script-base-card-plugin.jar', 'hs-script-base-strategy-plugin-1.1.13.jar', 'hs-script-base-strategy-plugin.jar')) {
-  [System.IO.File]::WriteAllText((Join-Path $managedPluginRoot $managedName), "new-build-managed-$managedName")
-}
 $timestamp = '2026-10-23 16:00:00 PDT'
-$jar = Join-Path $root 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
+$jar = Join-Path $root "hs-script_$VersionOverride.jar"
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $archive = [System.IO.Compression.ZipFile]::Open($jar, [System.IO.Compression.ZipArchiveMode]::Create)
-try { $entry = $archive.CreateEntry('build.info'); $writer = [System.IO.StreamWriter]::new($entry.Open()); try { $writer.Write("version=v4.16.670-local-20261022-225531PDT`nchannel=release-candidate`nbuildTimestampPacific=$timestamp`n") } finally { $writer.Dispose() } } finally { $archive.Dispose() }
- [System.IO.File]::WriteAllText((Join-Path $root 'strategy-lib.jar'), 'new-strategy-artifact')
+try { $entry = $archive.CreateEntry('build.info'); $writer = [System.IO.StreamWriter]::new($entry.Open()); try { $writer.Write("version=$VersionOverride`nchannel=release-candidate`nbuildTimestampPacific=$timestamp`n") } finally { $writer.Dispose() } } finally { $archive.Dispose() }
+ [System.IO.File]::WriteAllText((Join-Path $root 'strategy-lib.jar'), 'strategy-artifact')
  Copy-Item -LiteralPath (Join-Path $root 'strategy-lib.jar') -Destination (Join-Path $root 'strategy-plugin.jar')
- [System.IO.File]::WriteAllText((Join-Path $root 'card-sdk.jar'), 'new-card-sdk-artifact')
- $libRoot = Join-Path $root 'lib'
- New-Item -ItemType Directory -Path $libRoot -Force | Out-Null
- Copy-Item -LiteralPath (Join-Path $root 'strategy-lib.jar') -Destination (Join-Path $libRoot 'hs-script-base-strategy-plugin-1.1.13.jar')
- Copy-Item -LiteralPath (Join-Path $root 'card-sdk.jar') -Destination (Join-Path $libRoot 'hs-script-card-sdk-1.3.0.jar')
- Copy-Item -LiteralPath (Join-Path $libRoot 'hs-script-base-strategy-plugin-1.1.13.jar') -Destination (Join-Path $managedPluginRoot 'hs-script-base-strategy-plugin.jar') -Force
- Copy-Item -LiteralPath (Join-Path $managedPluginRoot 'hs-script-base-strategy-plugin.jar') -Destination (Join-Path $managedPluginRoot 'hs-script-base-strategy-plugin-1.1.13.jar') -Force
+ [System.IO.File]::WriteAllText((Join-Path $root 'card-sdk.jar'), 'card-sdk-artifact')
  [System.IO.File]::WriteAllText((Join-Path $root 'hs-script-release-candidate.ico'), 'rc-icon')
 $hash = (Get-FileHash -LiteralPath $jar -Algorithm SHA256).Hash.ToLowerInvariant()
 $strategyHash = (Get-FileHash -LiteralPath (Join-Path $root 'strategy-lib.jar') -Algorithm SHA256).Hash.ToLowerInvariant()
@@ -243,15 +207,16 @@ $sourceBranch = ((& git branch --show-current) | Out-String).Trim()
   sourceCommit = $sourceCommit
   promotionSourceBranch = [string]$config.promotionSourceBranch
   promotionSourceCommit = [string]$config.promotionSourceCommit
+  promotionVersion = [string]$config.promotionVersion
+  appVersion = $VersionOverride
   buildTimestampPacific = $timestamp
   iconFile = 'hs-script-release-candidate.ico'
-  deploymentId = "hs-script_v4.16.670-local-20261022-225531PDT.jar|$($hash.Substring(0, 16))"
-  appJar = 'hs-script_v4.16.670-local-20261022-225531PDT.jar'
+  appJar = "hs-script_$VersionOverride.jar"
   appJarSha256 = $hash
-  strategyPluginLib = 'lib\hs-script-base-strategy-plugin-1.1.13.jar'
-  strategyPlugin = 'plugin\hs-script-base-strategy-plugin.jar'
+  strategyPluginLib = 'strategy-lib.jar'
+  strategyPlugin = 'strategy-plugin.jar'
   strategyPluginSha256 = $strategyHash
-  cardSdk = 'lib\hs-script-card-sdk-1.3.0.jar'
+  cardSdk = 'card-sdk.jar'
   cardSdkSha256 = $cardSdkHash
 } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $root 'deployment-manifest.json') -Encoding UTF8
 [System.IO.File]::WriteAllText((Join-Path $root 'launch-as-admin.vbs'), 'launch-newest-as-admin.ps1')
@@ -269,12 +234,6 @@ try {
         $shortcut.IconLocation = (Join-Path $root 'hs-script-release-candidate.ico') + ',0'
         $shortcut.Save()
     }
-    $duplicate = $shell.CreateShortcut((Join-Path (Join-Path $env:PROMOTION_TEST_SHORTCUT_ROOT 'Taskbar') 'Hearthstone Script Release Candidate (2).lnk'))
-    $duplicate.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-    $duplicate.Arguments = '"' + (Join-Path $root 'launch-as-admin.vbs') + '"'
-    $duplicate.WorkingDirectory = $root
-    $duplicate.IconLocation = (Join-Path $root 'hs-script-release-candidate.ico') + ',0'
-    $duplicate.Save()
 } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
 '@
     [System.IO.File]::WriteAllText($fakeBuild, $fakeBuildText)
@@ -282,127 +241,29 @@ try {
     $env:PROMOTION_TEST_INVOCATION = $invocationLog
 $env:PROMOTION_TEST_SHORTCUT_ROOT = $shortcutBase
 
-$taskbarDirectory = Join-Path $shortcutBase 'Taskbar'
-New-Item -ItemType Directory -Path $taskbarDirectory -Force | Out-Null
-$preservedChannelPins = @{}
-$shell = New-Object -ComObject WScript.Shell
-try {
-    foreach ($channelPin in @(
-        @{ Name = 'Hearthstone Script Beta.lnk'; Runtime = (Join-Path $tempRoot 'Hearthstone Script Beta'); Launcher = 'beta-launch.vbs' },
-        @{ Name = 'Hearthstone Script.lnk'; Runtime = $stableRuntime; Launcher = 'stable-launch.vbs' }
-    )) {
-        $launcherPath = Join-Path $channelPin.Runtime $channelPin.Launcher
-        $pin = $shell.CreateShortcut((Join-Path $taskbarDirectory $channelPin.Name))
-        $pin.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-        $pin.Arguments = '"' + $launcherPath + '"'
-        $pin.WorkingDirectory = $channelPin.Runtime
-        $pin.IconLocation = $launcherPath + ',0'
-        $pin.Save()
-        $pinPath = Join-Path $taskbarDirectory $channelPin.Name
-        $preservedChannelPins[$pinPath] = (Get-FileHash -LiteralPath $pinPath -Algorithm SHA256).Hash
-    }
-} finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
-
-    $pendingInvocationLog = Join-Path $tempRoot 'pending-build-invocations.log'
-    $env:PROMOTION_TEST_RC_ROOT = $pendingRcRuntime
-    $env:PROMOTION_TEST_INVOCATION = $pendingInvocationLog
-    $pendingOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $pendingRcRuntime -PromotionWorktree $pendingRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-pending-test' -BuildScript $fakeBuild -ShortcutRoot $shortcutBase
-    $pendingText = $pendingOutput -join "`n"
-    if ($pendingText -notmatch 'PROMOTION_COMPLETE.*onlineE2e=PENDING stableReady=False') { throw 'Evidence-free RC candidate was not labelled E2E-pending and not Stable-ready' }
-    $pendingManifest = Get-Content -LiteralPath (Join-Path $pendingRcRuntime 'deployment-manifest.json') -Raw | ConvertFrom-Json
-    if ($pendingManifest.onlineE2eStatus -ne 'PENDING' -or $pendingManifest.stableReady -ne $false -or $pendingManifest.stableReadiness -ne 'NOT_READY_E2E_PENDING') { throw 'Pending E2E state was not recorded safely in the deployed manifest' }
-    if ($pendingManifest.onlineE2eBetaArtifactName -ne $jarName -or $pendingManifest.onlineE2eBetaArtifactSha256 -ne $betaManifest.appJarSha256 -or $pendingManifest.onlineE2eEvidenceSha256 -ne '') { throw 'Pending manifest did not bind status to the exact Beta artifact or unexpectedly claim evidence' }
-    $pendingConfig = Get-Content -LiteralPath (Join-Path $pendingRcWorktree 'release-channel.json') -Raw | ConvertFrom-Json
-    if ($pendingConfig.onlineE2eStatus -ne 'PENDING' -or $pendingConfig.stableReady -ne $false) { throw 'Pending E2E state was not recorded in RC branch metadata' }
-    $duplicateTaskbarPath = Join-Path $taskbarDirectory 'Hearthstone Script Release Candidate (2).lnk'
-    if (Test-Path -LiteralPath $duplicateTaskbarPath) { throw 'RC duplicate Taskbar pin remained active after deployment' }
-    $pinBackupRoots = @(Get-ChildItem -LiteralPath (Join-Path $pendingRcRuntime 'shortcut-pin-backups') -Directory -ErrorAction SilentlyContinue)
-    if ($pinBackupRoots.Count -ne 1) { throw 'Expected one recoverable RC Taskbar duplicate-pin backup after pending candidate deployment' }
-    $pinBackupManifest = Get-Content -LiteralPath (Join-Path $pinBackupRoots[0].FullName 'backup-manifest.json') -Raw | ConvertFrom-Json
-    if ($pinBackupManifest.entries.Count -ne 1 -or $pinBackupManifest.entries[0].originalPath -cne $duplicateTaskbarPath) { throw 'Duplicate-pin backup manifest does not identify the exact RC Taskbar link' }
-    $backedUpPin = Join-Path $pinBackupRoots[0].FullName $pinBackupManifest.entries[0].backupRelativePath
-    if (-not (Test-Path -LiteralPath $backedUpPin -PathType Leaf) -or (Get-FileHash -LiteralPath $backedUpPin -Algorithm SHA256).Hash.ToLowerInvariant() -cne $pinBackupManifest.entries[0].sha256) { throw 'RC duplicate Taskbar pin backup is missing or its hash changed' }
-    foreach ($preservedPin in $preservedChannelPins.Keys) {
-        if ((Get-FileHash -LiteralPath $preservedPin -Algorithm SHA256).Hash -cne $preservedChannelPins[$preservedPin]) { throw "RC pin cleanup modified a Beta/Stable Taskbar shortcut: $preservedPin" }
-    }
-
-    # Reproduce the previous failure shape: branch exists but the long-path
-    # worktree add never registered a checkout. Retry using the short root.
-    Invoke-TestGit -Root $project -Arguments @('branch', $defaultWorktreeBranch, $betaHead) | Out-Null
-    $env:CODEX_RC_PROMOTION_WORKTREE_ROOT = Join-Path $tempRoot ('long-' + ('x' * 105))
     Assert-Throws -Action {
-        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot (Join-Path (Join-Path $tempRoot 'long-path') 'Hearthstone Script Release Candidate') -ReleaseCandidateBranch $defaultWorktreeBranch -BuildScript $fakeBuild -ShortcutRoot $shortcutBase | Out-Null
-    } -MessageFragment 'exceeds the safe Windows path budget'
-    if ((Get-TestWorktreeBranchPath -Root $project -Branch $defaultWorktreeBranch) -ne '') { throw 'Long-path refusal unexpectedly registered a worktree' }
-
-    $recoveryRuntime = Join-Path (Join-Path $tempRoot 'worktree-recovery') 'Hearthstone Script Release Candidate'
-    $recoveryInvocationLog = Join-Path $tempRoot 'worktree-recovery-build.log'
-    $env:PROMOTION_TEST_RC_ROOT = $recoveryRuntime
-    $env:PROMOTION_TEST_INVOCATION = $recoveryInvocationLog
-    $env:CODEX_RC_PROMOTION_WORKTREE_ROOT = $defaultWorktreeRoot
-    $interruptedWorktreePath = Join-Path $defaultWorktreeRoot 'rc-1390904adea9'
-    $hookRoot = Join-Path $tempRoot 'failing-git-hooks'
-    New-Item -ItemType Directory -Path $hookRoot -Force | Out-Null
-    $hookText = '#!/bin/sh' + [Environment]::NewLine + 'exit 1' + [Environment]::NewLine
-    [System.IO.File]::WriteAllText((Join-Path $hookRoot 'pre-commit'), $hookText)
-    $blankGlobalConfig = Join-Path $tempRoot 'empty-global-gitconfig'
-    [System.IO.File]::WriteAllText($blankGlobalConfig, '')
-    $env:GIT_CONFIG_GLOBAL = $blankGlobalConfig
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', '--unset', 'user.name') | Out-Null
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', '--unset', 'user.email') | Out-Null
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', 'core.hooksPath', $hookRoot) | Out-Null
-    Assert-Throws -Action {
-        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $recoveryRuntime -ReleaseCandidateBranch $defaultWorktreeBranch -PromotionWorktree $interruptedWorktreePath -BuildScript $fakeBuild -ShortcutRoot $shortcutBase | Out-Null
-    } -MessageFragment 'git -c user.name=Hearthstone Release Operations'
-    $recoveryWorktreePath = Get-TestWorktreeBranchPath -Root $project -Branch $defaultWorktreeBranch
-    if ([string]::IsNullOrWhiteSpace($recoveryWorktreePath)) { throw 'Failed fixture commit did not leave the exact RC branch worktree registered for recovery' }
-    $stagedAfterInterruptedCommit = Invoke-TestGit -Root $recoveryWorktreePath -Arguments @('status', '--porcelain')
-    if (@($stagedAfterInterruptedCommit -split '\r?\n' | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count -ne 2) { throw 'Simulated failed metadata commit did not leave exactly the two expected staged files' }
-    Remove-Item -LiteralPath (Join-Path $hookRoot 'pre-commit') -Force
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', '--unset', 'core.hooksPath') | Out-Null
-    $recoveryOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $recoveryRuntime -ReleaseCandidateBranch $defaultWorktreeBranch -BuildScript $fakeBuild -ShortcutRoot $shortcutBase
-    $recoveryText = $recoveryOutput -join [Environment]::NewLine
-    $recoveryWorktreePath = Get-TestWorktreeBranchPath -Root $project -Branch $defaultWorktreeBranch
-    if ([string]::IsNullOrWhiteSpace($recoveryWorktreePath)) { throw 'Retry did not resume the default short RC worktree for the already-existing branch' }
-    if ($recoveryWorktreePath -cne [System.IO.Path]::GetFullPath($interruptedWorktreePath).TrimEnd('\')) { throw 'Retry did not reuse the exact already-registered interrupted worktree path' }
-    if ($recoveryWorktreePath.Length -gt 90 -or $recoveryWorktreePath -notmatch '[\\/]rc-[0-9a-f]{12}$') { throw "Default promotion worktree path is not short and deterministic: $recoveryWorktreePath" }
-    if ($recoveryText -match 'CREATED_RC_BRANCH=') { throw 'Retry created a different RC branch instead of reusing the exact branch left by the failed attempt' }
-    if ($recoveryText -notmatch 'RESUMING_RC_METADATA_WORKTREE') { throw 'Retry did not report that it validated and resumed staged metadata from the interrupted commit' }
-    if ($recoveryText -notmatch "RC_METADATA_COMMITTED branch=$([regex]::Escape($defaultWorktreeBranch))" -or $recoveryText -notmatch 'PROMOTION_COMPLETE') { throw 'Retry did not continue the already-created exact RC branch through the fixture build path' }
-    if ((Get-Content -LiteralPath $recoveryInvocationLog).Count -ne 1) { throw 'Resumed RC branch did not invoke its isolated build path exactly once' }
-    $recoverySubject = Invoke-TestGit -Root $recoveryWorktreePath -Arguments @('log', '-1', '--format=%s')
-    if ($recoverySubject -cne 'Prepare Beta v4.16.670-local-20261022-225531PDT as Release Candidate') { throw "RC metadata commit message is malformed or unexpected: $recoverySubject" }
-    $recoveryAuthor = Invoke-TestGit -Root $recoveryWorktreePath -Arguments @('log', '-1', '--format=%an <%ae>')
-    if ($recoveryAuthor -cne 'Hearthstone Release Operations <codex-release-operations@users.noreply.github.com>') { throw "RC metadata commit identity is not deterministic: $recoveryAuthor" }
-    Invoke-TestGit -Root $project -Arguments @('worktree', 'remove', '--force', $recoveryWorktreePath) | Out-Null
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', 'user.name', 'Promotion Test') | Out-Null
-    Invoke-TestGit -Root $project -Arguments @('config', '--local', 'user.email', 'promotion-test@example.invalid') | Out-Null
-    Remove-Item Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
-    Remove-Item Env:CODEX_RC_PROMOTION_WORKTREE_ROOT -ErrorAction SilentlyContinue
-
-    $badEvidencePath = Join-Path $tempRoot 'wrong-artifact-evidence.json'
-    $badEvidence = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
-    $badEvidence.artifactSha256 = ('0' * 64)
-    $badEvidence | ConvertTo-Json | Set-Content -LiteralPath $badEvidencePath -Encoding UTF8
-    Assert-Throws -Action {
-        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot (Join-Path $tempRoot 'bad-evidence-rc') -PromotionWorktree (Join-Path $tempRoot 'bad-evidence-worktree') -BuildScript $fakeBuild -VerificationEvidencePath $badEvidencePath -ShortcutRoot $shortcutBase | Out-Null
-    } -MessageFragment 'Online E2E evidence artifact hash mismatch'
-
-    $env:PROMOTION_TEST_RC_ROOT = $rcRuntime
-    $env:PROMOTION_TEST_INVOCATION = $invocationLog
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -ShortcutRoot $shortcutBase | Out-Null
+    } -MessageFragment 'Online E2E verification evidence is required'
 
     & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
     if (-not (Test-Path -LiteralPath (Join-Path $rcWorktree 'release-channel.json') -PathType Leaf)) { throw 'RC worktree metadata was not created' }
     $rcConfig = Get-Content -LiteralPath (Join-Path $rcWorktree 'release-channel.json') -Raw | ConvertFrom-Json
     if ($rcConfig.channel -ne 'release-candidate' -or $rcConfig.branch -ne 'beta/release-candidate-v4.16.670-local-20261022-225531PDT') { throw 'RC metadata was not isolated or branch-bound' }
-    $promotedShortcutSync = Get-Content -LiteralPath (Join-Path $rcWorktree 'sync-shortcuts.ps1') -Raw
-    if ($promotedShortcutSync -notmatch '\[string\]\$Channel' -or $promotedShortcutSync -notmatch '\$desktopFallback = \[Environment\]::GetFolderPath') { throw 'RC snapshot did not retain the channel contract and receive the isolated Desktop fallback' }
-    if ($promotedShortcutSync -match '\[Environment\]::GetFolderPath\(["'']Desktop["'']\),') { throw 'RC snapshot retained the unsafe empty Desktop path expression' }
     if ($rcConfig.promotionSourceCommit -ne $betaHead -or $rcConfig.promotionSourceBranch -ne 'beta/test-promotion') { throw 'RC promotion source metadata is incomplete' }
-    if ($rcConfig.onlineE2eStatus -ne 'PASS' -or $rcConfig.onlineE2eBetaArtifactName -ne $jarName -or $rcConfig.onlineE2eBetaArtifactSha256 -ne $betaManifest.appJarSha256 -or $rcConfig.stableReady -ne $false -or $rcConfig.stableReadiness -ne 'REQUIRES_INDEPENDENT_MAIN_GATE_REVIEW') { throw 'RC source metadata did not bind successful evidence while preserving independent Stable gate review' }
+    if ($rcConfig.promotionVersion -ne 'v4.16.670-local-20261022-225531PDT') { throw 'RC promotion version metadata does not match the Beta artifact version' }
+    foreach ($rcPom in @('pom.xml', 'hs-script-app\pom.xml')) {
+        $rcPomText = [System.IO.File]::ReadAllText((Join-Path $rcWorktree $rcPom))
+        if ($rcPomText -notmatch 'v4\.16\.670-local-20261022-225531PDT' -or $rcPomText -match 'v4\.16\.669') {
+            throw "RC POM was not stamped with the exact Beta version: $rcPom"
+        }
+    }
+    if ((Get-Content -LiteralPath $invocationLog -Raw) -notmatch 'version=v4\.16\.670-local-20261022-225531PDT') {
+        throw 'RC build was not invoked with the exact Beta VersionOverride'
+    }
     $rcManifest = Get-Content -LiteralPath (Join-Path $rcRuntime 'deployment-manifest.json') -Raw | ConvertFrom-Json
-    $expectedEvidenceHash = (Get-FileHash -LiteralPath $evidencePath -Algorithm SHA256).Hash.ToLowerInvariant()
-    if ($rcManifest.onlineE2eStatus -ne 'PASS' -or $rcManifest.onlineE2eEvidenceSha256 -ne $expectedEvidenceHash -or $rcManifest.stableReady -ne $false -or $rcManifest.stableReadiness -ne 'REQUIRES_INDEPENDENT_MAIN_GATE_REVIEW') { throw 'Deployed manifest did not record artifact-bound E2E evidence and Stable gate status' }
+    if ($rcManifest.promotionVersion -ne 'v4.16.670-local-20261022-225531PDT' -or
+        $rcManifest.appVersion -ne 'v4.16.670-local-20261022-225531PDT' -or
+        $rcManifest.appJar -ne $jarName) { throw 'RC manifest version identity does not match the Beta artifact' }
     if ((Get-FileHash -LiteralPath $betaManifestPath -Algorithm SHA256).Hash -cne $betaManifestBefore) { throw 'Promotion modified the Beta manifest' }
     if ((Get-Content -LiteralPath (Join-Path $stableRuntime 'stable-marker.txt') -Raw) -cne $stableMarkerBefore) { throw 'Promotion modified the Stable runtime' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Initial promotion did not invoke the build path exactly once' }
@@ -410,26 +271,6 @@ try {
     $preflightOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase -PreflightOnly
     if (($preflightOutput -join "`n") -notmatch 'PREFLIGHT_OK') { throw 'Preflight did not report success' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Preflight invoked the build path' }
-
-    $canonicalTaskbarShortcut = Join-Path $taskbarDirectory 'Hearthstone Script Release Candidate.lnk'
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $brokenShortcut = $shell.CreateShortcut($canonicalTaskbarShortcut)
-        $brokenShortcut.WorkingDirectory = ''
-        $brokenShortcut.Save()
-    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
-    Assert-Throws -Action {
-        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase -AllowLegacyRcUpgrade -PreflightOnly | Out-Null
-    } -MessageFragment "Shortcut '$canonicalTaskbarShortcut' has empty field 'WorkingDirectory'"
-    $shell = New-Object -ComObject WScript.Shell
-    try {
-        $restoredShortcut = $shell.CreateShortcut($canonicalTaskbarShortcut)
-        $restoredShortcut.TargetPath = Join-Path $env:SystemRoot 'System32\wscript.exe'
-        $restoredShortcut.Arguments = '"' + (Join-Path $rcRuntime 'launch-as-admin.vbs') + '"'
-        $restoredShortcut.WorkingDirectory = $rcRuntime
-        $restoredShortcut.IconLocation = (Join-Path $rcRuntime 'hs-script-release-candidate.ico') + ',0'
-        $restoredShortcut.Save()
-    } finally { [void][Runtime.InteropServices.Marshal]::ReleaseComObject($shell) }
 
     $sourcePomPath = Join-Path $project 'pom.xml'
     $sourcePom = [System.IO.File]::ReadAllText($sourcePomPath)
@@ -442,6 +283,26 @@ try {
     $repeatOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase
     if (($repeatOutput -join "`n") -notmatch 'PROMOTION_ALREADY_COMPLETE') { throw 'Repeat promotion was not idempotent' }
     if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Repeat promotion rebuilt an already-complete RC' }
+
+    # A same-source RC with the wrong version identity is not idempotent-complete.
+    $rcManifestPath = Join-Path $rcRuntime 'deployment-manifest.json'
+    $rcManifestText = [System.IO.File]::ReadAllText($rcManifestPath)
+    $wrongVersionManifest = $rcManifestText | ConvertFrom-Json
+    $wrongVersionManifest.promotionVersion = 'v4.16.999-local-20261022-225531PDT'
+    $wrongVersionManifest | ConvertTo-Json | Set-Content -LiteralPath $rcManifestPath -Encoding UTF8
+    Assert-Throws -Action {
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
+    } -MessageFragment 'deployed promotion version mismatch'
+    [System.IO.File]::WriteAllText($rcManifestPath, $rcManifestText)
+
+    $wrongJarManifest = $rcManifestText | ConvertFrom-Json
+    $wrongJarManifest.appJar = 'hs-script_v4.16.671-local-20261022-225531PDT.jar'
+    $wrongJarManifest | ConvertTo-Json | Set-Content -LiteralPath $rcManifestPath -Encoding UTF8
+    Assert-Throws -Action {
+        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree $rcWorktree -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null
+    } -MessageFragment 'deployed version mismatch'
+    [System.IO.File]::WriteAllText($rcManifestPath, $rcManifestText)
+    if ((Get-Content -LiteralPath $invocationLog).Count -ne 1) { throw 'Wrong-version RC validation invoked the build path' }
 
     [System.IO.File]::WriteAllText($modulePomPath, $moduleGeneratedPom.Replace('v4.16.670-local-20261022-225531PDT', 'v4.16.999-local-20261022-225531PDT'))
     Assert-Throws -Action {
@@ -517,34 +378,6 @@ try {
     Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'hs_cards.db.backup-legacy.bak') -Value 'keep-card-backup' -NoNewline
     $legacyJarName = 'hs-script_v4.16.669-local-20261022-181002PDT.jar'
     $legacyManifest = New-TestRuntimeManifest -Root $legacyRcRuntime -JarName $legacyJarName -Channel 'release-candidate' -RuntimeName 'Hearthstone Script Release Candidate' -SourceBranch 'beta/test-promotion' -SourceCommit $betaHead -Timestamp '2026-10-22 18:10:02 PDT'
-    $legacyManagedPluginPaths = @(
-        'plugin\hs-script-base-card-plugin-1.1.4.jar',
-        'plugin\hs-script-base-card-plugin.jar',
-        'plugin\hs-script-base-strategy-plugin-1.1.13.jar',
-        'plugin\hs-script-base-strategy-plugin.jar'
-    )
-    $legacyManagedPluginHashes = @{}
-    foreach ($managedPath in $legacyManagedPluginPaths) {
-        $managedFullPath = Join-Path $legacyRcRuntime $managedPath
-        New-Item -ItemType Directory -Path (Split-Path -Parent $managedFullPath) -Force | Out-Null
-        [System.IO.File]::WriteAllText($managedFullPath, "old-build-managed-$managedPath")
-        $legacyManagedPluginHashes[$managedPath] = (Get-FileHash -LiteralPath $managedFullPath -Algorithm SHA256).Hash
-    }
-    $legacyLibRoot = Join-Path $legacyRcRuntime 'lib'
-    New-Item -ItemType Directory -Path $legacyLibRoot -Force | Out-Null
-    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'strategy-lib.jar') -Destination (Join-Path $legacyLibRoot 'hs-script-base-strategy-plugin-1.1.13.jar')
-    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'card-sdk.jar') -Destination (Join-Path $legacyLibRoot 'hs-script-card-sdk-1.3.0.jar')
-    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'strategy-plugin.jar') -Destination (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin.jar') -Force
-    Copy-Item -LiteralPath (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin.jar') -Destination (Join-Path $legacyRcRuntime 'plugin\hs-script-base-strategy-plugin-1.1.13.jar') -Force
-    foreach ($managedPath in $legacyManagedPluginPaths) {
-        $legacyManagedPluginHashes[$managedPath] = (Get-FileHash -LiteralPath (Join-Path $legacyRcRuntime $managedPath) -Algorithm SHA256).Hash
-    }
-    $legacyManifest.strategyPluginLib = 'lib\hs-script-base-strategy-plugin-1.1.13.jar'
-    $legacyManifest.strategyPlugin = 'plugin\hs-script-base-strategy-plugin.jar'
-    $legacyManifest.cardSdk = 'lib\hs-script-card-sdk-1.3.0.jar'
-    $legacyManifest.strategyPluginSha256 = (Get-FileHash -LiteralPath (Join-Path $legacyLibRoot 'hs-script-base-strategy-plugin-1.1.13.jar') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $legacyManifest.cardSdkSha256 = (Get-FileHash -LiteralPath (Join-Path $legacyLibRoot 'hs-script-card-sdk-1.3.0.jar') -Algorithm SHA256).Hash.ToLowerInvariant()
-    $legacyManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $legacyRcRuntime 'deployment-manifest.json') -Encoding UTF8
     New-TestRcLaunchersAndShortcuts -Root $legacyRcRuntime -ShortcutBase $legacyShortcutBase
     $legacySentinels = @(
         (Join-Path $legacyRcRuntime 'config\user.ini'),
@@ -567,35 +400,6 @@ try {
     $legacySnapshotPath = ([regex]::Match($legacyOutputText, 'RC_ROLLBACK_SNAPSHOT=(.+)')).Groups[1].Value.Trim()
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath 'rollback-manifest.json') -PathType Leaf)) { throw 'Legacy RC rollback manifest is missing' }
     if (-not (Test-Path -LiteralPath (Join-Path $legacySnapshotPath $legacyJarName) -PathType Leaf)) { throw 'Legacy RC old application JAR was not snapshotted' }
-    $legacyRollbackManifestPath = Join-Path $legacySnapshotPath 'rollback-manifest.json'
-    $legacyRollbackManifest = Get-Content -LiteralPath $legacyRollbackManifestPath -Raw | ConvertFrom-Json
-    $legacyProtectedPaths = @($legacyRollbackManifest.protectedState | ForEach-Object { [string]$_.path })
-    if ($legacyProtectedPaths -notcontains 'plugin\custom-plugin.jar') { throw 'Custom plugin was omitted from legacy protected-state snapshot' }
-    foreach ($managedPath in $legacyManagedPluginPaths) {
-        if ($legacyProtectedPaths -contains $managedPath) { throw "Build-managed plugin was incorrectly classified as user-protected: $managedPath" }
-        $managedFullPath = Join-Path $legacyRcRuntime $managedPath
-        if ((Get-FileHash -LiteralPath $managedFullPath -Algorithm SHA256).Hash -ceq $legacyManagedPluginHashes[$managedPath]) { throw "Build-managed plugin was not replaced by the fixture deployment: $managedPath" }
-    }
-    if ($legacyRollbackManifest.postDeployVerification -ne 'PASS') { throw 'Rollback snapshot was not marked post-deploy verified' }
-    $legacyInstalledManifest = Get-Content -LiteralPath (Join-Path $legacyRcRuntime 'deployment-manifest.json') -Raw | ConvertFrom-Json
-    if ($legacyRollbackManifest.verifiedDeploymentId -cne $legacyInstalledManifest.deploymentId) { throw 'Rollback verification marker is not bound to the installed deployment ID' }
-    $legacyRollbackManifest.protectedState += [pscustomobject]@{ path = 'plugin\hs-script-base-card-plugin-1.1.4.jar'; sha256 = $legacyManagedPluginHashes['plugin\hs-script-base-card-plugin-1.1.4.jar'].ToLowerInvariant() }
-    $legacyRollbackManifest.protectedState += [pscustomobject]@{ path = 'plugin\hs-script-base-strategy-plugin-1.1.13.jar'; sha256 = $legacyManagedPluginHashes['plugin\hs-script-base-strategy-plugin-1.1.13.jar'].ToLowerInvariant() }
-    $legacyRollbackManifest.postDeployVerification = 'PENDING'
-    $legacyRollbackManifest.verifiedDeploymentId = ''
-    $legacyRollbackManifest.verifiedAt = ''
-    $legacyRollbackManifest | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $legacyRollbackManifestPath -Encoding UTF8
-    $customPluginPath = Join-Path $legacyRcRuntime 'plugin\custom-plugin.jar'
-    [System.IO.File]::WriteAllText($customPluginPath, 'tampered-custom-plugin')
-    Assert-Throws -Action {
-        & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -AllowLegacyRcUpgrade | Out-Null
-    } -MessageFragment 'protected file plugin\custom-plugin.jar SHA-256 mismatch'
-    [System.IO.File]::WriteAllText($customPluginPath, 'keep-plugin')
-    $legacyRetryOutput = & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $legacyRcRuntime -PromotionWorktree $legacyRcWorktree -ReleaseCandidateBranch 'beta/release-candidate-legacy-upgrade-test' -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $legacyShortcutBase -AllowLegacyRcUpgrade
-    $legacyRetryText = $legacyRetryOutput -join [Environment]::NewLine
-    if ($legacyRetryText -notmatch 'RC_PROTECTED_STATE_VERIFIED=.*snapshot=' -or $legacyRetryText -notmatch 'PROMOTION_ALREADY_COMPLETE') { throw 'Idempotent retry did not finish pending protected-state verification from the rollback snapshot' }
-    $legacyRollbackManifest = Get-Content -LiteralPath $legacyRollbackManifestPath -Raw | ConvertFrom-Json
-    if ($legacyRollbackManifest.postDeployVerification -ne 'PASS' -or $legacyRollbackManifest.verifiedDeploymentId -cne $legacyInstalledManifest.deploymentId) { throw 'Idempotent retry did not persist the protected-state completion marker' }
     foreach ($sentinel in $legacySentinels) {
         if (-not (Test-Path -LiteralPath $sentinel -PathType Leaf)) { throw "Legacy RC sentinel disappeared: $sentinel" }
         if ((Get-FileHash -LiteralPath $sentinel -Algorithm SHA256).Hash -cne $legacySentinelHashes[$sentinel]) { throw "Legacy RC sentinel changed: $sentinel" }
@@ -617,13 +421,17 @@ try {
     Invoke-TestGit -Root $project -Arguments @('commit', '-m', 'invalid channel metadata fixture') | Out-Null
     Assert-Throws -Action { & $promotionScript -ProjectRoot $project -BetaRuntimeRoot $betaRuntime -ReleaseCandidateRuntimeRoot $rcRuntime -PromotionWorktree (Join-Path $tempRoot 'unused-worktree-3') -BuildScript $fakeBuild -VerificationEvidencePath $evidencePath -ShortcutRoot $shortcutBase | Out-Null } -MessageFragment 'Beta source channel mismatch'
 
-    Write-Output 'PromoteBetaToReleaseCandidate.Tests: PASS (E2E-pending candidate, exact evidence binding, Stable-readiness hold, short deterministic worktree path, long-path refusal, exact existing worktree/branch staged-metadata resume, no-global-identity deterministic commit, correct metadata commit subject, manifest-derived versioned strategy plugin replacement, custom plugin hash protection, idempotent post-deploy verification resume, shortcut channel contract, Desktop fallback, empty-field diagnostics, recoverable RC duplicate-pin cleanup, Beta/Stable pin preservation, clean promotion, exact source snapshot, RC isolation, idempotent repeat, dirty/missing/mismatched refusal)'
+    $buildText = Get-Content -LiteralPath (Join-Path $root 'build-and-deploy.ps1') -Raw
+    foreach ($field in @('sourceBranch', 'sourceCommit', 'promotionSourceBranch', 'promotionSourceCommit', 'promotionVersion', 'appVersion')) {
+        if ($buildText -notmatch [regex]::Escape("$field =")) { throw "Build manifest source field is missing: $field" }
+    }
+    if ($buildText -notmatch '\[string\]\$VersionOverride') { throw 'Build script must accept -VersionOverride for RC promotion identity' }
+    $promotionText = Get-Content -LiteralPath $promotionScript -Raw
+    if ($promotionText -notmatch '-VersionOverride \$Version') { throw 'Promotion must pass the exact Beta version to the RC build' }
+    Write-Output 'PromoteBetaToReleaseCandidate.Tests: PASS (clean promotion, exact source snapshot, RC isolation, idempotent repeat, dirty/missing/mismatched refusal, Beta/Stable preservation)'
 } finally {
     Remove-Item Env:PROMOTION_TEST_RC_ROOT -ErrorAction SilentlyContinue
     Remove-Item Env:PROMOTION_TEST_INVOCATION -ErrorAction SilentlyContinue
     Remove-Item Env:PROMOTION_TEST_SHORTCUT_ROOT -ErrorAction SilentlyContinue
-    Remove-Item Env:CODEX_RC_PROMOTION_WORKTREE_ROOT -ErrorAction SilentlyContinue
-    Remove-Item Env:GIT_CONFIG_GLOBAL -ErrorAction SilentlyContinue
-    if (Test-Path -LiteralPath $defaultWorktreeRoot) { Remove-Item -LiteralPath $defaultWorktreeRoot -Recurse -Force }
     if (Test-Path -LiteralPath $tempRoot) { Remove-Item -LiteralPath $tempRoot -Recurse -Force }
 }

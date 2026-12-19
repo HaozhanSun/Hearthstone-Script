@@ -1,15 +1,32 @@
 package club.xiaojiawei.hsscript.listener.log
 
 import club.xiaojiawei.hsscript.bean.single.WarEx
+import club.xiaojiawei.hsscript.bean.DiskLogFile
 import club.xiaojiawei.hsscript.consts.GAME_WAR_LOG_NAME
 import club.xiaojiawei.hsscript.core.Core
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
+import club.xiaojiawei.hsscript.status.BetaScreenRecoveryService
+import club.xiaojiawei.hsscript.status.E2ETrace
+import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.PauseStatus
+import club.xiaojiawei.hsscript.status.PowerLogSessionBindingPolicy
+import club.xiaojiawei.hsscript.status.RuntimeFaultBackoff
 import club.xiaojiawei.hsscript.status.ScriptStatus
+import club.xiaojiawei.hsscript.status.FreshPostResultDestinationPolicy
+import club.xiaojiawei.hsscript.status.surrender.CurrentGamePowerLogTerminalTracker
+import club.xiaojiawei.hsscript.status.surrender.CurrentGameSurrenderTerminalEvidence
+import club.xiaojiawei.hsscript.status.surrender.CurrentGameTerminalReconciler
+import club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard
+import club.xiaojiawei.hsscript.status.surrender.PowerLogTerminalTailReader
 import club.xiaojiawei.hsscript.strategy.AbstractPhaseStrategy
 import club.xiaojiawei.hsscript.strategy.DeckStrategyActuator
 import club.xiaojiawei.hsscript.strategy.phase.ReplaceCardPhaseStrategy
 import club.xiaojiawei.hsscript.utils.PowerLogUtil
+import club.xiaojiawei.hsscript.utils.SystemUtil
+import club.xiaojiawei.hsscript.utils.GameUtil
+import club.xiaojiawei.hsscript.enums.GameLogModeEnum
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.enums.StepEnum
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
@@ -17,6 +34,7 @@ import club.xiaojiawei.hsscriptcardsdk.status.WAR
 import java.io.File
 import java.io.RandomAccessFile
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 对局日志监听器
@@ -28,9 +46,16 @@ object PowerLogListener :
 
     private val war = WAR
 
+    /** Bounds transient parser faults so one malformed Power.log line cannot kill the listener. */
+    private val resolveFaultBackoff = RuntimeFaultBackoff()
+
     /** True while an E2E watchdog restart is rebuilding the live game model. */
     @Volatile
     var replayingExistingLog: Boolean = false
+
+    /** True only while reconstructing the latest unfinished game in the attached current-session log. */
+    @Volatile
+    private var replayingVerifiedCurrentSessionGame: Boolean = false
 
     /**
      * A Power.log result block contains a tail of repeated state/event lines
@@ -41,15 +66,387 @@ object PowerLogListener :
      */
     @Volatile
     private var terminalTailFence = false
+    private val currentGamePowerLogTerminalTracker = CurrentGamePowerLogTerminalTracker()
+    private val terminalResultRecoveryAttempted = AtomicBoolean(false)
+    private val terminalQueueEvidenceCleared = AtomicBoolean(false)
+    @Volatile
+    private var currentGameResultHandled = false
+    @Volatile
+    private var terminalInputFenceSupersededByNewQueue = false
+    @Volatile
+    private var latestObservedCreateGameTimestamp: String? = null
+    private val currentGameTerminalReconciler = CurrentGameTerminalReconciler(
+        tracker = currentGamePowerLogTerminalTracker,
+        onAccepted = { evidence ->
+            ReplaceCardPhaseStrategy.onAuthoritativeTerminalProofAccepted()
+            GameUtil.onLateCurrentGameTerminalProofAccepted(evidence)
+        },
+    )
+    @Volatile
+    private var currentGameTerminalEvidencePosition: Long? = null
+
+    /** True only when this CREATE_GAME has terminal PLAYSTATE and complete-game markers. */
+    fun hasCurrentGameCompleteTerminalPowerLogEvidence(): Boolean =
+        currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence()
+
+    fun isCurrentGameTerminalCleanupPending(): Boolean =
+        BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+            hasCurrentGameCompleteTerminalPowerLogEvidence() &&
+            !currentGameResultHandled
+
+    fun hasCurrentGameTerminalInputFence(): Boolean =
+        hasCurrentGameTerminalInputFenceForChannel(BuildInfo.RELEASE_CHANNEL)
+
+    internal fun hasCurrentGameTerminalInputFenceForTest(channel: String): Boolean =
+        hasCurrentGameTerminalInputFenceForChannel(channel)
+
+    private fun hasCurrentGameTerminalInputFenceForChannel(channel: String): Boolean =
+        BuildChannel.identityToken(channel) == "beta" &&
+            hasCurrentGameCompleteTerminalPowerLogEvidence() &&
+            !terminalInputFenceSupersededByNewQueue
+
+    fun markNewMatchmakingInputAfterTerminalResult() {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta" &&
+            hasCurrentGameCompleteTerminalPowerLogEvidence()
+        ) {
+            terminalInputFenceSupersededByNewQueue = true
+        }
+    }
+
+    /**
+     * A fresh, authorized deck or queue screen completes the visual half of
+     * terminal recovery. Release only the queue-input fence; stale Power.log
+     * tail parsing remains fenced until the next CREATE_GAME.
+     */
+    fun confirmCurrentGameTerminalDestination(
+        screenKind: String,
+        confidence: Int,
+        freshCaptureAuthorized: Boolean,
+        resultPageEvidenceVisible: Boolean,
+    ): Boolean = confirmCurrentGameTerminalDestinationForChannel(
+        screenKind = screenKind,
+        confidence = confidence,
+        freshCaptureAuthorized = freshCaptureAuthorized,
+        resultPageEvidenceVisible = resultPageEvidenceVisible,
+        channel = BuildInfo.RELEASE_CHANNEL,
+    )
+
+    internal fun confirmCurrentGameTerminalDestinationForTest(
+        screenKind: String,
+        confidence: Int,
+        freshCaptureAuthorized: Boolean,
+        resultPageEvidenceVisible: Boolean,
+        channel: String,
+    ): Boolean = confirmCurrentGameTerminalDestinationForChannel(
+        screenKind = screenKind,
+        confidence = confidence,
+        freshCaptureAuthorized = freshCaptureAuthorized,
+        resultPageEvidenceVisible = resultPageEvidenceVisible,
+        channel = channel,
+    )
+
+    private fun confirmCurrentGameTerminalDestinationForChannel(
+        screenKind: String,
+        confidence: Int,
+        freshCaptureAuthorized: Boolean,
+        resultPageEvidenceVisible: Boolean,
+        channel: String,
+    ): Boolean {
+        if (BuildChannel.identityToken(channel) != "beta") return true
+        if (!FreshPostResultDestinationPolicy.isConfirmed(
+                screenKind, confidence, freshCaptureAuthorized, resultPageEvidenceVisible,
+            )
+        ) {
+            return false
+        }
+        if (!currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence()) return true
+        if (WarEx.inWar || MandatoryRankSurrenderGuard.isPending() ||
+            MandatoryRankSurrenderGuard.isTerminalCleanupPending()
+        ) return false
+        if (!terminalInputFenceSupersededByNewQueue) {
+            terminalInputFenceSupersededByNewQueue = true
+            log.info {
+                "BETA_TERMINAL_INPUT_FENCE_RELEASED evidence=fresh-authorized-$screenKind " +
+                    "confidence=$confidence rankPreflight=POST_MULLIGAN stalePowerLogTail=FENCED " +
+                    "queueInputAllowed=true"
+            }
+        }
+        return true
+    }
+
+    internal fun resetTerminalInputFenceForTest() {
+        currentGamePowerLogTerminalTracker.reset()
+        terminalInputFenceSupersededByNewQueue = false
+        currentGameResultHandled = false
+        latestObservedCreateGameTimestamp = null
+        terminalQueueEvidenceCleared.set(false)
+    }
+
+    fun markCurrentGameResultHandled() {
+        currentGameResultHandled = true
+        // Result handling is the authoritative end of the previous queue
+        // attempt. A stale SEARCHING observation or click intent must not
+        // suppress the idle watchdog on the newly visible deck screen.
+        // Preserve a genuinely fresh SEARCHING capture: terminal-result
+        // bookkeeping must not veto an already active new queue. Only clear
+        // the historical click intent when no current queue screen has been
+        // observed in the bounded lifecycle window.
+        if (!LifecycleTrace.hasRecentActiveMatchmakingScreen() &&
+            terminalQueueEvidenceCleared.compareAndSet(false, true)
+        ) {
+            LifecycleTrace.clearActiveMatchmakingScreenObserved("current-game-result-handled")
+        } else if (LifecycleTrace.hasRecentActiveMatchmakingScreen()) {
+            log.info {
+                "MATCHMAKING_EVIDENCE_PRESERVED reason=current-search-screen-observed " +
+                    "terminal-result-handled=true"
+            }
+        }
+    }
+
+    fun currentGameTerminalForVerifiedLocalPlayer(): E2ETrace.PowerLogTerminal? {
+        if (!currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence()) return null
+        // WarEx.reset() intentionally clears the player IDs while the result
+        // overlay is still visible. Prefer the CREATE_GAME-scoped local
+        // entity/outcome latch opened by the verified mulligan boundary; the
+        // dynamic WAR IDs are only a fallback while the phase model is live.
+        val latchedEvidence = currentGamePowerLogTerminalTracker.currentGameTerminalForStableLocalPlayer()
+        val evidence = latchedEvidence
+            ?: currentGamePowerLogTerminalTracker.currentGameSurrenderEvidence(
+                WarEx.war.me.gameId,
+                WarEx.war.rival.gameId,
+            )
+            ?: return null
+        if (latchedEvidence != null) {
+            log.debug {
+                "POWER_LOG_TERMINAL_PROOF source=CREATE_GAME_SCOPED_LOCAL_LATCH " +
+                    "gameIdentity=${evidence.gameIdentity} ownEntity=${evidence.ownEntityId} " +
+                    "ownPlayState=${evidence.ownPlayState} complete=${evidence.complete}"
+            }
+        }
+        return when (evidence.ownPlayState) {
+            "WON" -> E2ETrace.PowerLogTerminal.WON
+            "LOST" -> E2ETrace.PowerLogTerminal.LOST
+            "CONCEDED" -> E2ETrace.PowerLogTerminal.CONCEDED
+            else -> null
+        }
+    }
+
+    /** Complete current-game terminal markers plus a locally verified outcome, never a stale phase latch alone. */
+    /** Read-only telemetry evidence. Require the live WAR and its verified local entity to agree. */
+    internal fun controllerTerminalEvidence(war: club.xiaojiawei.hsscriptcardsdk.bean.War):
+        club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTerminalEvidence? {
+        if (WarEx.war !== war || war.startTime <= 0L) return null
+        val evidence = currentGamePowerLogTerminalTracker.currentGameTerminalForStableLocalPlayer() ?: return null
+        if (!evidence.complete || !evidence.finalGameOver || evidence.ownEntityId != war.me.gameId) return null
+        val outcome = evidence.ownPlayState?.takeIf { it in setOf("WON", "LOST", "CONCEDED") } ?: return null
+        return club.xiaojiawei.hsscriptcardsdk.mcts.ControllerTerminalEvidence(evidence.gameIdentity, outcome)
+    }
+
+    fun hasVerifiedCurrentGameTerminalOutcome(): Boolean =
+        hasCurrentGameCompleteTerminalPowerLogEvidence() && currentGameTerminalForVerifiedLocalPlayer() != null
+
+    /** Recover one missed live result callback from a complete current-game terminal tail. */
+    @Synchronized
+    fun reconcileStaleTerminalResultForBeta(): Boolean {
+        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) != "beta" ||
+            WarEx.inWar || WarEx.war.currentPhase != WarPhaseEnum.FILL_DECK ||
+            !isCurrentGameTerminalCleanupPending()
+        ) return false
+        val terminal = currentGameTerminalForVerifiedLocalPlayer()
+        if (terminal == null) {
+            if (terminalResultRecoveryAttempted.compareAndSet(false, true)) {
+                log.warn {
+                    "BETA_TERMINAL_RESULT_RECONCILIATION_SKIPPED reason=local-owner-terminal-unverified " +
+                        "phase=${WarEx.war.currentPhase} inWar=${WarEx.inWar}"
+                }
+            }
+            return false
+        }
+        if (!terminalResultRecoveryAttempted.compareAndSet(false, true)) return false
+        log.warn {
+            "BETA_TERMINAL_RESULT_RECONCILIATION source=current-game-power-log " +
+                "phase=${WarEx.war.currentPhase} terminal=$terminal action=bounded-result-cleanup"
+        }
+        WarEx.war.currentPhase = WarPhaseEnum.GAME_OVER
+        WarEx.war.currentTurnStep = StepEnum.FINAL_GAMEOVER
+        club.xiaojiawei.hsscript.strategy.phase.GameOverPhaseStrategy.reconcileFromTerminalWatchdog()
+        return true
+    }
+
+    /** Identity and owner states from the current live CREATE_GAME segment. */
+    fun currentGameSurrenderIdentity(ownEntityId: String): String? =
+        currentGamePowerLogTerminalTracker.currentGameIdentity(ownEntityId)
+
+    /**
+     * Bind local ownership only after the phase parser has independently
+     * classified this entity as our current-game Mulligan INPUT. This gives
+     * terminal proof a stable local account bridge when WAR's player id is
+     * blank after a fast concession.
+     */
+    fun bindVerifiedLocalMulliganEntity(entityId: String): String? {
+        val identity = currentGamePowerLogTerminalTracker.bindVerifiedLocalEntity(entityId)
+        if (identity != null) {
+            log.info {
+                "POWER_LOG_LOCAL_ENTITY_LATCH_BOUND source=verified-current-game-mulligan-input " +
+                    "gameIdentity=$identity ownEntity=$entityId"
+            }
+        }
+        return identity
+    }
+
+    fun currentGameSurrenderTerminalEvidence(
+        ownEntityId: String,
+        opponentEntityId: String?,
+    ): CurrentGameSurrenderTerminalEvidence? =
+        currentGamePowerLogTerminalTracker.currentGameSurrenderEvidence(ownEntityId, opponentEntityId)
+
+    /** Observe raw lines consumed by a phase handler's bounded tail reader. */
+    fun observeCurrentGameTerminalEvidenceLine(line: String) {
+        if (line.contains("CREATE_GAME")) {
+            val timestamp = Regex("^D\\s+(\\d{2}:\\d{2}:\\d{2}\\.\\d+)").find(line)?.groupValues?.get(1)
+            if (timestamp == null || timestamp != latestObservedCreateGameTimestamp) {
+                latestObservedCreateGameTimestamp = timestamp
+                currentGameResultHandled = false
+                terminalInputFenceSupersededByNewQueue = false
+                terminalResultRecoveryAttempted.set(false)
+                terminalQueueEvidenceCleared.set(false)
+                LifecycleTrace.clearActiveMatchmakingScreenObserved("new-create-game")
+                BetaScreenRecoveryService.onCurrentGameSessionBound("power-log-create-game")
+            }
+        }
+        currentGamePowerLogTerminalTracker.observeLine(
+            line,
+            currentSessionEvidence = !replayingExistingLog || replayingVerifiedCurrentSessionGame,
+        )
+        if (currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence() &&
+            terminalQueueEvidenceCleared.compareAndSet(false, true)
+        ) {
+            LifecycleTrace.clearActiveMatchmakingScreenObserved("current-game-terminal-evidence")
+        }
+        reconcileLateMandatoryRankSurrenderTerminalProof()
+        currentGameTerminalEvidencePosition = logFile?.getPosition() ?: currentGameTerminalEvidencePosition
+    }
+
+    /**
+     * GAME_OVER can race the final STATE=COMPLETE tail. Reconcile it at the
+     * point where the verified current-session tracker becomes complete so a
+     * result-page worker does not retain the stale SURRENDER_REQUIRED barrier.
+     */
+    private fun reconcileLateMandatoryRankSurrenderTerminalProof() {
+        if (!MandatoryRankSurrenderGuard.isPending() ||
+            !currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence()
+        ) return
+        val evidence = currentGameTerminalReconciler.reconcile(
+            WarEx.war.me.gameId,
+            WarEx.war.rival.gameId,
+        ) ?: return
+        log.info {
+            "RANK_SURRENDER_TERMINAL_RECONCILED source=late-current-session-tail " +
+                "barrier=cleared terminalUiCleanup=pending " +
+                "gameIdentity=${evidence.gameIdentity} ownPlayState=${evidence.ownPlayState} " +
+                "ownConceded=${evidence.ownConceded} capabilityIssued=true"
+        }
+    }
+
+    /**
+     * The phase parser can stop at PLAYSTATE/FINAL_GAMEOVER while GameOver is
+     * already running. Drain only the unread tail from this verified bound log
+     * before the result path moves the shared cursor to EOF.
+     */
+    @Synchronized
+    internal fun drainCurrentGameTerminalEvidence(
+        maxLines: Int = 256,
+        timeoutNanos: Long = TimeUnit.MILLISECONDS.toNanos(100),
+    ): PowerLogTerminalTailReader.Result? {
+        val boundLog = logFile ?: return null
+        if (currentGamePowerLogTerminalTracker.hasCompleteTerminalEvidence()) {
+            reconcileLateMandatoryRankSurrenderTerminalProof()
+            return PowerLogTerminalTailReader.Result(PowerLogTerminalTailReader.StopReason.COMPLETE, 0)
+        }
+        val startPosition = currentGameTerminalEvidencePosition ?: boundLog.getPosition()
+        val path = boundLog.path()
+        return runCatching {
+            DiskLogFile(path).use { tail ->
+                tail.seek(startPosition)
+                val result = PowerLogTerminalTailReader.observeUntilComplete(
+                    file = tail,
+                    maxLines = maxLines,
+                    deadlineNanos = System.nanoTime() + timeoutNanos,
+                    observeLine = { line ->
+                        currentGamePowerLogTerminalTracker.observeLine(
+                            line,
+                            currentSessionEvidence = !replayingExistingLog || replayingVerifiedCurrentSessionGame,
+                        )
+                        reconcileLateMandatoryRankSurrenderTerminalProof()
+                    },
+                )
+                currentGameTerminalEvidencePosition = tail.getPosition()
+                log.info {
+                    "POWER_LOG_TERMINAL_EVIDENCE_DRAIN result=${result.stopReason} " +
+                        "lines=${result.linesRead} from=$startPosition to=${tail.getPosition()} path=$path"
+                }
+                result
+            }
+        }.getOrElse { error ->
+            log.warn(error) {
+                "POWER_LOG_TERMINAL_EVIDENCE_DRAIN_FAILED from=$startPosition path=$path"
+            }
+            null
+        }
+    }
 
     private const val RESERVE_SIZE_B = 4 * 1024 * 1024
     private const val ACTIVE_GAME_SCAN_CHUNK_B = 4 * 1024 * 1024
     private const val ACTIVE_GAME_SCAN_MAX_B = 128 * 1024 * 1024
 
+    /**
+     * Retry a late disk-log attach when startup crossed the listener's initial
+     * wait window. The caller must first verify that this is the current game
+     * session's readable, non-empty Power.log; replay remains state-only.
+     */
+    @Synchronized
+    fun bindCurrentSessionIfAvailable(): Boolean {
+        if (ScriptStatus.gameLogMode != GameLogModeEnum.DISK) return false
+        val pid = GameUtil.findGameProcessIdForDiagnostics() ?: return false
+        val processStartedAt = runCatching { GameUtil.findProcessStartedAtForDiagnostics(pid) }.getOrNull()
+        val latestPowerLog = GameUtil.getLatestLogDir()
+            ?.resolve(GAME_WAR_LOG_NAME)
+            ?.takeIf {
+                it.isFile && it.canRead() && PowerLogSessionBindingPolicy.isSessionFileForProcess(
+                    powerLogPath = it.absolutePath,
+                    gameLogsRoot = it.parentFile?.parent,
+                    lastModifiedMs = it.lastModified(),
+                    processStartedAtMs = processStartedAt,
+                )
+            }
+            ?: return false
+        val currentPath = logFile?.path()?.let { File(it).absoluteFile.normalize().path }
+        val latestPath = latestPowerLog.absoluteFile.normalize().path
+        if (currentPath == latestPath) return true
+
+        log.warn {
+            "POWER_LOG_LATE_BIND_REQUEST current=${currentPath ?: "none"} " +
+                "latest=$latestPath length=${latestPowerLog.length()} pid=$pid " +
+                "reason=current-process-session-file-verified"
+        }
+        // listen() serializes with the poller, rotates an active listener, and
+        // applies the normal replay/reset semantics. Empty files attach but do
+        // not count as session progress or as game evidence.
+        listen()
+        return logFile?.path()?.let { File(it).absoluteFile.normalize().path } == latestPath
+    }
+
     override fun dealOldLog() {
         WarEx.reset()
         PowerLogUtil.resetPendingTagChanges()
         terminalTailFence = false
+        currentGamePowerLogTerminalTracker.reset()
+        currentGameTerminalEvidencePosition = null
+        latestObservedCreateGameTimestamp = null
+        currentGameResultHandled = false
+        terminalInputFenceSupersededByNewQueue = false
+        terminalResultRecoveryAttempted.set(false)
+        terminalQueueEvidenceCleared.set(false)
 
         logFile?.let {
             val unfinishedGameStart = unfinishedGameStartOffset(it.path())
@@ -59,7 +456,7 @@ object PowerLogListener :
                     "replayExistingGame=$replayExistingGame " +
                     "unfinishedGameStart=${unfinishedGameStart ?: "none"}"
             }
-            if (replayExistingGame || System.getProperty("hs.script.e2e") == "true") {
+            if (replayExistingGame) {
                 // A restart or late attach must reconstruct an already active
                 // game before consuming new lines; otherwise the phase machine
                 // starts at FILL_DECK with no player mapping and the bot can
@@ -67,11 +464,12 @@ object PowerLogListener :
                 // Replay guards make this state-only and prevent historical UI
                 // clicks.
                 replayingExistingLog = true
+                replayingVerifiedCurrentSessionGame = true
                 try {
                     log.info {
                         "Power.log恢复：从未结束对局起点回放 " +
-                            "offset=${unfinishedGameStart ?: 0} " +
-                            "reason=${if (replayExistingGame) "active-game-detected" else "e2e-watchdog"}"
+                            "offset=${unfinishedGameStart ?: 0} reason=active-game-detected " +
+                            "terminalEvidenceSeed=current-session-latest-unfinished-create"
                     }
                     // Power.log is append-only across multiple games. Replaying
                     // from byte zero makes startup latency proportional to the
@@ -82,6 +480,7 @@ object PowerLogListener :
                     dealNewLog()
                 } finally {
                     replayingExistingLog = false
+                    replayingVerifiedCurrentSessionGame = false
                     if (war.currentPhase == WarPhaseEnum.REPLACE_CARD) {
                         ReplaceCardPhaseStrategy.resumeAfterExistingLogReplay()
                     } else {
@@ -93,7 +492,12 @@ object PowerLogListener :
                     }
                 }
             } else {
+                log.info {
+                    "POWER_LOG_REPLAY_SKIPPED path=${it.path()} replayExistingGame=false " +
+                        "reason=terminal-or-no-create e2e=${System.getProperty("hs.script.e2e") == "true"}"
+                }
                 it.seek(it.length())
+                currentGameTerminalEvidencePosition = it.getPosition()
             }
         }
     }
@@ -192,8 +596,48 @@ object PowerLogListener :
                 val line = it.readLine()
                 if (line == null) {
                     return@dealNewLog
-                } else if (PowerLogUtil.isRelevance(line)) {
-                    resolveLog(line)
+                }
+                // Terminal markers are safety evidence, not only model input.
+                // Some current-client GameState.DebugPrintPower lines (notably
+                // STATE=COMPLETE) are intentionally excluded by isRelevance;
+                // observe every raw line before that parser filter so a
+                // completed current match can release result cleanup safely.
+                observeCurrentGameTerminalEvidenceLine(line)
+                if (PowerLogUtil.isRelevance(line)) {
+                    try {
+                        resolveLog(line)
+                        resolveFaultBackoff.onSuccess()
+                    } catch (interrupted: InterruptedException) {
+                        Thread.currentThread().interrupt()
+                        log.info { "POWER_LOG_RESOLVE_INTERRUPTED" }
+                        return@dealNewLog
+                    } catch (fault: Throwable) {
+                        val decision = resolveFaultBackoff.onFailure()
+                        log.error(fault) {
+                            "POWER_LOG_RESOLVE_FAILED " +
+                                "failureCount=${decision.failureCount} " +
+                                "retryAfterMs=${decision.delayMs} " +
+                                "circuitOpened=${decision.circuitOpened} " +
+                                "phase=${war.currentPhase.name} " +
+                                "step=${war.currentTurnStep?.name ?: "NONE"} " +
+                                "line=${line.take(240)}"
+                        }
+                        if (decision.circuitOpened) {
+                            log.warn {
+                                "POWER_LOG_RESOLVE_CIRCUIT_OPEN " +
+                                    "retryAfterMs=${decision.delayMs} " +
+                                    "failureCount=${decision.failureCount} " +
+                                    "action=skip-faulty-line-and-yield"
+                            }
+                        }
+                        try {
+                            SystemUtil.delay(decision.delayMs.toInt())
+                        } catch (backoffInterrupted: InterruptedException) {
+                            Thread.currentThread().interrupt()
+                            log.info { "POWER_LOG_RESOLVE_BACKOFF_INTERRUPTED" }
+                            return@dealNewLog
+                        }
+                    }
                 }
             } ?: return
         }

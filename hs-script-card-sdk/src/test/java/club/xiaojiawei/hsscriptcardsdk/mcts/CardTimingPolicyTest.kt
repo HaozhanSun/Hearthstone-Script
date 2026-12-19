@@ -1,10 +1,16 @@
 package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
+import club.xiaojiawei.hsscriptcardsdk.CardAction
+import club.xiaojiawei.hsscriptcardsdk.bean.InitAction
+import club.xiaojiawei.hsscriptcardsdk.bean.MCTSArg
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
+import club.xiaojiawei.hsscriptcardsdk.bean.PlayAction
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionModel
+import club.xiaojiawei.hsscriptcardsdk.mcts.MonteCarloTreeNode
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -105,9 +111,112 @@ class CardTimingPolicyTest {
         assertEquals(5, afterZilliax.cost)
     }
 
+    @Test
+    fun `eredar brute remains playable with another card in hand and above fifteen health`() {
+        val war = warWithHero(health = 30, damage = 0)
+        war.me.resources = 10
+        val brute = aredarBrute(cost = 1)
+        war.addCard(brute, war.me.handArea)
+        war.addCard(card("OTHER_CARD", "其他牌"), war.me.handArea)
+
+        val action = PlayAction({}, {}, brute)
+        assertTrue(CardTimingPolicy.isActionLegal(action, war))
+        assertEquals(null, CardTimingPolicy.actionFilterReason(action, war))
+        val node = MonteCarloTreeNode(war, InitAction, MCTSArg(
+            endMillisTime = Long.MAX_VALUE,
+            turnCount = 1,
+            turnFactor = 0.5,
+            countPerTurn = 1,
+            scoreCalculator = { 0.0 },
+            enableMultiThread = false,
+        ))
+
+        assertTrue(node.actions.any { it is PlayAction && it.creator?.cardId == "GDB_320" })
+        val scan = node.rootActionScan.single { it["kind"] == "HAND_CARD" && it["cardId"] == "GDB_320" }
+        assertEquals("ADDED", scan["outcome"])
+        assertEquals(1, scan["rawPlayActions"])
+        assertEquals(1, scan["addedActions"])
+        assertFalse(node.rootActionScan.any { it["kind"] == "ACTION_FILTER" && it["creatorCardId"] == "GDB_320" })
+    }
+
+    @Test
+    fun `hard tree filter does not resurrect timing action after unrelated model rejection`() {
+        val war = warWithHero(health = 30, damage = 0)
+        war.me.resources = 10
+        val brute = aredarBrute(cost = 1)
+        war.addCard(brute, war.me.handArea)
+        war.addCard(card("OTHER_CARD", "其他牌"), war.me.handArea)
+        val permissiveModel = object : MctsDecisionModel {
+            override fun isActionLegal(action: club.xiaojiawei.hsscriptcardsdk.bean.Action, war: War): Boolean =
+                action.creator?.cardId != "GDB_320"
+        }
+        val node = MonteCarloTreeNode(
+            war,
+            InitAction,
+            MCTSArg(
+                endMillisTime = Long.MAX_VALUE,
+                turnCount = 1,
+                turnFactor = 0.5,
+                countPerTurn = 1,
+                scoreCalculator = { 0.0 },
+                enableMultiThread = false,
+                decisionModel = permissiveModel,
+            ),
+        )
+
+        assertTrue(node.actions.none { it is PlayAction && it.creator?.cardId == "GDB_320" })
+    }
+
     private fun card(cardId: String, name: String): Card = Card(TestCardAction()).apply {
         this.cardId = cardId
         entityId = cardId
         entityName = name
+    }
+
+    private fun aredarBrute(cost: Int): Card = Card(GeneratedPlayAction()).apply {
+        cardId = "GDB_320"
+        entityId = "aredar-brute"
+        entityName = "艾瑞达蛮兵"
+        cardType = CardTypeEnum.MINION
+        this.cost = cost
+        action.belongCard = this
+    }
+
+    private class GeneratedPlayAction : CardAction(createDefaultAction = false, common = false) {
+        override fun getCardId(): Array<String> = emptyArray()
+        override fun generatePlayActions(war: War, player: Player): List<PlayAction> =
+            belongCard?.let { listOf(PlayAction({}, {}, it)) }.orEmpty()
+        override fun createNewInstance(): CardAction = this
+        override fun execPower(): Boolean = true
+        override fun execPower(card: Card): Boolean = true
+        override fun execPower(index: Int): Boolean = true
+        override fun execAttack(card: Card): Boolean = true
+        override fun execAttackHero(): Boolean = true
+        override fun execPointTo(card: Card, click: Boolean): Boolean = true
+        override fun execPointTo(index: Int, click: Boolean): Boolean = true
+        override fun execLClick(): Boolean = true
+        override fun execLaunch(): Boolean = true
+        override fun execTrade(): Boolean = true
+        override fun execChooseOne(index: Int): Boolean = true
+        override fun execForge(): Boolean = true
+    }
+
+    private fun warWithHero(health: Int, damage: Int): War {
+        val war = War(false)
+        val me = Player(playerId = "me", war = war)
+        val rival = Player(playerId = "rival", war = war)
+        war.me = me
+        war.rival = rival
+        war.player1 = me
+        war.player2 = rival
+        war.currentPlayer = me
+        war.isMyTurn = true
+        val hero = card("HERO", "英雄").apply {
+            cardType = CardTypeEnum.HERO
+            this.health = health
+            this.damage = damage
+        }
+        war.addCard(hero, me.playArea)
+        return war
     }
 }

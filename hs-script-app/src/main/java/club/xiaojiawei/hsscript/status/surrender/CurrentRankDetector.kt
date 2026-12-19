@@ -56,10 +56,13 @@ object CurrentRankDetector {
     // produced values such as 939/51/191.
     // This inner window is centered on the white numeral row in the 1920x1080
     // Hearthstone HUD and deliberately excludes the portrait and name.
-    private const val RANK_DIGIT_LEFT = 0.018
-    private const val RANK_DIGIT_TOP = 0.880
-    private const val RANK_DIGIT_WIDTH = 0.018
-    private const val RANK_DIGIT_HEIGHT = 0.027
+    private const val RANK_DIGIT_LEFT = 31.0 / 1920.0
+    // Exact crop around the lower-left numeral, excluding decorative border
+    // pixels that made the previous ROI return empty text on the Beta replay.
+    // At 1920x1080 this is x=31,y=944,w=45,h=34.
+    private const val RANK_DIGIT_TOP = 944.0 / 1080.0
+    private const val RANK_DIGIT_WIDTH = 45.0 / 1920.0
+    private const val RANK_DIGIT_HEIGHT = 34.0 / 1080.0
     // The stylized 10 badge is frequently OCR'd as a lone 1.  This narrow
     // inner window excludes the shield border and the player name, leaving
     // only the numeral row for a conservative two-digit layout check.
@@ -68,6 +71,11 @@ object CurrentRankDetector {
     private const val RANK_VISUAL_WIDTH = 0.30
     private const val RANK_VISUAL_HEIGHT = 0.25
     private const val RANK_TWO_DIGIT_MIN_SPAN = 24
+    // A visual two-glyph hint can authorize an extra probe, but it cannot
+    // lower the shared PaddleX authorization bar. The expanded probe must
+    // independently meet the same 0.90 score used by RankEligibilityCorePolicy.
+    private const val RANK_TEN_CORROBORATION_MIN_CONFIDENCE = 0.90
+    private const val RANK_SMALL_ROI_SCALE = 4
 
     data class Detection(
         val rank: Int?,
@@ -75,12 +83,70 @@ object CurrentRankDetector {
         val ocrText: String,
         val confidence: Double?,
         val captureBounds: Rectangle,
+        val provider: String = "UNKNOWN",
+        val capturedAtMs: Long = 0L,
+        val agreementCount: Int = 0,
     )
 
     data class RankCandidate(
         val rank: Int,
         val confidence: Double?,
+        val agreementCount: Int = 1,
     )
+
+    /** One provider read, retaining enough provenance for fallback evidence. */
+    internal data class RankProbeResult(
+        val roi: String,
+        val bounds: Rectangle,
+        val scale: Int,
+        val rawText: String,
+        val normalizedText: String,
+        val candidate: RankCandidate?,
+        val confidence: Double?,
+        val attempted: Boolean = true,
+    ) {
+        val rank: Int?
+            get() = candidate?.rank
+    }
+
+    internal data class RankProbeSelection(
+        val selectedRoi: String?,
+        val selected: RankProbeResult?,
+        val rank: Int?,
+        val unknownReason: String,
+    )
+
+    /**
+     * Big ROI is authoritative. The small ROI is only a fallback when the
+     * big read has no usable numeric result. If callers provide two valid
+     * results that disagree, fail closed instead of silently overwriting the
+     * first result.
+     */
+    internal fun selectRankProbeResults(
+        big: RankProbeResult,
+        small: RankProbeResult,
+    ): RankProbeSelection {
+        val bigRank = big.rank
+        val smallRank = small.rank
+        return when {
+            bigRank != null && smallRank != null && bigRank != smallRank ->
+                RankProbeSelection(
+                    selectedRoi = null,
+                    selected = null,
+                    rank = null,
+                    unknownReason = "rank-roi-conflict-big=$bigRank-small=$smallRank",
+                )
+
+            bigRank != null -> RankProbeSelection("bigRoi", big, bigRank, "none")
+            smallRank != null -> RankProbeSelection("smallRoi", small, smallRank, "none")
+            else -> RankProbeSelection(
+                selectedRoi = null,
+                selected = null,
+                rank = null,
+                unknownReason = "rank-unrecognized-both-roi",
+            )
+        }
+    }
 
     /** Parse only valid constructed ranks, preventing unrelated HUD numbers from becoming a decision. */
     internal fun parseRankText(rawText: String): Int? {
@@ -104,7 +170,7 @@ object CurrentRankDetector {
         val numeric = token.toIntOrNull() ?: return null
         return when {
             numeric in MIN_RANK..MAX_RANK -> numeric
-            numeric > 50 -> numeric
+            numeric > 20 -> numeric
             else -> null
         }
     }
@@ -142,19 +208,31 @@ object CurrentRankDetector {
         // example 939|51|191|91).  If the independent visual check confirms
         // a two-digit badge and OCR did see numeric pixels, that is still
         // stronger evidence for rank 10 than accepting an arbitrary lower
-        // rank.  Keep the numeric-evidence requirement so an empty/blank
+        // rank. Keep the numeric-evidence requirement so an empty/blank
         // screen cannot become rank 10 from the visual hint alone.
         if (visualTenHint && parsed.isEmpty() && candidates.any { it.any(Char::isDigit) }) {
-            return RankCandidate(rank = 10, confidence = nativeConfidence)
+            // PaddleX commonly reads only the right glyph of this stylized
+            // badge as `0`. The two-digit geometry supplies the missing left
+            // glyph, while the exact OCR token supplies numeric evidence. Do
+            // not apply this to arbitrary OCR noise: only an isolated zero
+            // gets a positive agreement count and can reach authorization.
+            val normalized = candidates.singleOrNull()?.trim()
+            val rightGlyphRead = normalized == "0"
+            return RankCandidate(
+                rank = 10,
+                confidence = nativeConfidence,
+                agreementCount = if (rightGlyphRead) 1 else 0,
+            )
         }
         val counts = parsed.groupingBy { it }.eachCount()
         val best = counts.entries
-            .filter { (rank, _) -> rank in MIN_RANK..MAX_RANK || rank > 50 }
+            .filter { (rank, _) -> rank in MIN_RANK..MAX_RANK || rank > 20 }
             .maxWithOrNull(compareBy<Map.Entry<Int, Int>> { it.value }.thenBy { if (it.key == 10) 1 else 0 })
             ?: return null
         return RankCandidate(
             rank = best.key,
             confidence = nativeConfidence,
+            agreementCount = best.value,
         )
     }
 
@@ -164,7 +242,7 @@ object CurrentRankDetector {
     /** Capture and OCR the rank badge without touching the Hearthstone input path. */
     fun detect(
         trigger: String = "current-rank-paddlex-badge",
-        phase: String = "pre-mulligan-rank-check",
+        phase: String = "REPLACE_CARD",
     ): Detection? = runCatching {
         if (GraphicsEnvironment.isHeadless()) return null
         val allScreens = GraphicsEnvironment
@@ -191,15 +269,24 @@ object CurrentRankDetector {
         if (bounds.width < 400 || bounds.height < 300) return null
 
         val screen = Robot().createScreenCapture(bounds)
+        val capturedAtMs = System.currentTimeMillis()
         return@runCatching detectCapturedImage(
             screen,
             bounds,
             saveEvidence = true,
             evidenceTrigger = trigger,
             evidencePhase = phase,
+            capturedAtMs = capturedAtMs,
         )
     }.getOrElse { error ->
         val provider = if (OcrRuntime.isLegacySelected()) "LEGACY" else "PADDLEX"
+        if (OcrRuntime.isCancellation(error)) {
+            log.info {
+                "RANK_OCR_CANCELLED provider=$provider trigger=$trigger phase=$phase " +
+                    "reason=${error.javaClass.simpleName} action=PROPAGATE_CANCELLATION"
+            }
+            throw error
+        }
         log.warn(error) {
             "RANK_OCR_FAILED provider=$provider trigger=$trigger phase=$phase " +
                 "unknownReason=${error.javaClass.simpleName}:${error.message ?: "no-message"}"
@@ -217,18 +304,13 @@ object CurrentRankDetector {
         bounds: Rectangle = Rectangle(0, 0, screen.width, screen.height),
         saveEvidence: Boolean = false,
         evidenceTrigger: String = "current-rank-paddlex-badge",
-        evidencePhase: String = "pre-mulligan-rank-check",
+        evidencePhase: String = "REPLACE_CARD",
+        capturedAtMs: Long = System.currentTimeMillis(),
     ): Detection? = runCatching {
-        val badgeRegion = cropRankRegion(screen)
         val badgeRegionBounds = rankBadgeBoundsForTest(screen.width, screen.height)
-        val numericRegion = crop(
-            screen,
-            RANK_DIGIT_LEFT,
-            RANK_DIGIT_TOP,
-            RANK_DIGIT_WIDTH,
-            RANK_DIGIT_HEIGHT,
-        )
+        val badgeRegion = crop(screen, badgeRegionBounds)
         val numericRegionBounds = rankDigitBoundsForTest(screen.width, screen.height)
+        val numericRegion = crop(screen, numericRegionBounds)
         val tessData = File(TESS_DATA_PATH)
         val chiSim = File(tessData, "$CHI_SIM_DATA.traineddata")
         if (OcrRuntime.isLegacySelected() && !chiSim.isFile) {
@@ -246,69 +328,126 @@ object CurrentRankDetector {
         // installations that have not downloaded eng.traineddata yet.
         val rankLanguage = if (File(tessData, "eng.traineddata").isFile) "eng" else CHI_SIM_DATA
 
-        val expandedRegion = crop(
-            screen,
-            RANK_EXPANDED_LEFT,
-            RANK_EXPANDED_TOP,
-            RANK_EXPANDED_WIDTH,
-            RANK_EXPANDED_HEIGHT,
-        )
+        val expandedRegionBounds = rankExpandedBoundsForTest(screen.width, screen.height)
+        val expandedRegion = crop(screen, expandedRegionBounds)
         val badgeVisualRegion = badgeRegion
-        val digitRegion = crop(
-            screen,
-            RANK_DIGIT_LEFT,
-            RANK_DIGIT_TOP,
-            RANK_DIGIT_WIDTH,
-            RANK_DIGIT_HEIGHT,
-        )
+        // Rank OCR is only invoked after live Mulligan input is confirmed, so
+        // every backend uses the lower-left in-game HUD badge crop.
+        val digitRegion = numericRegion
         if (!OcrRuntime.isLegacySelected()) {
-            val recognition = OcrRuntime.recognizeResult(
-                badgeRegion,
-                evidenceTrigger,
-                legacyOcr = { "" },
-                allowEmptyProbeResult = true,
-                roi = "rank-badge",
-            )
-            val rawOcrTexts = listOf(recognition.text)
-            val ocrTexts = rawOcrTexts.map(::normalizeOcrText)
-            val ocrText = ocrTexts.firstOrNull { it.isNotBlank() }.orEmpty()
             val visualTenHint = !java.lang.Boolean.getBoolean("rank.disable.visual.hint") &&
                 looksLikeTwoDigitRank(numericRegion)
-            val rankCandidate = resolveRankCandidate(ocrTexts, visualTenHint, recognition.confidence)
-            val rank = rankCandidate?.rank
-            val confidence = rankCandidate?.confidence
+            // The number-only crop is the primary PaddleX input. Badge artwork
+            // is queried only when the numeric crop cannot produce a rank.
+            val smallProbe = runPaddleXRankProbe(
+                image = digitRegion,
+                bounds = numericRegionBounds,
+                roi = "smallRoi",
+                scale = RANK_SMALL_ROI_SCALE,
+                trigger = evidenceTrigger,
+                visualTenHint = visualTenHint,
+            )
+            val bigProbe = if (smallProbe.rank == null) {
+                runPaddleXRankProbe(
+                    image = badgeRegion,
+                    bounds = badgeRegionBounds,
+                    roi = "bigRoi",
+                    scale = 1,
+                    trigger = evidenceTrigger,
+                    visualTenHint = false,
+                )
+            } else {
+                skippedRankProbe("bigRoi", badgeRegionBounds, scale = 1)
+            }
+            val initialSelection = selectRankProbeResults(bigProbe, smallProbe)
+            // Compact crops remain authoritative. Use the wider numeric crop
+            // only when both compact PaddleX probes are unresolved.
+            val needsTenCorroboration = visualTenHint &&
+                smallProbe.rank == 10 &&
+                smallProbe.normalizedText.trim() == "0" &&
+                (smallProbe.confidence ?: 0.0) < RANK_TEN_CORROBORATION_MIN_CONFIDENCE
+            val expandedProbe = if (
+                initialSelection.unknownReason == "rank-unrecognized-both-roi" ||
+                needsTenCorroboration
+            ) {
+                runPaddleXRankProbe(
+                    image = expandedRegion,
+                    bounds = expandedRegionBounds,
+                    roi = "expandedRoi",
+                    scale = RANK_SMALL_ROI_SCALE,
+                    trigger = evidenceTrigger,
+                    visualTenHint = false,
+                )
+            } else {
+                skippedRankProbe("expandedRoi", expandedRegionBounds, RANK_SMALL_ROI_SCALE)
+            }
+            val selection = selectExpandedRankProbe(
+                initialSelection = initialSelection,
+                smallProbe = smallProbe,
+                expandedProbe = expandedProbe,
+                visualTenHint = visualTenHint,
+            )
+            val rank = selection.rank
+            val selectedProbe = selection.selected
+            val ocrText = selectedProbe?.normalizedText.orEmpty()
+            val rawOcrText = selectedProbe?.rawText.orEmpty()
+            val confidence = selectedProbe?.confidence
             // PaddleX receives the badge-only crop. The visual classifier and
             // OCR therefore observe the same complete badge, and an empty
             // numeric result cannot hide a valid Legendary color signal.
             val tier = detectTierVisual(badgeVisualRegion)
-            val unknownReason = unknownReason(rank, tier, ocrTexts)
+            val resolvedUnknownReason = if (selection.unknownReason == "none") {
+                unknownReason(rank, tier, listOf(ocrText))
+            } else {
+                selection.unknownReason
+            }
             log.info {
                 "RANK_OCR provider=PADDLEX trigger=$evidenceTrigger phase=$evidencePhase " +
-                    "passes=${ocrTexts.size} bounds=$bounds " +
-                    "roi=x${badgeRegionBounds.x},y${badgeRegionBounds.y},w${badgeRegionBounds.width},h${badgeRegionBounds.height} " +
-                    "raw=${rawOcrTexts.joinToString("|") { it.ifBlank { "<empty>" } }} " +
+                    "passes=3 bounds=$bounds " +
+                    "bigRoi=x${bigProbe.bounds.x},y${bigProbe.bounds.y},w${bigProbe.bounds.width},h${bigProbe.bounds.height} " +
+                    "smallRoi=x${smallProbe.bounds.x},y${smallProbe.bounds.y},w${smallProbe.bounds.width},h${smallProbe.bounds.height} " +
+                    "expandedRoi=x${expandedProbe.bounds.x},y${expandedProbe.bounds.y},w${expandedProbe.bounds.width},h${expandedProbe.bounds.height} " +
+                    "selectedRoi=${selection.selectedRoi ?: "NONE"} selectedRank=${rank ?: "UNKNOWN"} " +
+                    "selectedScale=${selectedProbe?.scale ?: "NONE"} " +
+                    "raw=${rawOcrText.ifBlank { "<empty>" }} " +
                     "normalized=${ocrText.ifBlank { "<empty>" }} confidence=${formatConfidence(confidence)} " +
-                    "candidates=${ocrTexts.joinToString("|") { it.ifBlank { "<empty>" } }} " +
+                    "unknownReason=$resolvedUnknownReason " +
                     "tierCandidates=<visual-only> visualTenHint=$visualTenHint " +
-                    "tier=${tier.name} rank=${rank ?: "UNKNOWN"} unknownReason=$unknownReason"
+                    "tier=${tier.name} rank=${rank ?: "UNKNOWN"}"
             }
+            logPaddleXRankProbe(bigProbe, evidenceTrigger, evidencePhase)
+            logPaddleXRankProbe(smallProbe, evidenceTrigger, evidencePhase)
+            logPaddleXRankProbe(expandedProbe, evidenceTrigger, evidencePhase)
             if (saveEvidence) {
                 saveRankEvidence(
                     screen = screen,
                     roiBounds = badgeRegionBounds,
                     provider = "PADDLEX",
-                    rawOcrTexts = rawOcrTexts,
+                    rawOcrTexts = listOf(
+                        "bigRoi=${bigProbe.rawText.ifBlank { "<empty>" }}",
+                        "smallRoi=${smallProbe.rawText.ifBlank { "<empty>" }}",
+                        "expandedRoi=${expandedProbe.rawText.ifBlank { "<empty>" }}",
+                    ),
                     normalizedOcrText = ocrText,
                     numericRank = rank,
                     rank = rank,
                     confidence = confidence,
                     tier = tier,
-                    unknownReason = unknownReason,
+                    unknownReason = resolvedUnknownReason,
                     trigger = evidenceTrigger,
                     phase = evidencePhase,
                 )
             }
-            return Detection(rank, tier, ocrText, confidence, bounds)
+            return Detection(
+                rank = rank,
+                tier = tier,
+                ocrText = ocrText,
+                confidence = confidence,
+                captureBounds = bounds,
+                provider = rankProviderUsed(),
+                capturedAtMs = capturedAtMs,
+                agreementCount = selectedProbe?.candidate?.agreementCount ?: 0,
+            )
         }
         val ocrInputs = listOf(
             // Legacy remains on its established tight numeral window; the
@@ -344,7 +483,7 @@ object CurrentRankDetector {
         } else {
             detectTierVisual(badgeVisualRegion)
         }
-        val digitRegionBounds = rankDigitBoundsForTest(screen.width, screen.height)
+        val digitRegionBounds = numericRegionBounds
         val unknownReason = unknownReason(rank, tier, ocrTexts)
         log.info {
             "RANK_OCR provider=LEGACY trigger=$evidenceTrigger phase=$evidencePhase bounds=$bounds " +
@@ -371,14 +510,102 @@ object CurrentRankDetector {
                 phase = evidencePhase,
             )
         }
-        Detection(rank, tier, ocrText, confidence, bounds)
+        Detection(
+            rank = rank,
+            tier = tier,
+            ocrText = ocrText,
+            confidence = confidence,
+            captureBounds = bounds,
+            provider = rankProviderUsed(),
+            capturedAtMs = capturedAtMs,
+            agreementCount = rankCandidate?.agreementCount ?: 0,
+        )
     }.getOrElse { error ->
         val provider = if (OcrRuntime.isLegacySelected()) "LEGACY" else "PADDLEX"
+        if (OcrRuntime.isCancellation(error)) {
+            log.info {
+                "RANK_OCR_CANCELLED provider=$provider trigger=$evidenceTrigger phase=$evidencePhase " +
+                    "reason=${error.javaClass.simpleName} action=PROPAGATE_CANCELLATION"
+            }
+            throw error
+        }
         log.warn(error) {
             "RANK_OCR_FAILED provider=$provider trigger=$evidenceTrigger phase=$evidencePhase confidence=unavailable " +
                 "unknownReason=${error.javaClass.simpleName}:${error.message ?: "no-message"}"
         }
         null
+    }
+
+    private fun runPaddleXRankProbe(
+        image: BufferedImage,
+        bounds: Rectangle,
+        roi: String,
+        scale: Int,
+        trigger: String,
+        visualTenHint: Boolean,
+    ): RankProbeResult {
+        val input = if (scale == 1) image else RankOcrImagePreprocessor.upscale(image, scale)
+        val providerRoi = when (roi) {
+            "bigRoi" -> "rank-badge"
+            "expandedRoi" -> "rank-badge-expanded"
+            else -> "rank-badge-small"
+        }
+        val description = if (roi == "bigRoi") trigger else "$trigger-$roi"
+        val recognition = OcrRuntime.recognizeResult(
+            input,
+            description,
+            legacyOcr = { "" },
+            allowEmptyProbeResult = true,
+            roi = providerRoi,
+        )
+        val normalized = normalizeOcrText(recognition.text)
+        val candidate = resolveRankCandidate(
+            listOf(normalized),
+            visualTenHint = visualTenHint,
+            nativeConfidence = recognition.confidence,
+        )
+        return RankProbeResult(
+            roi = roi,
+            bounds = bounds,
+            scale = scale,
+            rawText = recognition.text,
+            normalizedText = normalized,
+            candidate = candidate,
+            confidence = recognition.confidence,
+        )
+    }
+
+    private fun rankProviderUsed(): String =
+        if (OcrRuntime.isLegacySelected()) "LEGACY" else OcrRuntime.lastProviderUsed().name
+
+    private fun skippedRankProbe(
+        roi: String,
+        bounds: Rectangle,
+        scale: Int,
+    ): RankProbeResult = RankProbeResult(
+        roi = roi,
+        bounds = bounds,
+        scale = scale,
+        rawText = "<not-run>",
+        normalizedText = "<not-run>",
+        candidate = null,
+        confidence = null,
+        attempted = false,
+    )
+
+    private fun logPaddleXRankProbe(
+        probe: RankProbeResult,
+        trigger: String,
+        phase: String,
+    ) {
+        log.info {
+            "RANK_OCR_PROBE provider=PADDLEX roi=${probe.roi} attempted=${probe.attempted} " +
+                "x=${probe.bounds.x},y=${probe.bounds.y},w=${probe.bounds.width},h=${probe.bounds.height} " +
+                "scale=${probe.scale} raw=${probe.rawText.ifBlank { "<empty>" }} " +
+                "normalized=${probe.normalizedText.ifBlank { "<empty>" }} " +
+                "textBoxes=unavailable confidence=${formatConfidence(probe.confidence)} " +
+                "parsedRank=${probe.rank ?: "UNKNOWN"} trigger=$trigger phase=$phase"
+        }
     }
 
     private fun saveRankEvidence(
@@ -450,16 +677,23 @@ object CurrentRankDetector {
     private fun formatConfidence(confidence: Double?): String =
         confidence?.let { String.format(Locale.ROOT, "%.2f", it) } ?: "unavailable"
 
-    /** Full badge crop used by PaddleX and all visual tier/Legendary checks. */
-    private fun cropRankRegion(image: BufferedImage): BufferedImage {
-        return crop(
-            image,
-            RANK_BADGE_VISUAL_LEFT,
-            RANK_BADGE_VISUAL_TOP,
-            RANK_BADGE_VISUAL_WIDTH,
-            RANK_BADGE_VISUAL_HEIGHT,
-        )
-    }
+    private fun rankBadgeBoundsForPhaseForTest(imageWidth: Int, imageHeight: Int, @Suppress("UNUSED_PARAMETER") phase: String): Rectangle =
+        rankBadgeBoundsForTest(imageWidth, imageHeight)
+
+    private fun rankDigitBoundsForPhaseForTest(imageWidth: Int, imageHeight: Int, @Suppress("UNUSED_PARAMETER") phase: String): Rectangle =
+        rankDigitBoundsForTest(imageWidth, imageHeight)
+
+    internal fun rankBadgeBoundsForScreenPhaseForTest(
+        imageWidth: Int,
+        imageHeight: Int,
+        phase: String,
+    ): Rectangle = rankBadgeBoundsForPhaseForTest(imageWidth, imageHeight, phase)
+
+    internal fun rankDigitBoundsForScreenPhaseForTest(
+        imageWidth: Int,
+        imageHeight: Int,
+        phase: String,
+    ): Rectangle = rankDigitBoundsForPhaseForTest(imageWidth, imageHeight, phase)
 
     internal fun rankBadgeBoundsForTest(imageWidth: Int, imageHeight: Int): Rectangle =
         normalizedBounds(
@@ -510,12 +744,13 @@ object CurrentRankDetector {
      * an arbitrary one-digit OCR result into a lower rank.
      */
     internal fun looksLikeTwoDigitRank(image: BufferedImage): Boolean {
-        val left = (image.width * RANK_VISUAL_LEFT).toInt().coerceIn(0, image.width - 1)
-        val top = (image.height * RANK_VISUAL_TOP).toInt().coerceIn(0, image.height - 1)
-        val right = (image.width * (RANK_VISUAL_LEFT + RANK_VISUAL_WIDTH))
-            .toInt().coerceAtMost(image.width)
-        val bottom = (image.height * (RANK_VISUAL_TOP + RANK_VISUAL_HEIGHT))
-            .toInt().coerceAtMost(image.height)
+        // The input is already the number-only ROI. Scanning another narrow
+        // inner window drops the right-hand zero at the production 45x34 HUD
+        // size, making a real rank 10 look like a single-digit rank 1.
+        val left = 0
+        val top = 0
+        val right = image.width
+        val bottom = image.height
         val occupiedColumns = (left until right).filter { x ->
             var foregroundPixels = 0
             for (y in top until bottom) {
@@ -534,6 +769,74 @@ object CurrentRankDetector {
         if (occupiedColumns.isEmpty()) return false
         val span = occupiedColumns.last() - occupiedColumns.first() + 1
         return span >= RANK_TWO_DIGIT_MIN_SPAN && occupiedColumns.size >= RANK_TWO_DIGIT_MIN_SPAN / 2
+    }
+
+    private fun selectExpandedRankProbe(
+        initialSelection: RankProbeSelection,
+        smallProbe: RankProbeResult,
+        expandedProbe: RankProbeResult,
+        visualTenHint: Boolean,
+    ): RankProbeSelection {
+        if (expandedProbe.rank == null) return initialSelection
+
+        // PaddleX can read the left glyph of a stylized 10 as `1` while the
+        // tight crop reads the right glyph as `0`. Resolve that pair as 10
+        // only with independent two-digit geometry and a strong native score.
+        // Without both signals, remain unknown rather than authorizing rank-1
+        // surrender from an ambiguous frame.
+        if (expandedProbe.rank == 1 && smallProbe.normalizedText.trim() == "0") {
+            val confidentlyCorroboratedTen = visualTenHint &&
+                (expandedProbe.confidence ?: 0.0) >= RANK_TEN_CORROBORATION_MIN_CONFIDENCE
+            return if (confidentlyCorroboratedTen) {
+                RankProbeSelection(
+                    selectedRoi = "expandedRoi",
+                    selected = expandedProbe.copy(
+                        candidate = RankCandidate(
+                            rank = 10,
+                            confidence = expandedProbe.confidence,
+                            agreementCount = 2,
+                        ),
+                    ),
+                    rank = 10,
+                    unknownReason = "none",
+                )
+            } else {
+                RankProbeSelection(
+                    selectedRoi = "expandedRoi",
+                    selected = expandedProbe,
+                    rank = null,
+                    unknownReason = "rank-ten-ambiguous",
+                )
+            }
+        }
+
+        // The tight ROI may already have synthesized rank 10 from a visual
+        // two-glyph hint plus a lone right-hand zero. When that result is
+        // below the PaddleX bar, retain the fail-closed behavior unless the
+        // independent expanded ROI also recognizes the badge with >= 0.90.
+        if (
+            initialSelection.rank == 10 &&
+            visualTenHint &&
+            smallProbe.normalizedText.trim() == "0" &&
+            (smallProbe.confidence ?: 0.0) < RANK_TEN_CORROBORATION_MIN_CONFIDENCE &&
+            expandedProbe.rank == 10 &&
+            (expandedProbe.confidence ?: 0.0) >= RANK_TEN_CORROBORATION_MIN_CONFIDENCE
+        ) {
+            return RankProbeSelection(
+                selectedRoi = "expandedRoi",
+                selected = expandedProbe.copy(
+                    candidate = RankCandidate(
+                        rank = 10,
+                        confidence = expandedProbe.confidence,
+                        agreementCount = 2,
+                    ),
+                ),
+                rank = 10,
+                unknownReason = "none",
+            )
+        }
+
+        return RankProbeSelection("expandedRoi", expandedProbe, expandedProbe.rank, "none")
     }
 
     /**
@@ -736,6 +1039,9 @@ object CurrentRankDetector {
         return image.getSubimage(bounds.x, bounds.y, bounds.width, bounds.height)
     }
 
+    private fun crop(image: BufferedImage, bounds: Rectangle): BufferedImage =
+        image.getSubimage(bounds.x, bounds.y, bounds.width, bounds.height)
+
     private fun normalizedBounds(
         imageWidth: Int,
         imageHeight: Int,
@@ -860,20 +1166,19 @@ object CurrentRankDetector {
         return scaled
     }
 
+    /** Existing Tesseract preprocessing; PaddleX rank crops use Lanczos3 above. */
     private fun scaleForOcr(image: BufferedImage, scale: Int = 2): BufferedImage {
         val width = (image.width * scale).coerceAtLeast(1)
         val height = (image.height * scale).coerceAtLeast(1)
         val scaled = BufferedImage(width, height, BufferedImage.TYPE_INT_RGB)
         val graphics = scaled.createGraphics()
         try {
-            graphics.setRenderingHint(
-                RenderingHints.KEY_INTERPOLATION,
-                RenderingHints.VALUE_INTERPOLATION_BICUBIC,
-            )
+            graphics.setRenderingHint(RenderingHints.KEY_INTERPOLATION, RenderingHints.VALUE_INTERPOLATION_BICUBIC)
             graphics.drawImage(image, 0, 0, width, height, null)
         } finally {
             graphics.dispose()
         }
         return scaled
     }
+
 }

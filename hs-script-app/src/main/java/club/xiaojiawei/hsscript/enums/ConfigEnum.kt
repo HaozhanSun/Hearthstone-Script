@@ -2,8 +2,10 @@ package club.xiaojiawei.hsscript.enums
 
 import ch.qos.logback.classic.Level
 import club.xiaojiawei.hsscript.bean.*
+import club.xiaojiawei.hsscript.status.StrategyDefaultDeckSlotBindings
 import club.xiaojiawei.hsscript.bean.single.repository.CustomRepository
 import club.xiaojiawei.hsscript.bean.single.repository.GiteeRepository
+import club.xiaojiawei.hsscript.status.WorkTimeRuleSlotStrategyNormalizer
 import club.xiaojiawei.hsscript.service.*
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
 import com.fasterxml.jackson.databind.ObjectMapper
@@ -85,7 +87,7 @@ private fun defaultWorkTimeRule(
     )
 
 private fun defaultRandomAllDayWorkTimeRulesOne(): List<WorkTimeRule> =
-    listOf(
+    WorkTimeRuleSlotStrategyNormalizer.normalizeRulesForDefaultPreset(listOf(
         defaultWorkTimeRule("01:29", "02:03"),
         defaultWorkTimeRule("03:18", "03:55"),
         defaultWorkTimeRule("05:07", "05:31"),
@@ -99,7 +101,7 @@ private fun defaultRandomAllDayWorkTimeRulesOne(): List<WorkTimeRule> =
         defaultWorkTimeRule("19:31", "20:09"),
         defaultWorkTimeRule("21:28", "22:02"),
         defaultWorkTimeRule("23:43", "00:17"),
-    )
+    ))
 
 private fun defaultRandomAllDayWorkTimeRulesTwo(): List<WorkTimeRule> =
     listOf(
@@ -116,7 +118,11 @@ private fun defaultRandomAllDayWorkTimeRulesTwo(): List<WorkTimeRule> =
         defaultWorkTimeRule("19:38", "20:11"),
         defaultWorkTimeRule("21:33", "22:09"),
         defaultWorkTimeRule("23:26", "00:01"),
-    )
+    ).also { rules ->
+        WorkTimeRuleSlotStrategyNormalizer.normalize(
+            listOf(WorkTimeRuleSet("预设2", rules, WORK_TIME_RULE_PRESETS_TWO)),
+        )
+    }
 
 enum class ConfigEnum(
     val group: ConfigGroup,
@@ -470,6 +476,14 @@ enum class ConfigEnum(
     DEFAULT_RUN_MODE(group = OTHER_CONFIG_GROUP, defaultValueInitializer = { RunModeEnum.STANDARD.name }),
 
     /**
+     * 策略默认卡组槽位绑定。时间段显式卡组/策略配对仍然优先。
+     */
+    STRATEGY_DEFAULT_DECK_SLOTS(
+        group = STRATEGY_CONFIG_GROUP,
+        defaultValueInitializer = { StrategyDefaultDeckSlotBindings.defaultBindingsJson() },
+    ),
+
+    /**
      * 战网密码
      */
     PLATFORM_PASSWORD(group = INIT_CONFIG_GROUP, defaultValueInitializer = { "" }),
@@ -614,6 +628,11 @@ enum class ConfigEnum(
     FILE_LOG_LEVEL(group = DEV_CONFIG_GROUP, defaultValueInitializer = { Level.INFO.levelStr }),
 
     /**
+     * Opt-in metadata-only process audit for controlled Hearthstone/Blizzard comparisons.
+     */
+    PROCESS_PRIVACY_AUDIT(group = DEV_CONFIG_GROUP, defaultValueInitializer = { FALSE_STR }),
+
+    /**
      * 自动打开游戏数据分析页
      */
     AUTO_OPEN_GAME_ANALYSIS(group = DEV_CONFIG_GROUP, defaultValueInitializer = { FALSE_STR }),
@@ -698,6 +717,12 @@ enum class ConfigEnum(
     PADDLEX_OCR_TIMEOUT_MS(
         group = DEV_CONFIG_GROUP,
         defaultValueInitializer = { "120000" },
+    ),
+
+    /** Global Beta-only switch for additive no-progress and recovery extensions. */
+    BETA_RECOVERY_EXTENSIONS_ENABLED(
+        group = DEV_CONFIG_GROUP,
+        defaultValueInitializer = { FALSE_STR },
     ),
 
     /**

@@ -1,0 +1,11 @@
+source=official-beta-v4.16.918
+capturedAt=2026-12-03T22:02:19-08:00
+capture=debug-20261203-220219-297-screen-recovery-25191684-bfaa-474d-84ac-6dc5aa9c5c1d.png
+visible=CASUAL_VICTORY_PLUS_4_STARS_CLICK_TO_CONTINUE
+continueGrayLightRatio=0.039549741405536964
+bannerLowSaturationRatio=0.4269680936347603
+bannerWarmRatio=0.4597562930896264
+centerDarkRatio=0.3904802836574621
+expectedScreen=RESULT
+expectedRankProgress=false
+expectedContinueVisible=true

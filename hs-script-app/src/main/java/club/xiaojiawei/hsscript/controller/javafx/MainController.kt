@@ -11,21 +11,37 @@ import club.xiaojiawei.hsscript.appender.ExtraLogAppender
 import club.xiaojiawei.hsscript.bean.DownloaderParam
 import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.bean.single.WarEx.resetStatistics
+import club.xiaojiawei.hsscript.core.Core
 import club.xiaojiawei.hsscript.component.ConfigCheckBox
+import club.xiaojiawei.hsscript.component.UrlLabel
 import club.xiaojiawei.hsscript.component.WorkTimeItem
+import club.xiaojiawei.hsscript.controller.javafx.settings.SettingsController
 import club.xiaojiawei.hsscript.controller.javafx.view.MainView
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.WindowEnum
 import club.xiaojiawei.hsscript.listener.VersionListener
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscript.status.BetaSelectorRuntimeSelectionApplyPolicy
+import club.xiaojiawei.hsscript.status.LifecycleTrace
 import club.xiaojiawei.hsscript.status.DebugRunController
 import club.xiaojiawei.hsscript.status.DebugRunLease
+import club.xiaojiawei.hsscript.status.ManualStartRecoveryPolicy
 import club.xiaojiawei.hsscript.status.PauseStatus
+import club.xiaojiawei.hsscript.status.ScreenStateRecovery
+import club.xiaojiawei.hsscript.status.RuntimeSelectionSnapshot
+import club.xiaojiawei.hsscript.status.RuntimeSelectionState
+import club.xiaojiawei.hsscript.status.RuntimeSelectionUiContract
+import club.xiaojiawei.hsscript.status.StrategyDefaultDeckSlotBindings
 import club.xiaojiawei.hsscript.status.WorkTimeStatus
+import club.xiaojiawei.hsscript.statistics.DailySummaryService
+import club.xiaojiawei.hsscript.statistics.DailySummary
+import club.xiaojiawei.hsscript.utils.ConfigExUtil
+import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.utils.ConfigUtil.getString
 import club.xiaojiawei.hsscript.utils.ConfigUtil.putString
 import club.xiaojiawei.hsscript.utils.FXUtil
+import club.xiaojiawei.hsscript.utils.GameUtil
 import club.xiaojiawei.hsscript.utils.SystemUtil.copyToClipboard
 import club.xiaojiawei.hsscript.utils.UiLogFormatter
 import club.xiaojiawei.hsscript.utils.WindowUtil
@@ -42,6 +58,8 @@ import club.xiaojiawei.hsscriptstrategysdk.DeckStrategy
 import javafx.animation.RotateTransition
 import javafx.animation.Timeline
 import javafx.application.Platform
+import javafx.beans.property.SimpleStringProperty
+import javafx.beans.value.ChangeListener
 import javafx.beans.value.ObservableValue
 import javafx.collections.SetChangeListener
 import javafx.event.ActionEvent
@@ -57,8 +75,11 @@ import javafx.scene.control.Tooltip
 import javafx.scene.input.MouseButton
 import javafx.scene.input.MouseEvent
 import javafx.scene.layout.AnchorPane
+import javafx.scene.layout.HBox
 import javafx.scene.layout.Region
 import javafx.scene.layout.VBox
+import javafx.geometry.Pos
+import javafx.scene.layout.Priority
 import javafx.stage.Popup
 import javafx.util.Duration
 import javafx.util.StringConverter
@@ -74,6 +95,149 @@ private const val LOG_CONTENT_PADDING = 10.0
 
 class MainController : MainView() {
 
+    /** Called by the Beta-only diagnostics IPC on the JavaFX thread. */
+    fun showLogPanelFromCommand() {
+        accordion.expandedPane = titledPaneLog
+    }
+
+    /** Beta control IPC uses these same controller-owned mutations as the UI. */
+    internal fun betaControlShowLog(): Boolean {
+        showLogPanelFromCommand()
+        return true
+    }
+
+    internal fun betaControlHideLog(): Boolean {
+        // Keep the main control pane visible when the log is hidden.  Leaving
+        // every Accordion pane collapsed makes the window body blank and hides
+        // the footer/version text that is owned by the control pane.
+        accordion.expandedPane = titledPaneControl
+        return accordion.expandedPane === titledPaneControl
+    }
+
+    internal fun betaControlOpenSettings(): Boolean = runCatching {
+        openSettings()
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenSettingsTab(tab: String): Boolean = runCatching {
+        val window = WindowEnum.valueOf(tab)
+        openSettings()
+        val settings = WindowUtil.getController(WindowEnum.SETTINGS) as? SettingsController
+            ?: return@runCatching false
+        settings.showTab(window) && settings.selectedTabWindow() == window
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenStatistics(): Boolean = runCatching {
+        WindowUtil.showStage(WindowEnum.STATISTICS, rootPane.scene.window)
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenTimeSettings(): Boolean = runCatching {
+        editWorkTime()
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlSelect(mode: RunModeEnum, strategyId: String, deckSlot: Int? = null): Boolean {
+        if (deckSlot != null &&
+            deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT
+        ) return false
+        val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
+        val previousMode = DeckStrategyManager.currentRunModeProperty.get()
+        val previousStrategy = DeckStrategyManager.currentDeckStrategyProperty.get()
+        val previousDefaultMode = ConfigUtil.getString(ConfigEnum.DEFAULT_RUN_MODE)
+        val previousRunModes = strategy.runModes.copyOf()
+        return runCatching {
+            BetaSelectorRuntimeSelectionApplyPolicy.prioritizeMode(strategy.runModes, mode)
+            DeckStrategyManager.currentRunMode = mode
+            DeckStrategyManager.currentDeckStrategy = strategy
+            ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, mode.name, true)
+            runModeBox.value = mode
+            deckStrategyBox.items.setAll(runModeMap[mode].orEmpty().sortedBy { it.id() })
+            deckStrategyBox.value = strategy
+            if (deckSlot != null) {
+                StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
+                check(StrategyDefaultDeckSlotBindings.deckSlotForStrategy(strategy.id()) == deckSlot) {
+                    "deck-slot-binding-not-stored"
+                }
+            }
+            updateDefaultDeckSlotView(strategy)
+            DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-select")
+            true
+        }.getOrElse {
+            previousRunModes.copyInto(strategy.runModes)
+            runCatching { DeckStrategyManager.currentDeckStrategy = previousStrategy }
+            runCatching { DeckStrategyManager.currentRunMode = previousMode }
+            runCatching { ConfigUtil.putString(ConfigEnum.DEFAULT_RUN_MODE, previousDefaultMode, true) }
+            false
+        }
+    }
+
+    internal fun betaControlSaveDefaultDeck(strategyId: String, deckSlot: Int): Boolean {
+        val strategy = DeckStrategyManager.deckStrategies.firstOrNull { it.id() == strategyId } ?: return false
+        if (deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT) return false
+        StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
+        if (StrategyDefaultDeckSlotBindings.deckSlotForStrategy(strategy.id()) != deckSlot) return false
+        DeckStrategyManager.refreshRuntimeSelectionSnapshot("beta-control-default-deck-slot")
+        // Only mirror into the slot box when the saved strategy is the one
+        // currently shown; otherwise the box keeps the current strategy view.
+        if (DeckStrategyManager.currentDeckStrategyProperty.get()?.id() == strategy.id()) {
+            defaultDeckSlotBox.value = deckSlot
+            updateDefaultDeckSlotView(strategy)
+        }
+        return true
+    }
+
+    /** RESUME mirrors the UI Start toggle; policy already required paused. */
+    internal fun betaControlResume(): Boolean {
+        if (!PauseStatus.isPause) return false
+        return requestStart("beta-control-resume")
+    }
+
+    /** Async dispatch only: never downloads a release, never executes one. */
+    internal fun betaControlCheckUpdate(): Boolean = VersionListener.checkVersionAsync()
+
+    /** Counters only: live counters plus today's summary; records stay intact. */
+    internal fun betaControlResetStatistics(): Boolean = runCatching {
+        resetStatistics()
+        DailySummaryService.clearToday()
+        refreshStatisticsViews()
+        WarEx.warCount == 0 && WarEx.playedCount == 0 && DailySummaryService.current().totalGames == 0
+    }.getOrDefault(false)
+
+    internal fun betaControlOpenVersion(): Boolean = runCatching {
+        WindowUtil.showStage(WindowEnum.VERSION_MSG, rootPane.scene.window)
+        true
+    }.getOrDefault(false)
+
+    internal fun betaControlClearLog(): Boolean {
+        logVBox.children.clear()
+        return logVBox.children.isEmpty()
+    }
+
+    internal fun betaControlSetAutoStart(enabled: Boolean): Boolean {
+        ConfigUtil.putBoolean(ConfigEnum.START_ON_OPEN, enabled, true)
+        return ConfigUtil.getBoolean(ConfigEnum.START_ON_OPEN) == enabled
+    }
+
+    internal fun betaControlSetSchedulePriority(enabled: Boolean): Boolean {
+        ConfigUtil.putBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY, enabled, true)
+        return ConfigUtil.getBoolean(ConfigEnum.WORK_TIME_RULE_HIGH_PRIORITY) == enabled
+    }
+
+    internal fun betaControlSetDebugRun(enabled: Boolean, minutes: Int?): Boolean {
+        if (enabled) {
+            val duration = (minutes ?: return false).toLong() * 60_000L
+            val active = DebugRunController.enable("beta-control", duration).state == DebugRunLease.State.ACTIVE
+            debugRunModeCheckBox.isSelected = active
+            updateDebugRunStatus()
+            return active
+        }
+        DebugRunController.disable("beta-control")
+        debugRunModeCheckBox.isSelected = false
+        updateDebugRunStatus()
+        return DebugRunController.snapshot().state != DebugRunLease.State.ACTIVE
+    }
+
     @FXML
     private lateinit var debugRunModeCheckBox: ConfigCheckBox
 
@@ -83,20 +247,34 @@ class MainController : MainView() {
     private val uiLogTimeFormatter = DateTimeFormatter.ofPattern("HH:mm:ss")
     private var isNotHoverLog = true
 
+    private val displayedTotalGameCount = SimpleStringProperty("0")
+    private val displayedPlayedGameCount = SimpleStringProperty("0")
+    private val displayedWinningPercentage = SimpleStringProperty("?")
+    private val displayedGameTime = SimpleStringProperty("0")
+    private val displayedExperience = SimpleStringProperty("0")
+    private val displayedExperiencePerMinute = SimpleStringProperty("—")
+
     private val runModeMap: MutableMap<RunModeEnum, MutableList<DeckStrategy>> = EnumMap(RunModeEnum::class.java)
 
     private val workTimeChangeId = "main-ui"
 
     private var initDate = LocalDate.now()
+    private var applyingRuntimeSnapshot = false
 
     override fun initialize(
         url: URL?,
         resourceBundle: ResourceBundle?,
     ) {
-        versionText.text = formatVersionText(VersionListener.currentRelease.tagName, BuildInfo.RELEASE_CHANNEL_LABEL)
-        DebugRunController.resetAfterRestart()
-        debugRunModeCheckBox.isSelected = DebugRunController.isActive()
+        versionText.text = formatVersionText(
+            version = BuildInfo.VERSION,
+            channelLabel = BuildInfo.RELEASE_CHANNEL_LABEL,
+            buildTimestampPacific = BuildInfo.BUILD_TIMESTAMP_PACIFIC,
+        )
+        val startupDebugRun = DebugRunController.enableDefaultAfterRestart()
+        debugRunModeCheckBox.isSelected = startupDebugRun.state == DebugRunLease.State.ACTIVE
         updateDebugRunStatus()
+        bindStatisticsViews()
+        refreshStatisticsViews()
         addListener()
         initModeAndDeck()
         reloadWorkTime()
@@ -118,10 +296,36 @@ class MainController : MainView() {
         }
     }
 
+    private fun bindStatisticsViews() {
+        totalGameCount.textProperty().bind(displayedTotalGameCount)
+        playedGameCount.textProperty().bind(displayedPlayedGameCount)
+        winningPercentage.textProperty().bind(displayedWinningPercentage)
+        gameTime.textProperty().bind(displayedGameTime)
+        exp.textProperty().bind(displayedExperience)
+        expPerMinute.textProperty().bind(displayedExperiencePerMinute)
+        logTotalGameCount.textProperty().bind(displayedTotalGameCount)
+        logPlayedGameCount.textProperty().bind(displayedPlayedGameCount)
+        logWinningPercentage.textProperty().bind(displayedWinningPercentage)
+        logGameTime.textProperty().bind(displayedGameTime)
+        logExp.textProperty().bind(displayedExperience)
+        logExpPerMinute.textProperty().bind(displayedExperiencePerMinute)
+    }
+
+    private fun refreshStatisticsViews(daily: DailySummary = DailySummaryService.current()) {
+        val snapshot = MainStatisticsSnapshot.from(daily)
+        displayedTotalGameCount.set(snapshot.totalGameCount)
+        displayedPlayedGameCount.set(snapshot.playedGameCount)
+        displayedWinningPercentage.set(snapshot.winningPercentage)
+        displayedGameTime.set(snapshot.gameTime)
+        displayedExperience.set(snapshot.experience)
+        displayedExperiencePerMinute.set(snapshot.experiencePerMinute)
+    }
+
     @FXML
     protected fun toggleDebugRun() {
         if (debugRunModeCheckBox.isSelected) {
-            DebugRunController.enable("ui-toggle-on")
+            val snapshot = DebugRunController.enable("ui-toggle-on")
+            debugRunModeCheckBox.isSelected = snapshot.state == DebugRunLease.State.ACTIVE
         } else {
             DebugRunController.disable("ui-toggle-off")
         }
@@ -131,7 +335,8 @@ class MainController : MainView() {
     private fun updateDebugRunStatus() {
         if (!::debugRunStatus.isInitialized) return
         val snapshot = DebugRunController.snapshot()
-        debugRunStatus.text = when (snapshot.state) {
+        val refusal = DebugRunController.hardCapRefusalReason()
+        debugRunStatus.text = refusal?.let { "REFUSED · $it" } ?: when (snapshot.state) {
             DebugRunLease.State.DISABLED -> "DISABLED"
             DebugRunLease.State.ACTIVE -> "ACTIVE · ${formatDebugRunRemaining(snapshot.remainingMillis)}"
             DebugRunLease.State.EXPIRED -> "EXPIRED"
@@ -147,6 +352,7 @@ class MainController : MainView() {
      * 初始化模式和卡组
      */
     private fun initModeAndDeck() {
+        defaultDeckSlotBox.items.setAll((StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT).toList())
         runModeBox.converter =
             object : StringConverter<RunModeEnum?>() {
                 override fun toString(runModeEnum: RunModeEnum?): String? = runModeEnum?.comment ?: ""
@@ -167,6 +373,7 @@ class MainController : MainView() {
         runModeBox.selectionModel
             .selectedItemProperty()
             .addListener { observable: ObservableValue<out RunModeEnum?>?, oldValue: RunModeEnum?, newValue: RunModeEnum? ->
+                if (applyingRuntimeSnapshot) return@addListener
                 val deckStrategies = if (newValue == null) null else runModeMap[newValue]
                 deckStrategies?.let {
                     deckStrategyBox.items.setAll(deckStrategies.sortedBy { it.id() })
@@ -181,6 +388,7 @@ class MainController : MainView() {
         deckStrategyBox.selectionModel
             .selectedItemProperty()
             .addListener { observable: ObservableValue<out DeckStrategy?>?, oldValue: DeckStrategy?, newValue: DeckStrategy? ->
+                if (applyingRuntimeSnapshot) return@addListener
                 if (newValue == null) {
                     runModeMap[runModeBox.selectionModel.selectedItem]?.find { it == oldValue }?.let {
                         deckStrategyBox.selectionModel.select(oldValue)
@@ -198,6 +406,7 @@ class MainController : MainView() {
                     }
                 }
                 DeckStrategyManager.currentDeckStrategy = newValue
+                updateDefaultDeckSlotView(newValue)
             }
 
         val defaultDeckId = getString(ConfigEnum.DEFAULT_DECK_STRATEGY)
@@ -223,6 +432,7 @@ class MainController : MainView() {
                     defaultRunModeEnum,
                 ) { deckStrategy.runModes[0] }
             deckStrategyBox.value = deckStrategy
+            updateDefaultDeckSlotView(deckStrategy)
             val deckCode = deckStrategy.deckCode()
             if (!deckCode.isEmpty()) {
                 log.info { "当前卡组代码↓" }
@@ -235,12 +445,92 @@ class MainController : MainView() {
                 deck: DeckStrategy?,
                 t1: DeckStrategy?,
             ->
-            if (t1 != null) {
+            if (t1 != null && DeckStrategyManager.currentRuntimeSelectionSnapshot().state == RuntimeSelectionState.USER_DEFAULT) {
                 t1.runModes
                 runModeBox.value = t1.runModes[0]
                 deckStrategyBox.value = t1
             }
         }
+        DeckStrategyManager.runtimeSelectionSnapshotProperty.addListener { _, _, snapshot ->
+            runUI { applyRuntimeSnapshot(snapshot) }
+        }
+        applyRuntimeSnapshot(DeckStrategyManager.currentRuntimeSelectionSnapshot())
+    }
+
+    private fun applyRuntimeSnapshot(snapshot: RuntimeSelectionSnapshot) {
+        if (!RuntimeSelectionUiContract.isCurrentSnapshot(
+                snapshot,
+                DeckStrategyManager.currentRuntimeSelectionSnapshot(),
+            )
+        ) return
+        applyingRuntimeSnapshot = true
+        try {
+            runModeBox.styleClass.remove(RuntimeSelectionUiContract.SCHEDULE_COMBO_STYLE)
+            deckStrategyBox.styleClass.remove(RuntimeSelectionUiContract.SCHEDULE_COMBO_STYLE)
+            if (snapshot.fromSchedule) {
+                runModeBox.styleClass.add(RuntimeSelectionUiContract.SCHEDULE_COMBO_STYLE)
+                deckStrategyBox.styleClass.add(RuntimeSelectionUiContract.SCHEDULE_COMBO_STYLE)
+            }
+            val prompt = RuntimeSelectionUiContract.promptText(snapshot)
+            runModeBox.promptText = prompt
+            deckStrategyBox.promptText = prompt
+            val mode = snapshot.runMode
+            if (mode == null) {
+                runModeBox.value = null
+                deckStrategyBox.items.clear()
+                deckStrategyBox.value = null
+                return
+            }
+            if (!runModeBox.items.contains(mode)) {
+                runModeBox.items.add(mode)
+            }
+            runModeBox.value = mode
+            val strategies = runModeMap[mode].orEmpty().sortedBy { it.id() }
+            deckStrategyBox.items.setAll(strategies)
+            deckStrategyBox.value = snapshot.strategyId?.let { strategyId -> strategies.find { it.id() == strategyId } }
+            if (snapshot.strategyId != null && deckStrategyBox.value == null) {
+                deckStrategyBox.promptText = "策略未加载"
+            }
+            updateDefaultDeckSlotView(deckStrategyBox.value)
+        } finally {
+            applyingRuntimeSnapshot = false
+        }
+        reloadWorkTime(workTimeChangeId)
+    }
+
+    private fun updateDefaultDeckSlotView(strategy: DeckStrategy?) {
+        val enabled = strategy != null
+        defaultDeckSlotBox.isDisable = !enabled
+        saveDefaultDeckSlotBtn.isDisable = !enabled
+        if (!enabled) {
+            defaultDeckSlotBox.value = null
+            return
+        }
+        val choice = StrategyDefaultDeckSlotBindings.chooseDeckSlots(
+            rule = null,
+            strategyId = strategy.id(),
+            globalDeckSlots = ConfigExUtil.getChooseDeckPos(),
+        )
+        defaultDeckSlotBox.value = choice.deckSlots.firstOrNull()
+    }
+
+    @FXML
+    protected fun saveDefaultDeckSlotBinding() {
+        val strategy = deckStrategyBox.value
+        if (strategy == null) {
+            notificationManger.showInfo("请先选择策略", 2)
+            return
+        }
+        val deckSlot = defaultDeckSlotBox.value
+        if (deckSlot == null || deckSlot !in StrategyDefaultDeckSlotBindings.MIN_DECK_SLOT..StrategyDefaultDeckSlotBindings.MAX_DECK_SLOT) {
+            notificationManger.showInfo("请选择1-9号卡组槽位", 2)
+            return
+        }
+        StrategyDefaultDeckSlotBindings.storeBinding(strategy.id(), deckSlot)
+        DeckStrategyManager.refreshRuntimeSelectionSnapshot("default-deck-slot-saved")
+        updateDefaultDeckSlotView(strategy)
+        notificationManger.showSuccess("已保存默认槽位：${strategy.name()} -> $deckSlot", 2)
+        log.info { "STRATEGY_DEFAULT_DECK_SLOT_SAVED strategy=${strategy.id()} name=${strategy.name()} deckSlot=$deckSlot" }
     }
 
     fun reloadRunMode() {
@@ -295,7 +585,31 @@ class MainController : MainView() {
                 label.text = "$message，查看脚本日志获取详细错误信息"
                 label.styleClass.add("errorLog")
             }
-            list.add(label)
+            val screenshotTarget = UiLogFormatter.fileTarget(rawMessage)
+            if (screenshotTarget == null) {
+                list.add(label)
+            } else {
+                // Standalone log labels are width-bound. Unbind this one before
+                // placing it beside the link so the link remains visible.
+                label.prefWidthProperty().unbind()
+                label.prefWidth = Region.USE_COMPUTED_SIZE
+                val screenshotLink = UrlLabel().apply {
+                    text = "打开截图"
+                    file = screenshotTarget
+                    isFocusTraversable = false
+                    styleClass.add("logScreenshotLink")
+                    tooltip = Tooltip("打开截图文件")
+                }
+                val row = HBox(4.0, label, screenshotLink).apply {
+                    alignment = Pos.CENTER_LEFT
+                    maxWidth = Double.MAX_VALUE
+                    styleClass.add("logEntry")
+                }
+                label.maxWidth = Double.MAX_VALUE
+                HBox.setHgrow(label, Priority.ALWAYS)
+                bindLogWidth(row)
+                list.add(row)
+            }
         }
     }
 
@@ -364,24 +678,18 @@ class MainController : MainView() {
             }
         }
 
-        //        游戏局数监听
-        WarEx.warCountProperty.addListener { _, _, _ ->
-            // WarEx is updated by the Power.log listener pool.  Every
-            // control mutation must be marshalled to the JavaFX event
-            // thread; otherwise a game-end update throws from the listener
-            // pool and can make the script appear to close by itself.
-            runUI {
-                gameCount.text = WarEx.warCount.toString()
-                winningPercentage.text = (
-                        String.format(
-                            "%.1f",
-                            WarEx.winCount.toDouble() / WarEx.warCount * 100.0,
-                        ) + "%"
-                        )
-                gameTime.text = formatTime(WarEx.hangingTime)
-                exp.text = WarEx.hangingEXP.toString()
-            }
+        // WarEx is updated by the Power.log listener pool. Every telemetry
+        // mutation must be marshalled to the JavaFX event thread so both panes
+        // always show the same played-game values.
+        val refreshStatistics = ChangeListener<Number> { _, _, _ ->
+            runUI { refreshStatisticsViews() }
         }
+        WarEx.effectiveGameCountProperty.addListener(refreshStatistics)
+        WarEx.playedCountProperty.addListener(refreshStatistics)
+        WarEx.playedWinCountProperty.addListener(refreshStatistics)
+        WarEx.hangingTimeProperty.addListener(refreshStatistics)
+        WarEx.hangingEXPProperty.addListener(refreshStatistics)
+        DailySummaryService.addListener { daily -> runUI { refreshStatisticsViews(daily) } }
         DeckStrategyManager.deckStrategies.addListener(
             SetChangeListener { _: SetChangeListener.Change<out DeckStrategy?>? ->
                 runUI { reloadRunMode() }
@@ -470,8 +778,8 @@ class MainController : MainView() {
             val workTimeRuleSet = WorkTimeStatus.nowWorkTimeRuleSet() ?: return@runUI
             val timeRules = workTimeRuleSet.getTimeRules()
             workTimeRuleSetId.text = workTimeRuleSet.getName()
-            for (rule in timeRules) {
-                workTimePane.children.add(WorkTimeItem(rule, workTimeChangeId))
+            for ((ruleIndex, rule) in timeRules.withIndex()) {
+                workTimePane.children.add(WorkTimeItem(rule, workTimeChangeId, workTimeRuleSet.id, ruleIndex))
             }
         }
     }
@@ -543,15 +851,13 @@ class MainController : MainView() {
             Modal(
                 rootPane,
                 null,
-                "重置统计数据？",
+                "重置今日统计数据？",
                 {
                     Platform.runLater {
                         resetStatistics()
-                        gameCount.text = "0"
-                        winningPercentage.text = "?"
-                        gameTime.text = "0"
-                        exp.text = "0"
-                        notificationManger.showSuccess("统计数据已重置", 2)
+                        DailySummaryService.clearToday()
+                        refreshStatisticsViews()
+                        notificationManger.showSuccess("今日统计数据已重置", 2)
                     }
                 },
                 {},
@@ -592,19 +898,110 @@ class MainController : MainView() {
 
     @FXML
     protected fun start() {
-        log.info { "手动开始" }
+        requestStart("main-ui")
+    }
+
+    /**
+     * Beta's manual-test IPC is allowed to request the same Start toggle only
+     * after its selector lease has passed the command policy. It must enter
+     * this method on the FX thread; the normal submitExtra/Start policy path
+     * remains the single owner of pause, schedule, and Core.start behavior.
+     */
+    internal fun requestStartFromBetaManualTest(): Boolean = requestStart("beta-selector-manual-test")
+
+    private fun requestStart(source: String): Boolean {
+        log.info { "手动开始 START_REQUEST source=$source" }
         submitExtra {
-            PauseStatus.setPauseReturn(false).isTrue {
-                runUI {
-                    pauseToggleGroup.selectToggle(pauseButton)
+            if (PauseStatus.isPause) {
+                val sessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart()
+                val activeGame = sessionReady && (WarEx.inWar || GameUtil.isTerminalGameState())
+                val activeMatchmaking = LifecycleTrace.hasRecentActiveMatchmakingScreen() ||
+                    LifecycleTrace.hasRecentMatchmakingInputIntent()
+                // The explicit click creates a fresh bounded startup window
+                // when Test Run has expired. The pause listener owns the one
+                // Core.start dispatch after this gate, avoiding a duplicate.
+                val scheduleAllowsStart = WorkTimeListener.requestStart()
+                val decision = ManualStartRecoveryPolicy.evaluate(
+                    scheduleAllowsStart = scheduleAllowsStart,
+                    working = WorkTimeListener.working,
+                    currentGameSessionReady = sessionReady,
+                    debugRunExpired = DebugRunController.snapshot().state == DebugRunLease.State.EXPIRED,
+                    activeGameOrMatchmaking = activeGame || activeMatchmaking,
+                )
+                if (decision == ManualStartRecoveryPolicy.Decision.BLOCK_OUTSIDE_ALLOWED_WINDOW) {
+                    log.warn {
+                        "START_REQUEST_BLOCKED source=$source reason=outside-schedule-and-startup-window " +
+                            "activeGame=$activeGame activeMatchmaking=$activeMatchmaking " +
+                            "debugRun=${DebugRunController.snapshot().state}"
+                    }
+                    club.xiaojiawei.hsscript.utils.SystemUtil.notice(
+                        "Start was not dispatched because the schedule and bounded startup window are closed. The expired Test Run was not extended.",
+                    )
+                    return@submitExtra
                 }
+                log.info {
+                    "START_REQUEST_ACCEPTED source=$source decision=$decision " +
+                        "paused=true currentSessionReady=$sessionReady activeGame=$activeGame " +
+                        "activeMatchmaking=$activeMatchmaking debugRun=${DebugRunController.snapshot().state} " +
+                        "startupWindowMinutes=${ConfigUtil.getInt(ConfigEnum.STARTUP_RUN_WINDOW_MINUTES)} " +
+                        "dispatch=pause-listener-single"
+                }
+                if (DebugRunController.snapshot().state == DebugRunLease.State.EXPIRED &&
+                    !activeGame && !activeMatchmaking
+                ) {
+                    club.xiaojiawei.hsscript.utils.SystemUtil.notice(
+                        "Test Run expired. Your Start click opened a fresh bounded startup window; Hearthstone startup is being retried.",
+                    )
+                }
+                PauseStatus.setPauseReturn(false)
+                return@submitExtra
+            }
+            val scheduleAllowsStart = WorkTimeListener.requestStart()
+            val decision = ManualStartRecoveryPolicy.evaluate(
+                scheduleAllowsStart = scheduleAllowsStart,
+                working = WorkTimeListener.working,
+                currentGameSessionReady = ScreenStateRecovery.isCurrentGameSessionReadyForStart(),
+                debugRunExpired = DebugRunController.snapshot().state == DebugRunLease.State.EXPIRED,
+                activeGameOrMatchmaking = (ScreenStateRecovery.isCurrentGameSessionReadyForStart() &&
+                    (WarEx.inWar || GameUtil.isTerminalGameState())) ||
+                    LifecycleTrace.hasRecentActiveMatchmakingScreen() || LifecycleTrace.hasRecentMatchmakingInputIntent(),
+            )
+            if (decision == ManualStartRecoveryPolicy.Decision.BLOCK_OUTSIDE_ALLOWED_WINDOW) {
+                log.warn {
+                    "START_REQUEST_BLOCKED source=$source reason=outside-schedule-and-startup-window " +
+                        "debugRun=${DebugRunController.snapshot().state}"
+                }
+                WorkTimeListener.cannotWorkLog()
+                club.xiaojiawei.hsscript.utils.SystemUtil.notice(
+                    "The schedule and startup run window are closed. Start was not dispatched; the expired Test Run was not extended.",
+                )
+                return@submitExtra
+            }
+            log.info {
+                "START_REQUEST_ACCEPTED source=$source decision=$decision " +
+                    "working=${WorkTimeListener.working} " +
+                    "currentSessionReady=${ScreenStateRecovery.isCurrentGameSessionReadyForStart()} " +
+                    "debugRun=${DebugRunController.snapshot().state}"
+            }
+            if (!Core.start(force = true)) {
+                club.xiaojiawei.hsscript.utils.SystemUtil.notice(
+                    "Start could not rearm the application because the startup chain is already busy. Wait briefly, then click Start again.",
+                )
             }
         }
+        return true
     }
 
     @FXML
     protected fun pause() {
-        log.info { "手动暂停" }
+        requestPause("main-ui")
+    }
+
+    /** Uses the same pause path as the normal main-window Pause toggle. */
+    internal fun requestPauseFromBetaManualTest(): Boolean = requestPause("beta-selector-manual-test")
+
+    private fun requestPause(source: String): Boolean {
+        log.info { "手动暂停 source=$source" }
         submitExtra {
             PauseStatus.setPauseReturn(true).isFalse {
                 runUI {
@@ -612,6 +1009,7 @@ class MainController : MainView() {
                 }
             }
         }
+        return true
     }
 
     @FXML
@@ -619,32 +1017,14 @@ class MainController : MainView() {
         WindowUtil.showStage(WindowEnum.TIME_SETTINGS)
     }
 
-    companion object {
-        private fun formatTime(time: Int): String {
-            val timeStr =
-                if (time == 0) {
-                    String.format("%d", time)
-                } else if (time < 60) {
-                    String.format("%dm", time)
-                } else if (time < 1440) {
-                    if (time % 60 == 0) {
-                        String.format("%dh", time / 60)
-                    } else {
-                        String.format("%dh%dm", time / 60, time % 60)
-                    }
-                } else {
-                    if (time % 1440 == 0) {
-                        String.format("%dd", time / 1440)
-                    } else {
-                        String.format("%dd%dh", time / 1440, time % 1440 / 60)
-                    }
-                }
-            return timeStr
-        }
-    }
-
     fun getNotificationManagerInstance(): NotificationManager<Any> = notificationManger
 }
 
-internal fun formatVersionText(version: String, channelLabel: String): String =
-    "当前版本：$version · 渠道：$channelLabel"
+internal fun formatVersionText(
+    version: String,
+    channelLabel: String,
+    buildTimestampPacific: String,
+): String {
+    val displayedTimestamp = buildTimestampPacific.trim().ifBlank { "UNKNOWN" }
+    return "当前版本：$version · 渠道：$channelLabel\n构建时间（Pacific）：$displayedTimestamp"
+}

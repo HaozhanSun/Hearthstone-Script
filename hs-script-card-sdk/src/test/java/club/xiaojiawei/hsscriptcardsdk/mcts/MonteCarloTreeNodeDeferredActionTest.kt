@@ -11,10 +11,52 @@ import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardRaceEnum
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import kotlin.test.Test
+import kotlin.test.assertEquals
 import kotlin.test.assertFalse
 import kotlin.test.assertTrue
 
 class MonteCarloTreeNodeDeferredActionTest {
+
+    @Test
+    fun `root scan records model-specific card deferral reason`() {
+        val war = War()
+        val me = Player(playerId = "me", war = war)
+        val rival = Player(playerId = "rival", war = war)
+        war.me = me
+        war.rival = rival
+        war.player1 = me
+        war.player2 = rival
+        war.currentPlayer = me
+        war.isMyTurn = true
+        me.resources = 4
+        war.addCard(card("YOD_032"), me.handArea)
+
+        val model = object : MctsDecisionModel {
+            override fun shouldDefer(card: Card, war: War): Boolean = card.cardId == "YOD_032"
+
+            override fun cardDeferralReason(card: Card, war: War): String? =
+                if (card.cardId == "YOD_032") "test-card-deferral" else null
+        }
+        val node = MonteCarloTreeNode(
+            war,
+            InitAction,
+            MCTSArg(
+                endMillisTime = Long.MAX_VALUE,
+                turnCount = 1,
+                turnFactor = 0.5,
+                countPerTurn = 1,
+                scoreCalculator = { 0.0 },
+                enableMultiThread = false,
+                decisionModel = model,
+                experimentalSearch = true,
+            ),
+        )
+
+        val scan = node.rootActionScan.single {
+            it["cardId"] == "YOD_032" && it["outcome"] == "FILTERED"
+        }
+        assertEquals("test-card-deferral", scan["reason"])
+    }
 
     @Test
     fun `deferred timing action remains available when every other action is deferred`() {

@@ -47,9 +47,24 @@ object GameTurnPhaseStrategy : AbstractPhaseStrategy() {
                     E2ETrace.markOurTurnSeen()
                     cancelAllTask()
                     war.isMyTurn = true
-                    if (SurrenderPolicy.evaluateTurnStart(war) != null) {
-                        GameUtil.surrender()
+                    val turnStartSurrender = SurrenderPolicy.evaluateTurnStart(war)
+                    if (SurrenderPolicy.mandatoryRankSurrenderPending()) {
+                        log.warn {
+                            "TURN_START_ACTIONS_DEFERRED reason=mandatory-rank-surrender-pending " +
+                                "ordinaryInput=false phaseAdvance=false action=WAIT"
+                        }
                         return false
+                    }
+                    if (turnStartSurrender != null) {
+                        if (GameUtil.surrender(reason = turnStartSurrender.reason)) return false
+                        if (GameUtil.isTerminalGameState() || !SurrenderPolicy.currentRankContinueAuthorized()) {
+                            log.info {
+                                "TURN_START_ACTIONS_DEFERRED reason=" +
+                                    "${if (GameUtil.isTerminalGameState()) "terminal-state-priority" else "rank-eligibility-not-resolved"} " +
+                                    "rule=${turnStartSurrender.ruleId} action=WAIT"
+                            }
+                            return false
+                        }
                     }
                     // A requested strategy refresh is applied only at this
                     // boundary. The running turn keeps its captured strategy
@@ -93,7 +108,9 @@ object GameTurnPhaseStrategy : AbstractPhaseStrategy() {
             } else if (tagChangeEntity.value == StepEnum.MAIN_END.name) {
                 DeckStrategyManager.markStrategyTurnEnded()
                 war.isMyTurn = false
-                cancelAllTask()
+                cancelAllTask(club.xiaojiawei.hsscriptcardsdk.mcts.PhaseCancellationOrigin(
+                    "GAME_TURN_MAIN_END", war.startTime, war.warTurn,
+                ))
             }
         }
         return false

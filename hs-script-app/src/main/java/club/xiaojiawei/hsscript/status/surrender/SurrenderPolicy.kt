@@ -8,15 +8,22 @@ import club.xiaojiawei.hsscriptcardsdk.status.WAR
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscript.status.DebugScreenshotRing
+import club.xiaojiawei.hsscript.status.Mode
 import club.xiaojiawei.hsscript.bean.single.WarEx
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.statistics.Record
 import club.xiaojiawei.hsscript.statistics.RecordDaoEx
+import club.xiaojiawei.hsscript.status.DebugRunController
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
 import club.xiaojiawei.hsscript.strategy.phase.ReplaceCardPhaseStrategy
 import club.xiaojiawei.hsscript.enums.ConfigEnum
+import club.xiaojiawei.hsscript.enums.SpecialCardEnum
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.ocr.OcrRuntime
+import club.xiaojiawei.hsscriptcardsdk.enums.ZoneEnum
 import java.time.LocalDateTime
 
 /**
@@ -29,6 +36,7 @@ import java.time.LocalDateTime
 enum class SurrenderCheckStage {
     OPPONENT_HERO_RESOLVED,
     CURRENT_RANK_RESOLVED,
+    OPPONENT_CARD_PLAYED,
     TURN_START,
 }
 
@@ -64,6 +72,8 @@ data class SurrenderRuleResult(
     val reason: String? = null,
     /** True when this particular surrender request must be blocked. */
     val blocksAutomaticSurrender: Boolean = false,
+    /** Numeric rank that was freshly verified for this game's continuation decision. */
+    val currentRank: Int? = null,
 )
 
 data class PersistentStreakSnapshot(
@@ -74,6 +84,20 @@ data class PersistentStreakSnapshot(
 data class PersistentStreakGuard(
     val ruleId: String,
     val reason: String,
+)
+
+/**
+ * A revealed opponent card that is an immediate surrender signal.
+ *
+ * Keep this registry data-driven: adding a future card should only require a
+ * new entry (with its stable IDs and localized names), not another policy
+ * branch.  IDs are authoritative; names provide a diagnostic/replay fallback.
+ */
+internal data class DirectSurrenderCardDefinition(
+    val key: String,
+    val cardIds: Set<String>,
+    val localizedNames: Set<String>,
+    val playedZones: Set<ZoneEnum>,
 )
 
 internal data class RankInspectionReadDecision(
@@ -88,6 +112,18 @@ internal data class RankInspectionGraceDecision(
     val remainingMs: Long,
 )
 
+/** Keep late callbacks from moving one game's rank lifecycle backwards. */
+internal fun monotonicRankInspectionState(
+    current: RankInspectionState,
+    next: RankInspectionState,
+): RankInspectionState {
+    val currentIsTerminal = current == RankInspectionState.RESOLVED ||
+        current == RankInspectionState.BLOCKED
+    val regresses = current == RankInspectionState.WAITING_FOR_RANK &&
+        next == RankInspectionState.NOT_READY
+    return if (current != next && (currentIsTerminal || regresses)) current else next
+}
+
 private data class SurrenderRule(
     val id: String,
     val evaluate: (SurrenderRuleContext) -> SurrenderRuleResult,
@@ -99,6 +135,33 @@ private data class SurrenderRule(
  * surrender wins, while every rule still emits a structured diagnostic line.
  */
 object SurrenderPolicy {
+
+    private inline fun logRoutinePolicyEvent(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
+
+    /** No script-originated surrender is allowed when the selected queue is Casual. */
+    internal fun isAutomatedSurrenderAllowed(): Boolean =
+        DeckStrategyManager.currentRunMode != club.xiaojiawei.hsscriptbase.enums.RunModeEnum.CASUAL
+
+    /** Rank-floor enforcement is a constructed-ladder policy, never a Casual policy. */
+    internal fun isRankEnforcementApplicable(): Boolean =
+        isAutomatedSurrenderAllowed()
+
+    /**
+     * A temporary rank exception exists only while the explicitly enabled,
+     * full-duration Beta-derived Debug Run lease is live. It must not inherit a
+     * process-start timestamp or a persisted Never Surrender toggle.
+     */
+    private val betaNeverSurrenderOverride = BetaNeverSurrenderOverride(
+        betaBuild = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL),
+        neverSurrenderEnabled = NeverSurrenderPolicy::enabled,
+        debugRunLease = DebugRunController::snapshot,
+    )
 
     /**
      * Surrender coordinates are only safe after the client has positively
@@ -120,6 +183,8 @@ object SurrenderPolicy {
     private const val MAX_CONSECUTIVE_WINS = 5
     /** A transient/early rank read must not pause the first eligible frame. */
     private const val MAX_RANK_INSPECTION_ATTEMPTS = 3
+    /** A live opponent at exactly 40 health is an unconditional skip target. */
+    private const val DIRECT_SURRENDER_HEALTH = 40
 
     /**
      * Early opponent-hero checks run once per resolved identity.  Keeping the
@@ -130,15 +195,73 @@ object SurrenderPolicy {
     private var earlySurrenderTriggered = false
     @Volatile
     private var rankCheckCompleted = false
+    @Volatile
+    private var rankContinueAuthorized = false
+    @Volatile
+    private var rankContinueAuthorizedNumber: Int? = null
+    /**
+     * A non-target rank is never a durable authorization.  Keep the exact
+     * guard and lease identity that admitted it so every later dispatch can
+     * prove that the same full-duration Beta lease and toggle are still live.
+     */
+    @Volatile
+    private var temporaryRankOverrideGuard: BetaNeverSurrenderOverride? = null
+    @Volatile
+    private var temporaryRankOverrideLease: BetaNeverSurrenderOverride.ActiveLease? = null
+    private var rankCompletionDiagnosticLogged = false
+    private var rankCompletionDiagnosticCount = 0
     private var rankInspectionAttempts = 0
     private var lastRankInspectionAt = 0L
     private var rankInspectionEligibleAt = 0L
     private var lastHeroEvidenceKey = ""
+    private var directSurrenderCardTriggered = false
     private var rankDetectorInvocationCount = 0
+    /** Cache the stable per-game streak decision; Power.log can emit bursts. */
+    private var persistentStreakGuardCacheReady = false
+    private var persistentStreakGuardCacheStrategyId = ""
+    private var persistentStreakGuardCacheDecision: SurrenderRuleResult? = null
+    private var lastPersistentStreakContinueLogKey = ""
+    /** Survives game-state resets so replay/reset bursts cannot re-spam logs. */
+    private var lastPersistentStreakDecisionLogKey = ""
     @Volatile
     private var rankInspectionState = RankInspectionState.NOT_READY
     @Volatile
     private var opponentHeroInspectionState = OpponentHeroInspectionState.NOT_RESOLVED
+
+    /** A late Power.log callback cannot make a resolved rank look pending. */
+    private fun setRankInspectionState(next: RankInspectionState) {
+        rankInspectionState = monotonicRankInspectionState(rankInspectionState, next)
+    }
+
+    /**
+     * Cards revealed in the opponent's Power.log-derived zones that should
+     * immediately use the normal unified surrender executor.
+     */
+    internal val directSurrenderCardRegistry: List<DirectSurrenderCardDefinition> = listOf(
+        DirectSurrenderCardDefinition(
+            key = "demon-seed",
+            cardIds = setOf(SpecialCardEnum.THE_DEMON_SEED.cardId),
+            localizedNames = setOf(SpecialCardEnum.THE_DEMON_SEED.comment, "The Demon Seed"),
+            playedZones = setOf(ZoneEnum.PLAY, ZoneEnum.SECRET, ZoneEnum.SETASIDE),
+        ),
+        DirectSurrenderCardDefinition(
+            key = "darkbishop-benedictus",
+            cardIds = setOf(
+                SpecialCardEnum.DARKBISHOP_BENEDICTUS.cardId,
+                "CORE_${SpecialCardEnum.DARKBISHOP_BENEDICTUS.cardId}",
+            ),
+            localizedNames = setOf(
+                SpecialCardEnum.DARKBISHOP_BENEDICTUS.comment,
+                "Darkbishop Benedictus",
+                "Dark Bishop Benedictus",
+            ),
+            // SW_448 is revealed in the opponent DECK zone when its
+            // START_OF_GAME_KEYWORD effect is emitted. Do not generalize
+            // DECK matching to ordinary cards; only this explicit rule may
+            // use that zone as a surrender signal.
+            playedZones = setOf(ZoneEnum.DECK),
+        ),
+    )
 
     /**
      * The ten original constructed-game hero portraits.  The value comes
@@ -184,6 +307,19 @@ object SurrenderPolicy {
     private val allowedOriginalHeroCardIds = (1..11).map { "HERO_${it.toString().padStart(2, '0')}" }.toSet()
 
     private val turnStartRules: List<SurrenderRule> = listOf(
+        SurrenderRule("opponent-health-is-40") { context ->
+            val matched = context.rivalHealth == DIRECT_SURRENDER_HEALTH
+            SurrenderRuleResult(
+                ruleId = "opponent-health-is-40",
+                matched = matched,
+                shouldSurrender = matched,
+                reason = if (matched) {
+                    "opponent-health-is-40 source=Power.log"
+                } else {
+                    "opponent-health-is-not-40"
+                },
+            )
+        },
         SurrenderRule("rival-hero-is-original-class-hero") { context ->
             if (!context.rivalHeroNameResolved) {
                 SurrenderRuleResult(
@@ -220,11 +356,21 @@ object SurrenderPolicy {
         lastPreMulliganHeroName = ""
         earlySurrenderTriggered = false
         rankCheckCompleted = false
+        rankContinueAuthorized = false
+        rankContinueAuthorizedNumber = null
+        temporaryRankOverrideGuard = null
+        temporaryRankOverrideLease = null
+        rankCompletionDiagnosticLogged = false
+        rankCompletionDiagnosticCount = 0
         rankInspectionAttempts = 0
         lastRankInspectionAt = 0L
         rankInspectionEligibleAt = 0L
         lastHeroEvidenceKey = ""
+        directSurrenderCardTriggered = false
         rankDetectorInvocationCount = 0
+        persistentStreakGuardCacheReady = false
+        persistentStreakGuardCacheStrategyId = ""
+        persistentStreakGuardCacheDecision = null
         rankInspectionState = RankInspectionState.NOT_READY
         opponentHeroInspectionState = OpponentHeroInspectionState.NOT_RESOLVED
     }
@@ -322,39 +468,78 @@ object SurrenderPolicy {
      * rule. The evidence includes recent durable records so a
      * result/classification regression is diagnosable.
      */
-    private fun enforcePersistentStreakGuard(): SurrenderRuleResult? = runCatching {
+    @Synchronized
+    private fun enforcePersistentStreakGuard(): SurrenderRuleResult? {
         val strategy = DeckStrategyManager.currentDeckStrategy ?: return null
         val strategyId = strategy.id().takeIf { it.isNotBlank() } ?: return null
-        val records = RecordDaoEx.RECORD_DAO.query(Record(strategyId = strategyId))
-        val snapshot = persistentStreakSnapshot(records)
-        val guard = evaluatePersistentStreakGuard(snapshot) ?: return null
-        val evidence = records
-            .filter { it.result != null }
-            .sortedWith(compareBy<Record> { it.endTime ?: LocalDateTime.MIN }.thenBy { it.id ?: Int.MIN_VALUE })
-            .takeLast(10)
-            .joinToString(",") {
-                "id=${it.id ?: "?"}:result=${it.result}:surrendered=${it.surrendered}:end=${it.endTime ?: "?"}"
-            }
-        val decision = persistentStreakDecision(snapshot) ?: return null
-        if (decision.blocksAutomaticSurrender) {
-            log.warn {
-                "PERSISTENT_STREAK_GUARD_BLOCKED strategy=$strategyId rule=${guard.ruleId} " +
-                    "reason=${guard.reason} consecutiveSurrenders=${snapshot.consecutiveSurrenders} " +
-                    "consecutiveWins=${snapshot.consecutiveWins} action=BLOCK_SURRENDER " +
-                    "surrenderPolicyPass=BLOCKED dispatch=false pause=false evidence=$evidence source=statistics.db"
-            }
-            decision
-        } else {
-            log.warn {
-                "PERSISTENT_STREAK_GUARD_TRIGGERED strategy=$strategyId rule=${guard.ruleId} " +
-                    "reason=${guard.reason} consecutiveSurrenders=${snapshot.consecutiveSurrenders} " +
-                    "consecutiveWins=${snapshot.consecutiveWins} action=SURRENDER " +
-                    "surrenderPolicyPass=REQUESTED evidence=$evidence source=statistics.db"
-            }
-            decision
+        if (persistentStreakGuardCacheReady && persistentStreakGuardCacheStrategyId == strategyId) {
+            return persistentStreakGuardCacheDecision
         }
-    }.getOrElse { error ->
-        persistentStreakGuardUnavailable("statistics-read-failed", error)
+
+        val decision = runCatching {
+            val records = RecordDaoEx.RECORD_DAO.query(Record(strategyId = strategyId))
+            val snapshot = persistentStreakSnapshot(records)
+            val guard = evaluatePersistentStreakGuard(snapshot) ?: return@runCatching null
+            val evidence = records
+                .filter { it.result != null }
+                .sortedWith(compareBy<Record> { it.endTime ?: LocalDateTime.MIN }.thenBy { it.id ?: Int.MIN_VALUE })
+                .takeLast(10)
+                .joinToString(",") {
+                    "id=${it.id ?: "?"}:result=${it.result}:surrendered=${it.surrendered}:end=${it.endTime ?: "?"}"
+                }
+            val result = persistentStreakDecision(snapshot) ?: return@runCatching null
+            val logKey = "$strategyId|${result.ruleId}|${result.reason}"
+            if (logKey != lastPersistentStreakDecisionLogKey) {
+                lastPersistentStreakDecisionLogKey = logKey
+                if (result.blocksAutomaticSurrender) {
+                    log.warn {
+                        "PERSISTENT_STREAK_GUARD_BLOCKED strategy=$strategyId rule=${guard.ruleId} " +
+                            "reason=${guard.reason} consecutiveSurrenders=${snapshot.consecutiveSurrenders} " +
+                            "consecutiveWins=${snapshot.consecutiveWins} action=BLOCK_SURRENDER " +
+                            "surrenderPolicyPass=BLOCKED dispatch=false pause=false evidence=$evidence source=statistics.db"
+                    }
+                } else {
+                    log.warn {
+                        "PERSISTENT_STREAK_GUARD_TRIGGERED strategy=$strategyId rule=${guard.ruleId} " +
+                            "reason=${guard.reason} consecutiveSurrenders=${snapshot.consecutiveSurrenders} " +
+                            "consecutiveWins=${snapshot.consecutiveWins} action=SURRENDER " +
+                            "surrenderPolicyPass=REQUESTED evidence=$evidence source=statistics.db"
+                    }
+                }
+            }
+            result
+        }.getOrElse { error ->
+            persistentStreakGuardUnavailable("statistics-read-failed", error)
+        }
+        persistentStreakGuardCacheReady = true
+        persistentStreakGuardCacheStrategyId = strategyId
+        persistentStreakGuardCacheDecision = decision
+        return decision
+    }
+
+    @Synchronized
+    private fun logPersistentStreakContinueOnce(kind: String, decision: SurrenderRuleResult) {
+        // The same durable decision is observed at several lifecycle
+        // boundaries (opponent hero, rank preflight, and turn start).  The
+        // stage is presentation context, not a new decision; including it in
+        // the key lets a Power.log burst alternate stages and spam the UI.
+        val key = "${decision.ruleId}|${decision.reason}"
+        if (key == lastPersistentStreakContinueLogKey) return
+        lastPersistentStreakContinueLogKey = key
+        when (kind) {
+            "opponent-hero" -> log.info {
+                "PERSISTENT_STREAK_GUARD_DEFERRED stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
+                    "rule=${decision.ruleId} reason=opponent-hero-rule-has-priority action=CONTINUE"
+            }
+            "rank" -> log.info {
+                "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
+                    "reason=${decision.reason} rankDetector=false surrender=false pause=false"
+            }
+            "turn" -> log.info {
+                "TURN_POLICY_CONTINUE reason=${decision.reason} " +
+                    "rule=${decision.ruleId} surrender=false pause=false"
+            }
+        }
     }
 
     private fun persistentStreakGuardUnavailable(
@@ -392,7 +577,7 @@ object SurrenderPolicy {
         enforcePersistentStreakGuard()?.let { result ->
             val applied = applyNeverSurrenderStreakPolicy(result, NeverSurrenderPolicy.enabled())
             if (applied == null) {
-                log.info {
+                logRoutinePolicyEvent {
                     "SURRENDER_POLICY_BYPASS reason=never-surrender rule=${result.ruleId} " +
                         "action=CONTINUE dispatch=false queue=false retry=false replan=false"
                 }
@@ -402,6 +587,45 @@ object SurrenderPolicy {
             }
         }
 
+    /** Keep every generic surrender policy subordinate to a verified eligible rank. */
+    private fun skipGenericSurrenderForEligibleRank(stage: SurrenderCheckStage): Boolean {
+        if (!isRankEnforcementApplicable() || !currentRankContinueAuthorized()) return false
+        log.info {
+            "SURRENDER_POLICY_SKIPPED reason=verified-rank-eligibility stage=${stage.name} " +
+                "action=CONTINUE surrender=false dispatch=false retry=false"
+        }
+        return true
+    }
+
+    /**
+     * A failed mandatory-rank surrender capture is still a hard gameplay
+     * fence. Never Surrender may relax ordinary protective rules only after
+     * this game's rank barrier has positively authorized continuation.
+     */
+    internal fun mandatoryRankSurrenderPending(): Boolean =
+        isRankEnforcementApplicable() && (MulliganRankDispatchBarrier.currentState() in setOf(
+            MulliganRankDispatchBarrier.State.PENDING,
+            MulliganRankDispatchBarrier.State.SURRENDER_REQUIRED,
+        ) || MandatoryRankSurrenderGuard.isPending())
+
+    private fun deferForMandatoryRankSurrender(stage: SurrenderCheckStage): Boolean {
+        if (!mandatoryRankSurrenderPending()) return false
+        log.warn {
+            "SURRENDER_POLICY_DEFERRED reason=mandatory-rank-surrender-pending " +
+                "stage=${stage.name} action=WAIT ordinaryInput=false " +
+                "neverSurrenderBypass=false rankBarrier=${MulliganRankDispatchBarrier.currentState()} " +
+                "recoveryPending=${MandatoryRankSurrenderGuard.isPending()}"
+        }
+        return true
+    }
+
+    /** Common executor guard for direct GameUtil.surrender callers and stale requests. */
+    internal fun surrenderDispatchBlockReason(mandatoryRank: Boolean): String? = when {
+        isRankEnforcementApplicable() && currentRankContinueAuthorized() -> "verified-rank-eligibility"
+        isRankEnforcementApplicable() && !rankCheckCompleted && !mandatoryRank -> "rank-eligibility-not-resolved"
+        else -> null
+    }
+
     /**
      * Evaluate the rival hero as soon as the live model has a resolved hero
      * entity during the pre-mulligan phases.  Unknown/placeholder names are
@@ -410,18 +634,17 @@ object SurrenderPolicy {
      */
     @Synchronized
     fun evaluateOpponentHeroBeforeMulligan(war: War): SurrenderRuleResult? {
+        if (skipGenericSurrenderForEligibleRank(SurrenderCheckStage.OPPONENT_HERO_RESOLVED)) return null
+        if (deferForMandatoryRankSurrender(SurrenderCheckStage.OPPONENT_HERO_RESOLVED)) return null
         enforcePersistentStreakGuardForCurrentPolicy()?.let { streakDecision ->
             if (!streakDecision.blocksAutomaticSurrender) return streakDecision
-            log.info {
-                "PERSISTENT_STREAK_GUARD_DEFERRED stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
-                    "rule=${streakDecision.ruleId} reason=opponent-hero-rule-has-priority action=CONTINUE"
-            }
+            logPersistentStreakContinueOnce("opponent-hero", streakDecision)
         }
         if (System.getProperty("hs.script.e2e.skip-surrender-policy") == "true") {
             return null
         }
         if (NeverSurrenderPolicy.enabled()) {
-            log.info { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} action=CONTINUE" }
+            logRoutinePolicyEvent { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} action=CONTINUE" }
             return null
         }
         if (war.currentPhase !in setOf(
@@ -445,6 +668,81 @@ object SurrenderPolicy {
                     "reason=opponent-hero-entity-not-available"
             }
             return null
+        }
+
+        val currentHealth = rivalHero.health - rivalHero.damage
+        if (currentHealth == DIRECT_SURRENDER_HEALTH) {
+            val rawHeroName = rivalHero.entityName.trim()
+            val normalizedHeroName = normalizeOpponentHeroName(rawHeroName)
+            val result = SurrenderRuleResult(
+                ruleId = "opponent-health-is-40",
+                matched = true,
+                shouldSurrender = true,
+                reason = "opponent-health-is-40 source=Power.log",
+            )
+            opponentHeroInspectionState = OpponentHeroInspectionState.SURRENDER_REQUESTED
+            log.info {
+                "SURRENDER_CHECK stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
+                    "rule=${result.ruleId} rivalHeroRaw=${rawHeroName.ifBlank { "<blank>" }} " +
+                    "rivalHero=${normalizedHeroName.ifBlank { "<blank>" }} heroResolved=${isResolvedOpponentHeroName(rawHeroName)} " +
+                    "rivalHealth=$currentHealth initialMaxHealth=${rivalHero.health} " +
+                    "matched=true action=SURRENDER reason=${result.reason}"
+            }
+            if (earlySurrenderTriggered) return null
+            earlySurrenderTriggered = true
+            captureHeroEvidence(
+                stage = SurrenderCheckStage.OPPONENT_HERO_RESOLVED,
+                rawName = rawHeroName,
+                normalizedName = normalizedHeroName,
+                cardId = rivalHero.cardId.trim(),
+                reason = result.reason ?: "opponent-health-is-40",
+            )
+            log.warn {
+                "SURRENDER_POLICY_TRIGGERED stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
+                    "rule=${result.ruleId} rivalHero=${normalizedHeroName.ifBlank { "<blank>" }} " +
+                    "reason=${result.reason} timing=before-mulligan"
+            }
+            return result
+        }
+
+        // Power.log can reveal Prince Renathal as an opponent hand entity
+        // (REV_018).  This is stronger evidence than OCR and is available
+        // before the mulligan decision.  The initial max-health fallback is
+        // deliberately limited to this pre-mulligan path: a later health
+        // increase must not be mistaken for the deck rule.
+        val renathalEvidence = opponentRenathalEvidence(rivalHero, war.rival.handArea.cards)
+        if (renathalEvidence != null) {
+            val rawHeroName = rivalHero.entityName.trim()
+            val normalizedHeroName = normalizeOpponentHeroName(rawHeroName)
+            val result = SurrenderRuleResult(
+                ruleId = "opponent-prince-renathal",
+                matched = true,
+                shouldSurrender = true,
+                reason = renathalEvidence,
+            )
+            opponentHeroInspectionState = OpponentHeroInspectionState.SURRENDER_REQUESTED
+            log.info {
+                "SURRENDER_CHECK stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
+                    "rule=${result.ruleId} rivalHeroRaw=${rawHeroName.ifBlank { "<blank>" }} " +
+                    "rivalHero=${normalizedHeroName.ifBlank { "<blank>" }} heroResolved=${isResolvedOpponentHeroName(rawHeroName)} " +
+                    "rivalHealth=$currentHealth initialMaxHealth=${rivalHero.health} " +
+                    "matched=true action=SURRENDER reason=${result.reason}"
+            }
+            if (earlySurrenderTriggered) return null
+            earlySurrenderTriggered = true
+            captureHeroEvidence(
+                stage = SurrenderCheckStage.OPPONENT_HERO_RESOLVED,
+                rawName = rawHeroName,
+                normalizedName = normalizedHeroName,
+                cardId = rivalHero.cardId.trim(),
+                reason = result.reason ?: "opponent-prince-renathal",
+            )
+            log.warn {
+                "SURRENDER_POLICY_TRIGGERED stage=${SurrenderCheckStage.OPPONENT_HERO_RESOLVED.name} " +
+                    "rule=${result.ruleId} rivalHero=${normalizedHeroName.ifBlank { "<blank>" }} " +
+                    "reason=${result.reason} timing=before-mulligan"
+            }
+            return result
         }
         val rawHeroName = rivalHero.entityName.trim()
         val heroCardId = rivalHero.cardId.trim()
@@ -529,6 +827,31 @@ object SurrenderPolicy {
         ConfigUtil.getBoolean(ConfigEnum.OPPONENT_HERO_NON_ORIGINAL_SURRENDER)
 
     /**
+     * Return the strongest local Power.log evidence that the opponent chose
+     * Prince Renathal.  The card ID is preferred; an untouched hero with an
+     * initial 40-health maximum is the fail-safe fallback for logs where the
+     * hand entity was not exposed.  This function is called only during the
+     * pre-mulligan window, before ordinary in-game health changes are possible.
+     */
+    internal fun opponentRenathalEvidence(
+        rivalHero: Card?,
+        rivalHand: Collection<Card>,
+    ): String? {
+        val renathalCardId = SpecialCardEnum.PRINCE_RENATHAL.cardId
+        val revealedCard = rivalHand.firstOrNull { card ->
+            val cardId = card.cardId.trim().uppercase()
+            cardId == renathalCardId || cardId == "CORE_$renathalCardId"
+        }
+        if (revealedCard != null) {
+            return "opponent-prince-renathal-card-seen source=Power.log cardId=${revealedCard.cardId.trim()}"
+        }
+        if (rivalHero != null && rivalHero.health >= 40 && rivalHero.damage == 0) {
+            return "opponent-prince-renathal-initial-health source=Power.log initialMaxHealth=${rivalHero.health}"
+        }
+        return null
+    }
+
+    /**
      * Disable only the non-original-opponent-hero rule. Hero detection still
      * runs and the caller still advances through the normal rank/strategy
      * gates, so this cannot bypass unrelated surrender rules.
@@ -547,32 +870,45 @@ object SurrenderPolicy {
     }
 
     /**
-     * The rank gate is the primary policy: ordinary numeric ranks are not
-     * eligible to continue, so they surrender before mulligan. Clearly large
-     * ratings are handled as Legendary before this method. The old
-     * 45% win-rate gate is a secondary insurance and is evaluated from every
-     * completed result for the selected strategy, including our own
-     * concessions. Otherwise a win-rate-triggered surrender would never enter
-     * its own denominator and the same stale percentage would trigger forever.
-     * A small/empty sample is ignored.
+     * The rank gate is the primary policy: fresh, positively verified numeric
+     * ranks 5, 10, or above 20 are eligible to continue, independent of tier
+     * classifier output. A streak or win-rate surrender suggestion cannot
+     * override verified rank authorization; uncertain rank evidence still
+     * follows the bounded fail-closed path.
      */
     @Synchronized
     fun evaluateCurrentRankBeforeMulligan(): SurrenderRuleResult? {
-        enforcePersistentStreakGuardForCurrentPolicy()?.let { streakDecision ->
-            if (!streakDecision.blocksAutomaticSurrender) return streakDecision
-            rankCheckCompleted = true
-            rankInspectionState = RankInspectionState.RESOLVED
-            log.info {
-                "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                    "reason=${streakDecision.reason} rankDetector=false surrender=false pause=false"
+        if (!isRankEnforcementApplicable()) {
+            logRoutinePolicyEvent {
+                "RANK_POLICY_SKIP reason=selected-casual-mode action=CONTINUE rankDetector=false " +
+                    "surrender=false barrier=false"
             }
             return null
         }
+        // The rank preflight is complete after the first allowed, blocked, or
+        // surrendering decision. Later Power.log bursts must not re-enter the
+        // streak guard or replay the same continuation decision.
+        if (rankCheckCompleted) {
+            if (!rankCompletionDiagnosticLogged) {
+                rankCompletionDiagnosticLogged = true
+                rankCompletionDiagnosticCount++
+                log.info {
+                    "RANK_POLICY_INSPECT_SKIPPED reason=rank-check-completed " +
+                        "rankContinueAuthorized=$rankContinueAuthorized attempts=$rankInspectionAttempts"
+                }
+            }
+            return null
+        }
+        // Defer both streak outcomes until rank evidence is checked. A
+        // verified allowed rank is the authoritative gate for whether to
+        // play; neither a win-streak suggestion nor a surrender-streak block
+        // may turn that eligible rank into a surrender.
+        val persistentStreakDecision = enforcePersistentStreakGuardForCurrentPolicy()
         if (System.getProperty("hs.script.e2e.skip-surrender-policy") == "true") return null
         when (opponentHeroInspectionState) {
             OpponentHeroInspectionState.ORIGINAL_HERO_ALLOWED -> Unit
             OpponentHeroInspectionState.SURRENDER_REQUESTED -> {
-                log.info {
+                logRoutinePolicyEvent {
                     "RANK_POLICY_SKIP reason=opponent-hero-surrender-already-requested " +
                         "action=SKIP rankDetector=false"
                 }
@@ -581,11 +917,10 @@ object SurrenderPolicy {
             OpponentHeroInspectionState.NOT_RESOLVED,
             OpponentHeroInspectionState.WAITING_FOR_HERO,
             -> {
-                log.debug {
-                    "RANK_POLICY_WAITING_FOR_OPPONENT_HERO state=$opponentHeroInspectionState " +
-                        "action=WAIT rankDetector=false"
+                log.info {
+                    "RANK_POLICY_PROBE_WITHOUT_OPPONENT_HERO state=$opponentHeroInspectionState " +
+                        "action=CONTINUE_RANK_PROBE rankDetector=true"
                 }
-                return null
             }
         }
         // Historical Power.log replay reconstructs the in-memory model but
@@ -596,10 +931,14 @@ object SurrenderPolicy {
             log.debug { "RANK_POLICY_SKIP reason=historical-power-log-replay" }
             return null
         }
+        // Once a final result exists, late phase callbacks must be silent and
+        // must not emit a new pending/not-ready state for this game.
+        if (rankCheckCompleted) return null
         if (!ReplaceCardPhaseStrategy.isRankInspectionReady()) {
-            rankInspectionState = RankInspectionState.NOT_READY
-            log.debug {
+            setRankInspectionState(RankInspectionState.NOT_READY)
+            log.info {
                 "RANK_POLICY_WAITING_FOR_RANK reason=mulligan-input-not-confirmed " +
+                    "readiness=${ReplaceCardPhaseStrategy.rankInspectionReadinessDiagnostic()} " +
                     "phase=${WAR.currentPhase.name} inWar=${WarEx.inWar} " +
                     "action=WAIT provider=NONE"
             }
@@ -614,16 +953,14 @@ object SurrenderPolicy {
             }
             return null
         }
-        if (rankCheckCompleted) return null
-
         val now = System.currentTimeMillis()
         if (rankInspectionEligibleAt == 0L) {
             rankInspectionEligibleAt = now
         }
         val grace = rankInspectionGraceDecision(rankInspectionEligibleAt, now)
         if (!grace.probeAllowed) {
-            rankInspectionState = RankInspectionState.WAITING_FOR_RANK
-            log.debug {
+            setRankInspectionState(RankInspectionState.WAITING_FOR_RANK)
+            log.info {
                 "RANK_POLICY_WAITING_FOR_INITIAL_GRACE trigger=game-entry-mulligan " +
                     "eligibleAt=$rankInspectionEligibleAt delayMs=$INITIAL_RANK_INSPECTION_GRACE_MS " +
                     "remainingMs=${grace.remainingMs} action=WAIT rankDetector=false"
@@ -639,132 +976,207 @@ object SurrenderPolicy {
             trigger = "rank-policy-${phase.name}",
             phase = phase.name,
         )
-        if (isLegendaryDetection(detection)) {
-            rankCheckCompleted = true
-            rankInspectionState = RankInspectionState.RESOLVED
-            log.info {
-                "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                    "rank=LEGENDARY tier=${detection?.tier?.name ?: "UNKNOWN"} reason=legendary-badge-confirmed " +
-                    "surrender=false pause=false"
-            }
-            return null
-        }
-        val rank = detection?.rank
-        if (rank == null) {
-            // A provider can return a Detection object even when it found no
-            // usable number (for example, a badge-color match with empty OCR).
-            // That is not evidence for a surrender: only a confirmed numeric
-            // rank 1..10 may trigger this rule, while a confirmed Legendary
-            // result is handled above. Retry the same way for provider output
-            // and provider failure, then block the surrender if unresolved.
-            val readDecision = classifyRankInspection(
-                rank = null,
-                detectionAvailable = detection != null,
-                attempt = rankInspectionAttempts,
-            )
-            if (readDecision.wait) {
-                rankInspectionState = readDecision.state
-                log.debug {
-                    "RANK_POLICY_WAITING_FOR_RANK stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                        "attempt=$rankInspectionAttempts maxAttempts=$MAX_RANK_INSPECTION_ATTEMPTS " +
-                        "providerResult=${readDecision.reason} " +
-                        "action=WAIT pause=false surrender=false"
-                }
-                return null
-            }
-            evaluateWinRateGuard()?.let { result ->
-                rankCheckCompleted = true
-                log.warn {
-                    "WIN_RATE_POLICY_TRIGGERED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                        "rule=${result.ruleId} reason=${result.reason} fallback=rank-unresolved"
-                }
-                return result
-            }
-            // A blank/failed OCR read is retryable.  Returning a non-null
-            // SurrenderRuleResult here used to make the generic caller treat
-            // an unresolved read as a surrender request, while marking the
-            // check complete prevented any later retry.  The mulligan
-            // preflight owns the bounded retry and fail-soft decision.
-            log.warn {
-                "RANK_POLICY_WAITING_FOR_RANK stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                    "attempt=$rankInspectionAttempts provider=${if (OcrRuntime.isLegacySelected()) "LEGACY" else "PADDLEX"} " +
-                    "action=RETRY pause=false surrender=false"
-            }
-            return null
-        }
+        return evaluateMulliganRankEvidence(
+            detection = detection,
+            actualMode = Mode.currMode?.name,
+            inWar = WarEx.inWar,
+            nowMs = System.currentTimeMillis(),
+            persistentStreakDecision = persistentStreakDecision,
+            winRateDecisionProvider = ::evaluateWinRateGuard,
+        )
+    }
 
-        rankCheckCompleted = true
-        rankInspectionState = RankInspectionState.RESOLVED
-        if (NeverSurrenderPolicy.enabled()) {
-            if (NeverSurrenderPolicy.rankIsIneligible(rank)) {
+    /**
+     * Apply the same rank/evidence decision used by the asynchronous mulligan
+     * preflight. Kept injectable so tests can drive the real policy from OCR
+     * evidence without capturing the desktop or calling its authorization
+     * latch directly.
+     */
+    internal fun evaluateMulliganRankEvidence(
+        detection: CurrentRankDetector.Detection?,
+        actualMode: String?,
+        inWar: Boolean,
+        nowMs: Long,
+        persistentStreakDecision: SurrenderRuleResult?,
+        winRateDecisionProvider: () -> SurrenderRuleResult? = { null },
+        betaOverride: BetaNeverSurrenderOverride = betaNeverSurrenderOverride,
+    ): SurrenderRuleResult? {
+        val authorization = RankEligibilityPolicy.evaluate(
+            detection = detection,
+            expectedMode = ModeEnum.GAMEPLAY.name,
+            actualMode = actualMode,
+            expectedInWar = true,
+            inWar = inWar,
+            nowMs = nowMs,
+        )
+        log.info {
+            "RANK_ELIGIBILITY_CHECK stage=MULLIGAN provider=${detection?.provider ?: "NONE"} " +
+                "rank=${detection?.rank ?: "UNKNOWN"} tier=${detection?.tier?.name ?: "UNKNOWN"} " +
+                "confidence=${detection?.confidence ?: "unavailable"} agreement=${detection?.agreementCount ?: 0} " +
+                "mode=${actualMode ?: "NONE"} decision=${if (authorization.eligible) "ALLOW" else "DENY"} " +
+                "reason=${authorization.reason}"
+        }
+        if (!authorization.eligible && authorization.reason == "rank-not-5-or-10" &&
+            betaOverride.allowsTemporaryContinue(detection, nowMs)
+        ) {
+            val rank = detection!!.rank!!
+            authorizeTemporaryBetaMulliganRank(
+                rank = rank,
+                tier = detection.tier,
+                persistentStreakDecision = persistentStreakDecision,
+                betaOverride = betaOverride,
+                nowMs = nowMs,
+            )
+            log.warn {
+                "BETA_NEVER_SURRENDER_OVERRIDE action=CONTINUE_MULLIGAN rank=$rank " +
+                    "capturedAtMs=${detection.capturedAtMs} expiresAtMs=${betaOverride.expiresAtMs} " +
+                    "rankEvidenceFresh=true rankEvidenceProvider=${detection.provider} " +
+                    "rankEvidenceAgreement=${detection.agreementCount}"
+            }
+            return null
+        }
+        if (authorization.eligible) {
+            val rank = detection!!.rank!!
+            val winRateDecision = winRateDecisionProvider()
+            authorizeEligibleMulliganRank(rank, detection.tier, authorization.reason, persistentStreakDecision)
+            if (winRateDecision != null) {
                 log.info {
-                    "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                        "rank=$rank tier=${detection.tier.name} reason=never-surrender-rank-ineligible " +
-                        "action=CONTINUE surrender=false pause=false dispatch=false"
+                    "WIN_RATE_POLICY_BYPASS reason=verified-rank-eligibility " +
+                        "rule=${winRateDecision.ruleId} action=CONTINUE rank=$rank"
                 }
-                return null
-            }
-            log.info {
-                "SURRENDER_POLICY_BYPASS stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                    "rank=$rank tier=${detection.tier.name} reason=never-surrender action=CONTINUE"
             }
             return null
         }
-        val result = evaluateCurrentRank(rank, detection.tier) ?: run {
-            evaluateWinRateGuard()?.let { winRateResult ->
-                rankCheckCompleted = true
-                log.warn {
-                    "WIN_RATE_POLICY_TRIGGERED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                        "rule=${winRateResult.ruleId} reason=${winRateResult.reason} " +
-                        "rank=$rank tier=${detection.tier.name}"
-                }
-                return winRateResult
+        if (authorization.reason == "rank-not-5-or-10") {
+            rankCheckCompleted = true
+            setRankInspectionState(RankInspectionState.RESOLVED)
+            val result = evaluateCurrentRank(detection?.rank ?: 0, detection?.tier ?: CurrentRankDetector.RankTier.UNKNOWN)
+            log.warn {
+                "RANK_POLICY_TRIGGERED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
+                    "rank=${detection?.rank ?: "LEGENDARY"} tier=${detection?.tier?.name ?: "UNKNOWN"} " +
+                    "action=SURRENDER reason=${result?.reason ?: authorization.reason}"
             }
-            log.info {
-                "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                    "rank=$rank tier=${detection.tier.name} reason=rank-is-safe-and-win-rate-guard-clear"
+            return result
+        }
+        // Provider failures, low confidence, stale frames, mode mismatch, and
+        // unresolved/canceled OCR are not numeric-rank decisions. Retry them
+        // within the existing bound, then fail closed explicitly.
+        val readDecision = classifyRankInspection(
+            rank = null,
+            detectionAvailable = detection != null,
+            attempt = rankInspectionAttempts,
+        )
+        if (readDecision.wait) {
+            setRankInspectionState(readDecision.state)
+            log.debug {
+                "RANK_POLICY_WAITING_FOR_RANK stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
+                    "attempt=$rankInspectionAttempts maxAttempts=$MAX_RANK_INSPECTION_ATTEMPTS " +
+                    "providerResult=${authorization.reason} retry=${readDecision.reason} " +
+                    "action=WAIT pause=false surrender=false"
             }
             return null
         }
+        rankCheckCompleted = true
+        setRankInspectionState(RankInspectionState.RESOLVED)
+        val result = unresolvedRankDecision(rankInspectionAttempts)
         log.warn {
-            "SURRENDER_POLICY_TRIGGERED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-            "rank=$rank tier=${detection.tier.name} rule=${result.ruleId} reason=${result.reason}"
+            "RANK_POLICY_TRIGGERED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
+                "rank=${detection?.rank ?: "UNKNOWN"} tier=${detection?.tier?.name ?: "UNKNOWN"} " +
+                "action=SURRENDER reason=${authorization.reason} final=${result.reason}"
         }
         return result
     }
 
-    @Suppress("UNUSED_PARAMETER")
     internal fun evaluateCurrentRank(
         rank: Int,
         tier: CurrentRankDetector.RankTier = CurrentRankDetector.RankTier.UNKNOWN,
     ): SurrenderRuleResult? {
-        if (rank !in 1..10) return null
+        // Exact numeric targets are authoritative even if the independent
+        // tier classifier mistakes their badge artwork for Legendary.
+        if (rank == 5 || rank == 10) return null
         return SurrenderRuleResult(
-            ruleId = "current-rank-is-not-target",
+            ruleId = "current-rank-not-5-or-10",
             matched = false,
             shouldSurrender = true,
-            reason = "current-rank=$rank target-ranks=LEGENDARY",
+            reason = "current-rank=$rank tier=${tier.name} target-ranks=5,10",
         )
     }
 
-    /** Legendary is a confirmed non-numeric or clearly large-rating result, not UNKNOWN. */
+    /** Shared by the live evidence evaluator and continuation hand-off. */
+    internal fun authorizeEligibleMulliganRank(
+        rank: Int,
+        tier: CurrentRankDetector.RankTier,
+        reason: String,
+        persistentStreakDecision: SurrenderRuleResult? = null,
+    ) {
+        rankCheckCompleted = true
+        setRankInspectionState(RankInspectionState.RESOLVED)
+        rankContinueAuthorized = true
+        rankContinueAuthorizedNumber = rank
+        temporaryRankOverrideGuard = null
+        temporaryRankOverrideLease = null
+        persistentStreakDecision?.let { streakDecision ->
+            if (streakDecision.blocksAutomaticSurrender) {
+                logPersistentStreakContinueOnce("rank", streakDecision)
+            } else {
+                log.info {
+                    "SURRENDER_POLICY_BYPASS reason=verified-rank-eligibility " +
+                        "rule=${streakDecision.ruleId} action=CONTINUE rank=$rank"
+                }
+            }
+        }
+        log.info {
+            "RANK_POLICY_CONTINUE stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
+                "rank=$rank tier=${tier.name} reason=verified-eligibility-$reason " +
+                "streakGuard=OVERRIDDEN_FOR_ELIGIBLE_RANK"
+        }
+    }
+
+    /**
+     * Record a non-target rank only after [BetaNeverSurrenderOverride] has
+     * accepted its fresh OCR evidence.  The barrier reuses this state to
+     * reject dispatch as soon as the toggle, channel, or original lease is
+     * no longer valid.
+     */
+    private fun authorizeTemporaryBetaMulliganRank(
+        rank: Int,
+        tier: CurrentRankDetector.RankTier,
+        persistentStreakDecision: SurrenderRuleResult?,
+        betaOverride: BetaNeverSurrenderOverride,
+        nowMs: Long,
+    ) {
+        // The evidence freshness check already passed in
+        // evaluateMulliganRankEvidence. Capture the exact lease that proved
+        // it, then require that same lease for later game actions without
+        // wrongly applying the ten-second OCR window to the whole match.
+        val lease = betaOverride.activeLease(nowMs) ?: return
+        authorizeEligibleMulliganRank(
+            rank = rank,
+            tier = tier,
+            reason = "beta-temporary-never-surrender-override",
+            persistentStreakDecision = persistentStreakDecision,
+        )
+        temporaryRankOverrideGuard = betaOverride
+        temporaryRankOverrideLease = lease
+    }
+
+    /** Classification helper only; Legendary remains outside the allowed 5/10 ranks. */
     internal fun isLegendaryDetection(detection: CurrentRankDetector.Detection?): Boolean =
-        detection?.tier == CurrentRankDetector.RankTier.LEGEND || detection?.rank?.let { it > 50 } == true
+        detection?.rank?.let { it > 20 } == true
 
     internal fun unresolvedRankDecision(attempts: Int): SurrenderRuleResult =
         SurrenderRuleResult(
             ruleId = "rank-ocr-unresolved",
             matched = false,
-            shouldSurrender = false,
+            shouldSurrender = true,
             reason = "rank-ocr-unresolved attempts=$attempts",
-            blocksAutomaticSurrender = true,
+            blocksAutomaticSurrender = false,
         )
 
     /**
-     * An active rank frame with no valid number and no Legendary badge remains
-     * an explicit surrender decision. Provider/capture failure (detection ==
-     * null) is a non-surrender continuation after the retry budget; it must
-     * not pause the runtime.
+     * An active rank frame with no valid number is retried while bounded, then
+     * becomes an explicit fail-closed surrender decision. Unknown is never a
+     * playable continuation.
      */
     internal fun classifyRankInspection(
         rank: Int?,
@@ -810,21 +1222,56 @@ object SurrenderPolicy {
 
     internal fun blockForUnresolvedRank(attempts: Int): SurrenderRuleResult {
         val result = unresolvedRankDecision(attempts)
-        rankInspectionState = RankInspectionState.RESOLVED
-        // OCR uncertainty is not a script-fatal condition. The mulligan
-        // state machine owns the bounded retry/continue decision; pausing
-        // here strands the game in WAITING_FOR_RANK and makes a transient
-        // sidecar failure look like a user-visible crash.
+        setRankInspectionState(RankInspectionState.RESOLVED)
         log.warn {
             "RANK_POLICY_BLOCKED stage=${SurrenderCheckStage.CURRENT_RANK_RESOLVED.name} " +
-                "rule=${result.ruleId} reason=${result.reason} action=CONTINUE_MULLIGAN " +
-                "surrender=false pause=false ocrFailure=true"
+                "rule=${result.ruleId} reason=${result.reason} action=SURRENDER " +
+                "surrender=true pause=false ocrFailure=true"
         }
         return result
     }
 
     /** True when a rank read already produced a final safe or unsafe result. */
     internal fun currentRankCheckCompleted(): Boolean = rankCheckCompleted
+
+    /**
+     * True only after this game's numeric rank was positively authorized.
+     * Normal target ranks remain authorized for the game; a temporary Beta
+     * exception is rechecked at every hand-off and expires fail-closed.
+     */
+    internal fun currentRankContinueAuthorized(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (!isRankEnforcementApplicable()) return true
+        if (!rankContinueAuthorized) return false
+        val guard = temporaryRankOverrideGuard ?: return true
+        val lease = temporaryRankOverrideLease ?: return false
+        return guard.isSameLeaseStillActive(lease, nowMs)
+    }
+
+    /** Whether the current authorization is the narrow revalidated Beta exception. */
+    internal fun currentRankUsesTemporaryNeverSurrenderOverride(): Boolean =
+        temporaryRankOverrideGuard != null && currentRankContinueAuthorized()
+
+    internal fun currentRankAuthorizedNumber(): Int? = rankContinueAuthorizedNumber
+
+    internal fun rankInspectionAttemptsForTest(): Int = rankInspectionAttempts
+
+    internal fun rankCompletionDiagnosticCountForTest(): Int = rankCompletionDiagnosticCount
+
+    /** Narrow seam for proving lifecycle reset of a latched preflight state. */
+    internal fun forceRankInspectionLatchForTest(
+        completed: Boolean,
+        authorized: Boolean,
+        attempts: Int,
+    ) {
+        rankCheckCompleted = completed
+        rankContinueAuthorized = authorized
+        rankContinueAuthorizedNumber = null
+        temporaryRankOverrideGuard = null
+        temporaryRankOverrideLease = null
+        rankInspectionAttempts = attempts
+        rankCompletionDiagnosticLogged = false
+        rankCompletionDiagnosticCount = 0
+    }
 
     data class WinRateSnapshot(
         val games: Int,
@@ -916,7 +1363,7 @@ object SurrenderPolicy {
      * transition-screen HUD numbers cannot become a surrender decision.
      */
     internal fun isRankInspectionEligible(inWar: Boolean, phase: WarPhaseEnum): Boolean =
-        inWar && phase in PRE_MULLIGAN_PHASES
+        isRankEnforcementApplicable() && inWar && phase in PRE_MULLIGAN_PHASES
 
     internal fun currentRankInspectionState(): RankInspectionState = rankInspectionState
 
@@ -933,12 +1380,11 @@ object SurrenderPolicy {
      * identified.
      */
     fun evaluateTurnStart(war: War): SurrenderRuleResult? {
+        if (skipGenericSurrenderForEligibleRank(SurrenderCheckStage.TURN_START)) return null
+        if (deferForMandatoryRankSurrender(SurrenderCheckStage.TURN_START)) return null
         enforcePersistentStreakGuardForCurrentPolicy()?.let { streakDecision ->
             if (!streakDecision.blocksAutomaticSurrender) return streakDecision
-            log.info {
-                "TURN_POLICY_CONTINUE reason=${streakDecision.reason} " +
-                    "rule=${streakDecision.ruleId} surrender=false pause=false"
-            }
+            logPersistentStreakContinueOnce("turn", streakDecision)
             return null
         }
         // Test-only escape hatch for the real-input E2E harness. Normal runs
@@ -950,9 +1396,10 @@ object SurrenderPolicy {
             return null
         }
         if (NeverSurrenderPolicy.enabled()) {
-            log.info { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.TURN_START.name} action=CONTINUE" }
+            logRoutinePolicyEvent { "SURRENDER_POLICY_BYPASS reason=never-surrender stage=${SurrenderCheckStage.TURN_START.name} action=CONTINUE" }
             return null
         }
+
         val rivalHero = war.rival.playArea.hero
         val rawHeroName = awaitOpponentHeroName(rivalHero)
         val normalizedHeroName = normalizeOpponentHeroName(rawHeroName)
@@ -964,9 +1411,10 @@ object SurrenderPolicy {
             rivalHeroNameResolved = heroNameResolved,
             rivalHeroCardId = rivalHero?.cardId?.trim().orEmpty(),
             rivalPlayerName = war.rival.gameId.trim(),
-            // Health and armor are separate Hearthstone values. Keep both in
-            // the diagnostic context, but do not use health as a surrender
-            // shortcut: rank and hero identity are the only policy gates.
+            // Health and armor are separate Hearthstone values. The first
+            // turn-start rule below treats exactly 40 current health as a
+            // direct surrender signal; all other health values remain
+            // available for diagnostics without changing rank/hero policy.
             rivalHealth = rivalHero?.let { it.health - it.damage },
             rivalArmor = rivalHero?.armor,
         )
@@ -975,10 +1423,19 @@ object SurrenderPolicy {
             // Keep this live-turn path consistent with the pre-mulligan path.
             // The settings toggle is read at decision time so changing it in
             // the UI applies without restarting the policy object.
-            val result = applyOpponentHeroSurrenderSetting(
-                rule.evaluate(context),
-                opponentHeroNonOriginalSurrenderEnabled(),
-            )
+            val evaluated = rule.evaluate(context)
+            // The skin/class toggle is intentionally scoped only to the
+            // non-original-hero rule.  A confirmed 40-health opponent is an
+            // independent direct-surrender condition and must still fire
+            // when that UI toggle is off.
+            val result = if (rule.id == "opponent-health-is-40") {
+                evaluated
+            } else {
+                applyOpponentHeroSurrenderSetting(
+                    evaluated,
+                    opponentHeroNonOriginalSurrenderEnabled(),
+                )
+            }
             log.info {
                 "SURRENDER_CHECK stage=${context.stage.name} rule=${result.ruleId} " +
                     "rivalHeroRaw=${context.rivalHeroNameRaw.ifBlank { "<blank>" }} " +
@@ -1011,6 +1468,70 @@ object SurrenderPolicy {
         }
         return null
     }
+
+    /**
+     * Inspect only the opponent's Power.log-derived active/revealed zones. A
+     * card in hand or graveyard is historical evidence, not proof of a newly
+     * played card, so those zones are deliberately excluded. DECK is included
+     * only because the card registry can explicitly opt a start-of-game
+     * reveal into that zone; ordinary cards cannot match there accidentally.
+     */
+    @Synchronized
+    internal fun evaluateOpponentPlayedCard(war: War): SurrenderRuleResult? {
+        if (skipGenericSurrenderForEligibleRank(SurrenderCheckStage.OPPONENT_CARD_PLAYED)) return null
+        if (deferForMandatoryRankSurrender(SurrenderCheckStage.OPPONENT_CARD_PLAYED)) return null
+        if (System.getProperty("hs.script.e2e.skip-surrender-policy") == "true") return null
+        if (!war.me.isValid() || !war.rival.isValid()) return null
+        val cardsByZone = sequenceOf(
+            ZoneEnum.PLAY to war.rival.playArea.cards.asSequence(),
+            ZoneEnum.SECRET to war.rival.secretArea.cards.asSequence(),
+            ZoneEnum.SETASIDE to war.rival.setasideArea.cards.asSequence(),
+            ZoneEnum.DECK to war.rival.deckArea.cards.asSequence(),
+        )
+        for ((zone, cards) in cardsByZone) {
+            for (card in cards) {
+                val definition = directSurrenderCardRegistry.firstOrNull { entry ->
+                    zone in entry.playedZones && (
+                        entry.cardIds.any { it.equals(card.cardId.trim(), ignoreCase = true) } ||
+                            entry.localizedNames.any {
+                                it.equals(normalizeOpponentCardName(card.entityName), ignoreCase = true)
+                            }
+                        )
+                } ?: continue
+                val matchedById = definition.cardIds.any { it.equals(card.cardId.trim(), ignoreCase = true) }
+                val matchedByName = definition.localizedNames.any {
+                    it.equals(normalizeOpponentCardName(card.entityName), ignoreCase = true)
+                }
+                val result = SurrenderRuleResult(
+                    ruleId = "opponent-played-card-${definition.key}",
+                    matched = true,
+                    shouldSurrender = true,
+                    reason = "opponent-card=${definition.localizedNames.firstOrNull() ?: definition.key} " +
+                        "cardId=${card.cardId.ifBlank { "<blank>" }} zone=${zone.name} " +
+                        "match=${if (matchedById) "card-id" else if (matchedByName) "localized-name" else "registry"}",
+                )
+                log.warn {
+                    "SURRENDER_CHECK stage=${SurrenderCheckStage.OPPONENT_CARD_PLAYED.name} " +
+                        "rule=${result.ruleId} opponentCard=${card.entityName.ifBlank { definition.localizedNames.firstOrNull() ?: definition.key }} " +
+                        "cardId=${card.cardId.ifBlank { "<blank>" }} zone=${zone.name} " +
+                        "matched=true action=SURRENDER reason=${result.reason}"
+                }
+                return result
+            }
+        }
+        return null
+    }
+
+    /** Prevent repeated Power.log callbacks from dispatching the same rule. */
+    @Synchronized
+    internal fun markOpponentCardSurrenderTriggered() {
+        directSurrenderCardTriggered = true
+    }
+
+    @Synchronized
+    internal fun opponentCardSurrenderWasTriggered(): Boolean = directSurrenderCardTriggered
+
+    private fun normalizeOpponentCardName(rawName: String): String = rawName.trim()
 
     internal fun evaluateOpponentHeroName(rawName: String): SurrenderRuleResult {
         return evaluateOpponentHero(rawName, "")

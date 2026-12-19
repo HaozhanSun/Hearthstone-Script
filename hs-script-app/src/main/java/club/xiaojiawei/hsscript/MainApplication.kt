@@ -21,6 +21,7 @@ import club.xiaojiawei.hsscript.status.RuntimeSafety
 import club.xiaojiawei.hsscript.status.ScriptStatus
 import club.xiaojiawei.hsscript.status.TaskManager
 import club.xiaojiawei.hsscript.status.LifecycleTrace
+import club.xiaojiawei.hsscript.status.DiagnosticRetentionService
 import club.xiaojiawei.hsscript.utils.*
 import club.xiaojiawei.hsscript.utils.SystemUtil.addTrayWithLabel
 import club.xiaojiawei.hsscript.utils.SystemUtil.shutdownSoft
@@ -57,11 +58,19 @@ internal fun shouldAutoStart(
     namedPause: String?,
     systemAutoStart: Boolean,
     configuredAutoStart: Boolean,
+    blockedByHardCapRefusal: Boolean = false,
 ): Boolean {
-    val explicitPause = rawArgs.firstOrNull { it.startsWith(ARG_PAUSE) }
+    if (blockedByHardCapRefusal) return false
+    val explicitPause = namedPause ?: rawArgs.firstOrNull { it.startsWith(ARG_PAUSE) }
         ?.substringAfter('=', missingDelimiterValue = "")
-    return explicitPause == "false" || namedPause == "false" || systemAutoStart || configuredAutoStart
+    return when (explicitPause?.lowercase()) {
+        "true" -> false
+        "false" -> true
+        else -> systemAutoStart || configuredAutoStart
+    }
 }
+
+private fun String.toLogToken(): String = replace(Regex("\\s+"), "_")
 
 /**
  * javaFX启动器
@@ -190,6 +199,15 @@ class MainApplication : Application() {
                 preInit()
                 StartupController.update(0.48, "$PROGRAM_NAME：加载插件与策略…")
                 InitializerConfig.initializer.init()
+                // The schedule poll must start only after PluginInitializer has
+                // published the strategy catalog.  Starting it from
+                // Starting the schedule poll with the other services creates a
+                // short-lived "paired strategy
+                // missing" snapshot while the catalog is still empty; that
+                // can make a recovery path use the wrong deck or refuse a
+                // valid strategy/slot binding.
+                WorkTimeListener.launch
+                log.info { "SCHEDULE_LISTENER_STARTED_AFTER_PLUGIN_INIT" }
                 StartupController.update(0.82, "$PROGRAM_NAME：准备主界面…")
             }.onSuccess {
                 Platform.runLater {
@@ -228,6 +246,7 @@ class MainApplication : Application() {
         DebugRunController.prearmBeforeScheduleChecks()
         launchService()
         LifecycleTrace.start()
+        DiagnosticRetentionService.start()
         CardGroupUtil.applyEnabledCardGroups()
         ShutdownHookConfig.init
     }
@@ -259,20 +278,28 @@ class MainApplication : Application() {
         stage.showingProperty().addListener(stageShowingListener)
         stage.setOnCloseRequest { event ->
             event.consume()
-            LifecycleTrace.markMainWindow(false, "close-request-consumed-hide")
-            log.warn { "主窗口收到关闭请求：仅隐藏窗口，脚本和托盘继续运行；使用托盘退出或 Alt+P 才会结束进程" }
-            stage.hide()
+            LifecycleTrace.markMainWindow(false, "close-request-shutdown")
+            log.info { "主窗口收到关闭请求：执行完整退出，不最小化到托盘" }
+            shutdownSoft()
         }
         stage.show()
         ExistingInstanceSignal.startWatcher()
         val explicitAutoStart = System.getProperty("hs.script.autostart") == "true"
         val configuredAutoStart = ConfigUtil.getBoolean(ConfigEnum.START_ON_OPEN)
-        if (explicitAutoStart || configuredAutoStart) {
+        val refusalReason = DebugRunController.hardCapRefusalReason()
+        val shouldStart = shouldAutoStart(
+            rawArgs = parameters.raw,
+            namedPause = parameters.named["pause"],
+            systemAutoStart = explicitAutoStart,
+            configuredAutoStart = configuredAutoStart,
+            blockedByHardCapRefusal = refusalReason != null,
+        )
+        if (shouldStart) {
             go {
-                Thread.sleep(1000)
-                LifecycleTrace.mark("auto-start-requested source=${if (explicitAutoStart) "system-property" else "config"}")
-                PauseStatus.isPause = false
+                resumeFromStartupAutoStart(if (explicitAutoStart) "system-property" else "config")
             }
+        } else if (refusalReason != null && (explicitAutoStart || configuredAutoStart)) {
+            log.error { "AUTO_START_BLOCKED source=show-main-page reason=debug-run-hard-cap-refused refusal=${refusalReason.toLogToken()}" }
         }
     }
 
@@ -293,7 +320,7 @@ class MainApplication : Application() {
         isPauseItem.addActionListener(
             object : AbstractAction() {
                 override fun actionPerformed(e: ActionEvent?) {
-                    PauseStatus.asyncSetPause(!PauseStatus.isPause)
+                    PauseStatus.asyncSetManualPause(!PauseStatus.isPause)
                 }
             },
         )
@@ -341,11 +368,11 @@ class MainApplication : Application() {
             settingsItem,
             quitItem,
         )
-        if (BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta") {
+        if (BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL)) {
             if (initialized) {
-                log.info { "BETA_TRAY_READY mode=AWT label=$channelLabel show=available exit=available" }
+                log.info { "CHANNEL_TRAY_READY channel=${BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)} mode=AWT label=$channelLabel show=available exit=available" }
             } else {
-                log.error { "BETA_TRAY_UNAVAILABLE label=$channelLabel show=unavailable exit=unavailable" }
+                log.error { "CHANNEL_TRAY_UNAVAILABLE channel=${BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)} label=$channelLabel show=unavailable exit=unavailable" }
             }
         }
     }
@@ -390,7 +417,7 @@ class MainApplication : Application() {
                 callback =
                     object : CSystemDll.TrayCallback {
                         override fun invoke() {
-                            PauseStatus.asyncSetPause(!PauseStatus.isPause)
+                            PauseStatus.asyncSetManualPause(!PauseStatus.isPause)
                         }
                     }
             }
@@ -495,7 +522,6 @@ class MainApplication : Application() {
             go { GlobalHotkeyListener.launch }
         }
         VersionListener.launch
-        WorkTimeListener.launch
         StatisticsListener.launch
     }
 
@@ -517,20 +543,25 @@ class MainApplication : Application() {
         val namedPause = this.parameters.named["pause"]
         val systemAutoStart = System.getProperty("hs.script.autostart") == "true"
         val startOnOpen = ConfigUtil.getBoolean(ConfigEnum.START_ON_OPEN)
+        val refusalReason = DebugRunController.hardCapRefusalReason()
         val shouldStart = shouldAutoStart(
             rawArgs = args,
             namedPause = namedPause ?: pause,
             systemAutoStart = systemAutoStart,
             configuredAutoStart = startOnOpen,
+            blockedByHardCapRefusal = refusalReason != null,
         )
         log.info {
             "AUTO_START_DECISION rawPause=$pause namedPause=$namedPause " +
-                "systemProperty=$systemAutoStart configStartOnOpen=$startOnOpen decision=$shouldStart"
+                "systemProperty=$systemAutoStart configStartOnOpen=$startOnOpen " +
+                "hardCapRefused=${refusalReason != null} decision=$shouldStart"
         }
         if (shouldStart) {
             log.info { "接收到开始参数，开始脚本" }
             Thread.sleep(1000)
-            PauseStatus.isPause = false
+            resumeFromStartupAutoStart("check-arg")
+        } else if (refusalReason != null) {
+            log.error { "AUTO_START_BLOCKED source=check-arg reason=debug-run-hard-cap-refused refusal=${refusalReason.toLogToken()}" }
         } else {
             // Keep normal launches quiet.  The About and Version windows
             // remain available from the main UI, but an upgrade or first run
@@ -539,9 +570,24 @@ class MainApplication : Application() {
         }
     }
 
+    /** Recheck at dispatch time so a refusal racing with startup cannot be cleared by auto-start. */
+    private fun resumeFromStartupAutoStart(source: String) {
+        val refusalReason = DebugRunController.hardCapRefusalReason()
+        if (refusalReason != null) {
+            log.error { "AUTO_START_BLOCKED source=$source reason=debug-run-hard-cap-refused refusal=${refusalReason.toLogToken()}" }
+            return
+        }
+        LifecycleTrace.mark("auto-start-requested source=$source")
+        PauseStatus.isPause = false
+    }
+
     private fun checkSystem() {
         if (RuntimeSafety.safeNative) {
-            log.info { "E2E运行：跳过原生权限检查" }
+            val e2eEnabled = System.getProperty("hs.script.e2e") == "true"
+            log.info {
+                "SAFE_NATIVE_PRIVILEGE_CHECK_SKIPPED enabled=true e2e=$e2eEnabled " +
+                    "reason=${if (e2eEnabled) "e2e" else "message-mode-safe-native-default"}"
+            }
         } else CSystemDll.INSTANCE.isRunAsAdministrator().isFalse {
             val text = "当前进程不是以管理员启动，功能可能受限"
             log.warn { text }
@@ -574,10 +620,10 @@ class MainApplication : Application() {
                 // Beta E2E must retain a visible tray because closing the
                 // window is intentionally hide-only. Stable E2E keeps the
                 // native-tray skip used by the stability harness.
-                val betaChannel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
-                if (betaChannel) {
+                val betaDerivedChannel = BuildChannel.isBetaDerived(BuildInfo.RELEASE_CHANNEL)
+                if (betaDerivedChannel) {
                     val channelLabel = "${BuildInfo.RELEASE_CHANNEL_LABEL} · $PROGRAM_NAME"
-                    log.info { "BETA_TRAY_INIT mode=AWT label=$channelLabel" }
+                    log.info { "CHANNEL_TRAY_INIT channel=${BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)} mode=AWT label=$channelLabel" }
                     setSystemTray()
                 } else {
                     log.info { "E2E运行：跳过系统托盘结构初始化" }
@@ -615,6 +661,7 @@ class MainApplication : Application() {
                 }
                 go {
                     Thread.sleep(5000)
+                    LifecycleTrace.markGuardianStopped("unsupported-aot-native-mode")
                     exitProcess(0)
                 }
             } else if (aoting) {

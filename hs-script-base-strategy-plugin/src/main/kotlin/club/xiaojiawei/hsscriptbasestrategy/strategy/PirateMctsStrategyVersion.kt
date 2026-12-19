@@ -10,7 +10,9 @@ import club.xiaojiawei.hsscriptbasestrategy.VersionInfo
  * strategy cannot remain indistinguishable in the dropdown after a rebuild.
  */
 object PirateMctsStrategyVersion {
-    const val REVISION = "1.2"
+    // Bump whenever Pirate Warrior or Pirate Demon Hunter decision rules,
+    // mode availability, or mulligan contracts change.
+    const val REVISION = "3.3"
 
     private val buildVersion: String
         get() = VersionInfo.VERSION.removePrefix("v").substringBefore('-')

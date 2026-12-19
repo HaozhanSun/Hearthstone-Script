@@ -13,20 +13,45 @@ import kotlin.test.assertTrue
 class BuildChannelUiContractTest {
 
     @Test
-    fun `version text renders the injected channel label`() {
+    fun `main footer renders version channel and human readable Pacific artifact timestamp`() {
         assertEquals("Stable", BuildChannel.label("stable"))
         assertEquals("Beta", BuildChannel.label(" BETA "))
+        assertEquals("Release Candidate", BuildChannel.label(" release-candidate "))
         assertEquals("Unknown", BuildChannel.label("nightly"))
         assertEquals("stable", BuildChannel.identityToken("stable"))
         assertEquals("beta", BuildChannel.identityToken("beta"))
+        assertEquals("release-candidate", BuildChannel.identityToken(" RELEASE-CANDIDATE "))
         assertEquals("unknown", BuildChannel.identityToken("nightly"))
+        assertEquals("hs-script-beta", BuildChannel.mainWindowTitle("hs-script", "beta"))
+        assertEquals("HS Script Release Candidate", BuildChannel.mainWindowTitle("hs-script", "release-candidate"))
+        assertEquals("hs-script", BuildChannel.mainWindowTitle("hs-script", "stable"))
+        assertEquals("hs-script", BuildChannel.mainWindowTitle("hs-script", "unknown"))
+        assertTrue(BuildChannel.isBetaDerived("beta"))
+        assertTrue(BuildChannel.isBetaDerived("release-candidate"))
+        assertTrue(!BuildChannel.isBetaDerived("stable"))
+        val artifactTimestamp = "2026-10-01 09:50:57 PDT"
         assertEquals(
-            "当前版本：v4.16.194 · 渠道：Beta",
-            formatVersionText("v4.16.194", "Beta"),
+            "当前版本：v4.16.194 · 渠道：Beta\n构建时间（Pacific）：$artifactTimestamp",
+            formatVersionText("v4.16.194", "Beta", artifactTimestamp),
         )
         assertEquals(
-            "当前版本：v4.16.194 · 渠道：Stable",
-            formatVersionText("v4.16.194", "Stable"),
+            "当前版本：v4.16.194 · 渠道：Beta\n构建时间（Pacific）：$artifactTimestamp",
+            formatVersionText("v4.16.194", "Beta", "  $artifactTimestamp  "),
+            "second-precision artifact timestamp should remain visible and cleanly formatted",
+        )
+        assertEquals(
+            "当前版本：v4.16.194 · 渠道：Stable\n构建时间（Pacific）：$artifactTimestamp",
+            formatVersionText("v4.16.194", "Stable", artifactTimestamp),
+        )
+        assertEquals(
+            "当前版本：${BuildInfo.VERSION} · 渠道：${BuildInfo.RELEASE_CHANNEL_LABEL}\n" +
+                "构建时间（Pacific）：${BuildInfo.BUILD_TIMESTAMP_PACIFIC}",
+            formatVersionText(BuildInfo.VERSION, BuildInfo.RELEASE_CHANNEL_LABEL, BuildInfo.BUILD_TIMESTAMP_PACIFIC),
+        )
+        assertTrue(
+            Regex("\\d{4}-\\d{2}-\\d{2} \\d{2}:\\d{2}:\\d{2} (PDT|PST)")
+                .matches(BuildInfo.BUILD_TIMESTAMP_PACIFIC),
+            "embedded build timestamp must show human-readable Pacific date, minutes, and seconds",
         )
     }
 
@@ -34,25 +59,58 @@ class BuildChannelUiContractTest {
     fun `release channel is injected through build metadata and deploy arguments`() {
         val root = repositoryRoot()
         val channel = Files.readString(root.resolve("release-channel.json"))
-        assertTrue(channel.contains("\"channel\": \"beta\""))
+        fun field(name: String): String? =
+            Regex("\\\"$name\\\"\\s*:\\s*\\\"([^\\\"]*)\\\"").find(channel)?.groupValues?.get(1)
+        val expectedChannelFiles = when (field("channel")) {
+            "stable" -> Triple("Hearthstone Script", "Hearthstone Script.lnk", "hs-script.exe")
+            "beta" -> Triple("Hearthstone Script Beta", "Hearthstone Script Beta.lnk", "hs-script-beta.ico")
+            "release-candidate" -> Triple(
+                "Hearthstone Script Release Candidate",
+                "Hearthstone Script Release Candidate.lnk",
+                "hs-script-release-candidate.ico",
+            )
+            else -> null
+        }
+        val expectedFiles = expectedChannelFiles
+            ?: error("release-channel.json must identify a supported channel")
+        assertEquals(expectedFiles.first, field("runtimeDirectoryName"))
+        assertEquals(expectedFiles.second, field("shortcutName"))
+        assertEquals(expectedFiles.third, field("iconFileName"))
 
-        val buildInfo = Files.readString(root.resolve("hs-script-app/src/main/resources-filtered/build.info"))
-        assertTrue(buildInfo.contains("channel=\${build-channel}"))
+        val buildInfoTemplate = Files.readString(root.resolve("hs-script-app/src/main/resources-filtered/build.info"))
+        assertTrue(buildInfoTemplate.contains("channel=\${build-channel}"))
 
         val pom = Files.readString(root.resolve("pom.xml"))
         assertTrue(pom.contains("<build-channel>UNKNOWN</build-channel>"))
 
         val deploy = Files.readString(root.resolve("build-and-deploy.ps1"))
         assertTrue(deploy.contains("-Dbuild-channel=\$Channel"))
+        val releaseTestSelector = Regex("-Dtest=([^']+)").find(deploy)?.groupValues?.get(1)
+            ?: error("release path must define its focused test selector")
+        assertTrue(releaseTestSelector.split(',').contains("MainLayoutTest"),
+            "Beta release verification must run the stats layout regression")
+        assertTrue(releaseTestSelector.split(',').contains("BuildChannelUiContractTest"),
+            "Beta release verification must run the channel UI contract")
 
         val controller = Files.readString(root.resolve(
             "hs-script-app/src/main/java/club/xiaojiawei/hsscript/controller/javafx/MainController.kt",
         ))
+        val windowEnum = Files.readString(root.resolve(
+            "hs-script-app/src/main/java/club/xiaojiawei/hsscript/enums/WindowEnum.kt",
+        ))
         assertTrue(controller.contains("BuildInfo.RELEASE_CHANNEL_LABEL"))
+        assertTrue(controller.contains("BuildInfo.VERSION"))
+        assertTrue(controller.contains("BuildInfo.BUILD_TIMESTAMP_PACIFIC"))
+        assertTrue(controller.contains("构建时间（Pacific）"))
+        assertTrue(windowEnum.contains("BuildChannel.mainWindowTitle(PROGRAM_NAME, BuildInfo.RELEASE_CHANNEL)"))
+        assertTrue(Files.readString(root.resolve("hs-script-app/src/main/resources/fxml/main.fxml"))
+            .contains("fx:id=\"versionText\""))
+
+        assertTrue(buildInfoTemplate.contains("buildTimestampPacific=\${local-build-timestamp-pacific}"))
     }
 
     @Test
-    fun `beta hidden-window lifecycle has a labeled tray and single-instance show signal`() {
+    fun `beta-derived hidden-window lifecycle has a labeled tray and single-instance show signal`() {
         val root = repositoryRoot()
         val mainApplication = Files.readString(root.resolve(
             "hs-script-app/src/main/java/club/xiaojiawei/hsscript/MainApplication.kt",
@@ -68,8 +126,8 @@ class BuildChannelUiContractTest {
         ))
         val assembly = Files.readString(root.resolve("hs-script-app/assembly.xml"))
 
-        assertTrue(mainApplication.contains("BETA_TRAY_INIT mode=AWT"))
-        assertTrue(mainApplication.contains("BETA_TRAY_READY mode=AWT"))
+        assertTrue(mainApplication.contains("CHANNEL_TRAY_INIT channel="))
+        assertTrue(mainApplication.contains("CHANNEL_TRAY_READY channel="))
         assertTrue(mainApplication.contains("显示窗口（\${BuildInfo.RELEASE_CHANNEL_LABEL}）"))
         assertTrue(mainApplication.contains("WindowUtil.showStage(WindowEnum.MAIN)"))
         assertTrue(mainApplication.contains("shutdownSoft()"))

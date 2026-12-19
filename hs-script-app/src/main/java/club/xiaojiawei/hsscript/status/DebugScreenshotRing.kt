@@ -4,6 +4,8 @@ import club.xiaojiawei.hsscript.consts.LOG_PATH
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import java.awt.GraphicsEnvironment
 import java.awt.Rectangle
 import java.awt.Robot
@@ -81,10 +83,19 @@ object DebugScreenshotRing {
         event: String,
         reason: String,
         enforceCooldown: Boolean = false,
+        recoveryEncoding: Boolean = false,
     ): SavedScreenshot? = runCatching {
         if (enforceCooldown && !tryAcquireCapture(event)) return null
         synchronized(writeLock) {
-            val directory = File(LOG_PATH, "debug-screenshots")
+            val legacyDirectory = File(LOG_PATH, "debug-screenshots")
+            val directory = BetaArtifactStorage.directory("debug-screenshots", legacyDirectory)
+            if (!BetaArtifactStorage.canWrite(directory)) {
+                log.warn {
+                    "DEBUG_SCREENSHOT_SKIPPED event=$event reason=artifact-volume-reserve " +
+                        "path=${directory.absolutePath}"
+                }
+                return null
+            }
             if (!directory.exists() && !directory.mkdirs()) {
                 log.warn { "DEBUG_SCREENSHOT_FAILED event=$event reason=mkdir path=${directory.absolutePath}" }
                 return null
@@ -92,7 +103,9 @@ object DebugScreenshotRing {
             val stamp = synchronized(timestampFormat) { timestampFormat.format(Date()) }
             val safeEvent = event.replace(Regex("[^A-Za-z0-9._-]"), "_").take(80)
             val file = File(directory, "debug-$stamp-$safeEvent-${UUID.randomUUID()}.png")
-            if (!ImageIO.write(image, "png", file)) {
+            val fastRecovery = recoveryEncoding && BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL) == "beta"
+            val written = if (fastRecovery) RecoveryPngWriter.write(image, file) else ImageIO.write(image, "png", file)
+            if (!written) {
                 log.warn { "DEBUG_SCREENSHOT_FAILED event=$event reason=png-writer path=${file.absolutePath}" }
                 return null
             }

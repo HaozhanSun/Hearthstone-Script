@@ -1,6 +1,9 @@
 package club.xiaojiawei.hsscriptcardsdk.mcts
 
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildChannel
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptcardsdk.bean.Action
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
@@ -11,6 +14,7 @@ import java.nio.file.Path
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 
 /**
  * Durable, machine-readable evidence for MCTS decisions.
@@ -26,11 +30,43 @@ object MctsReplayTrace {
 
     private val lock = Any()
     private val nextSequence = ConcurrentHashMap<String, Long>()
+    private val writeFailureBackoff = ConcurrentHashMap<String, Long>()
+    private val betaFailureRetryNanos = TimeUnit.SECONDS.toNanos(60)
     private var fallbackGameKey = "session-${System.currentTimeMillis()}"
     @Volatile
     private var visualSnapshotter: ((War, String, Int, String?, String, String) -> String?)? = null
     @Volatile
     private var visualBridgeLookupAttempted = false
+    @Volatile
+    private var terminalEvidenceProbe: ((War) -> ControllerTerminalEvidence?)? = null
+    @Volatile
+    private var actionConfirmationProbe: ((String, String, Long) -> Boolean)? = null
+
+    /** Stable fields shared by dispatch and outcome records for one chosen root action. */
+    fun actionOutcomeDetails(node: MonteCarloTreeNode, outcome: String): Map<String, Any?> =
+        actionOutcomeDetails(listOf(node), node.applyAction, outcome)
+
+    /**
+     * Action outcome evidence must follow the action that will actually be
+     * dispatched. A live-scan fallback can replace an empty/EndTurn search
+     * result, so the search path may be empty or may describe a different
+     * action. Only attach the MCTS decision identity when its root action is
+     * the exact action selected by the controller.
+     */
+    fun actionOutcomeDetails(
+        path: List<MonteCarloTreeNode>,
+        selectedAction: Action,
+        outcome: String,
+    ): Map<String, Any?> {
+        val selectedNode = path.firstOrNull()?.takeIf { it.applyAction === selectedAction }
+        return linkedMapOf(
+            "decisionId" to selectedNode?.rootDecisionId,
+            "outcome" to outcome,
+            "creatorCardId" to selectedAction.creator?.cardId,
+            "creatorEntityId" to selectedAction.creator?.entityId,
+            "selectionSource" to if (selectedNode == null) "LIVE_FALLBACK" else "MCTS_PATH",
+        )
+    }
 
     /**
      * Optional app-layer bridge for visual evidence. The card SDK cannot
@@ -43,6 +79,29 @@ object MctsReplayTrace {
     ) {
         visualSnapshotter = snapshotter
     }
+
+    /** Optional read-only app bridge for current-game terminal evidence. */
+    fun installTerminalEvidenceProbe(probe: (War) -> ControllerTerminalEvidence?) {
+        terminalEvidenceProbe = probe
+    }
+
+    fun controllerTerminalEvidence(war: War): ControllerTerminalEvidence? = runCatching {
+        ensureAppVisualBridge()
+        terminalEvidenceProbe?.invoke(war)
+    }.getOrNull()
+
+    /** App-layer bridge for fresh authoritative Power.log action evidence. */
+    fun installActionConfirmationProbe(probe: (String, String, Long) -> Boolean) {
+        actionConfirmationProbe = probe
+    }
+
+    fun hasAuthoritativeActionConfirmation(entityId: String, actionType: String, since: Long): Boolean =
+        runCatching {
+            ensureAppVisualBridge()
+            actionConfirmationProbe?.invoke(entityId, actionType, since) == true
+        }.onFailure { error ->
+            log.debug { "MCTS Power.log action probe unavailable: ${error.javaClass.simpleName}" }
+        }.getOrDefault(false)
 
     fun captureActionSnapshot(
         war: War,
@@ -86,9 +145,19 @@ object MctsReplayTrace {
         rootDirectory: File? = null,
     ): Path? {
         return synchronized(lock) {
+            val channel = BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)
+            val channelStorage = channel in setOf("stable", "beta", "release-candidate")
+            val artifactRoot = System.getProperty("hs.script.artifact-root")
+            if (channelStorage && System.getProperty("hs.script.artifact-storage.disabled") == "true") return@synchronized null
+            if (channelStorage && !artifactRoot.isNullOrBlank() && !hasArtifactReserve(File(artifactRoot))) {
+                return@synchronized null
+            }
             runCatching {
                 val directory = gameDirectory(war, rootDirectory)
                 val key = directory.absolutePath
+                val now = System.nanoTime()
+                val retryAt = writeFailureBackoff[key]
+                if (channelStorage && retryAt != null && now - retryAt < 0L) return@synchronized null
                 val sequence = (nextSequence[key] ?: 0L) + 1L
                 nextSequence[key] = sequence
                 val record = linkedMapOf<String, Any?>(
@@ -116,11 +185,30 @@ object MctsReplayTrace {
                     StandardOpenOption.WRITE,
                     StandardOpenOption.APPEND,
                 )
+                if (channelStorage) writeFailureBackoff.remove(key)
                 file
             }.onFailure { error ->
-                log.warn(error) { "MCTS回放记录失败 event=$event reason=$reason" }
+                if (channelStorage) {
+                    val key = runCatching { gameDirectory(war, rootDirectory).absolutePath }.getOrNull()
+                    if (key != null) {
+                        val retryAt = System.nanoTime() + betaFailureRetryNanos
+                        val previous = writeFailureBackoff.put(key, retryAt)
+                        if (previous == null || System.nanoTime() - previous >= 0L) {
+                            log.warn { "MCTS回放记录写入失败；channel=${channel}将暂停重试60秒 event=$event reason=$reason error=${error.javaClass.simpleName}" }
+                        }
+                    }
+                } else {
+                    log.warn(error) { "MCTS回放记录失败 event=$event reason=$reason" }
+                }
             }.getOrNull()
         }
+    }
+
+    private fun hasArtifactReserve(directory: File): Boolean {
+        var existing = directory
+        while (!existing.exists() && existing.parentFile != null) existing = existing.parentFile
+        val usable = runCatching { Files.getFileStore(existing.toPath()).usableSpace }.getOrDefault(0L)
+        return usable >= 5L * 1024L * 1024L * 1024L
     }
 
     /** Returns the durable directory for one game and applies 50-game FIFO. */
@@ -180,7 +268,13 @@ object MctsReplayTrace {
         "cost" to card.cost,
         "attack" to card.atc,
         "health" to card.health,
+        "durability" to card.durability,
         "damage" to card.damage,
+        "remainingDurability" to if (card.cardType === CardTypeEnum.WEAPON) {
+            (card.durability - card.damage).coerceAtLeast(0)
+        } else {
+            null
+        },
         "type" to card.cardType.name,
         "exhausted" to card.isExhausted,
         "uncertain" to card.isUncertain,

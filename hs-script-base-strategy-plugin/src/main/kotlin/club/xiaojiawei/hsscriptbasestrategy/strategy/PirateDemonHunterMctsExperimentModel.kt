@@ -19,6 +19,8 @@ import club.xiaojiawei.hsscriptcardsdk.mcts.CardTriggerSimulator
 import club.xiaojiawei.hsscriptcardsdk.mcts.CardTimingPolicy
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsActionOrderPhase
 import club.xiaojiawei.hsscriptcardsdk.mcts.MctsDecisionModel
+import club.xiaojiawei.hsscriptcardsdk.mcts.MctsCardDiagnostics
+import club.xiaojiawei.hsscriptcardsdk.mcts.PirateDamageAuraPolicy
 import club.xiaojiawei.hsscriptcardsdk.util.CardUtil
 import kotlin.math.max
 
@@ -33,6 +35,8 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
     const val PATCHES_THE_PILOT = "VAC_933"
     const val SIGIL_OF_SKYDIVING = "VAC_925"
     const val BATTLEFIELD = "AV_661"
+    /** Fel Barrage: deal 2 damage twice to the lowest-health enemy. */
+    const val FEL_BARRAGE = "SW_040"
     const val TERROR_HARVEST = "EDR_840"
     const val ADRENALINE_FIEND = "VAC_927"
     const val PARACHUTE_BRIGAND = "DRG_056"
@@ -90,6 +94,8 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         HOZEN_ROUGHHOUSER,
         "VAC_430",
         ETERNAL_AMALGAM,
+        BATTLEFIELD,
+        FEL_BARRAGE,
     )
 
     fun isKnownTunedCardId(cardId: String): Boolean {
@@ -206,16 +212,38 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
 
     override fun isActionLegal(action: Action, war: War): Boolean {
         if (PirateLethalAttackPolicy.isLethalFaceAction(action, war)) return true
+        if (PirateHeroAttackTargetPolicy.shouldBlockHeroPowerAgainstUnkillableTaunt(action, war)) return false
         if (!PirateHeroAttackTargetPolicy.isLegal(action, war)) return false
+        if (PirateAttackOrderPolicy.isUnkillableTauntMinionAttack(action, war, ::effectivePirateAttack)) {
+            return false
+        }
         if (action === TurnOverAction) {
             // EndTurn is never legal while the parser still exposes a
             // hero/weapon attack signal. This deliberately uses the state
             // signal even if one parser pass has not generated target
             // actions yet; the live controller will rescan instead of ending
             // the turn on stale data.
-            return !hasHeroAttackSignal(war)
+            // A parser-level attack signal is not itself a legal action: an
+            // unkillable Taunt can make every generated hero attack illegal.
+            // Permit EndTurn in that terminal case so the root does not go
+            // empty, while still suppressing EndTurn when one legal hero
+            // attack remains.
+            return !hasHeroAttackSignal(war) || !hasLegalHeroAttackAction(war)
         }
         val creator = action.creator ?: return true
+        if (action is PlayAction && isCard(creator, BATTLEFIELD) && friendlyMinionCount(war) < 2) {
+            // AV_661 may be exposed through the opaque fallback when its
+            // parser fails. The two-minion requirement must therefore be hard
+            // legality, not only a negative MCTS prior.
+            return false
+        }
+        if (action is PlayAction && isCard(creator, MAGNIFYING_GLAIVE) &&
+            !shouldPlayMagnifyingGlaive(creator, war)
+        ) {
+            // REV_509 draws only up to three cards. Hold it when playing it
+            // would not draw and it cannot immediately kill an enemy minion.
+            return false
+        }
         if (action is PlayAction && creator.cardType === CardTypeEnum.WEAPON) {
             // Replacing a weapon destroys the remaining attack opportunity.
             // The live executor adds a turn-local legality wrapper as well,
@@ -230,11 +258,40 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         return true
     }
 
+    override fun actionFilterReason(action: Action, war: War): String? {
+        if (PirateAttackOrderPolicy.isUnkillableTauntMinionAttack(action, war, ::effectivePirateAttack)) {
+            return "TAUNT_ATTACK_BLOCKED reason=friendly-minion-cannot-kill-and-would-be-sacrificed"
+        }
+        if (PirateHeroAttackTargetPolicy.isHeroAttackBlockedByUnkillableTaunt(action, war)) {
+            return "TAUNT_BLOCKED reason=hero-cannot-kill-and-face-illegal"
+        }
+        if (PirateHeroAttackTargetPolicy.shouldBlockHeroPowerAgainstUnkillableTaunt(action, war)) {
+            return "HERO_POWER_DEFERRED reason=still-cannot-kill-taunt"
+        }
+        return null
+    }
+
+    override fun allowsActionOrderReopen(action: Action, war: War): Boolean {
+        // Coin adds temporary mana. If the phase fence has just observed the
+        // Coin as SPELL_PLAY, the planned one-cost minion must still be
+        // allowed to follow it; otherwise a valid global plan such as
+        // Treasure Distributor -> Coin -> Pilot Patches is stranded and the
+        // hero power becomes the only remaining action. Keep the exception
+        // limited to board-development actions and actual temporary mana.
+        return actionOrderPhase(action, war) === MctsActionOrderPhase.MINION_PLAY &&
+            war.me.tempResources > 0
+    }
+
     override fun isLethalAction(action: Action, war: War): Boolean =
         PirateLethalAttackPolicy.isLethalFaceAction(action, war)
 
     override fun actionOrderPhase(action: Action, war: War): MctsActionOrderPhase? {
+        if (PirateConditionalDamageSpellPolicy.canKill(action, war)) {
+            return MctsActionOrderPhase.TACTICAL_SPELL
+        }
         val tauntEarlyHeroAction = allowsTauntEarlyHeroAction(war)
+        val weaponAttackNeedsHeroPower =
+            PirateAttackOrderPolicy.shouldUseHeroPowerBeforeWeaponAttack(war)
         val cliffsideAction = action.creator?.let { isCard(it, DANGEROUS_CLIFFSIDE) } == true
         val cliffside = war.me.playArea.cards.firstOrNull {
             isCard(it, DANGEROUS_CLIFFSIDE) && it.isAlive()
@@ -276,7 +333,7 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             action is PowerAction && action.creator?.cardType === CardTypeEnum.HERO_POWER ->
                 if (tauntEarlyHeroAction) {
                     MctsActionOrderPhase.EARLY_HERO_ACTION
-                } else if (PirateAttackOrderPolicy.hasAdrenalineFiend(war)) {
+                } else if (weaponAttackNeedsHeroPower || PirateAttackOrderPolicy.hasAdrenalineFiend(war)) {
                     MctsActionOrderPhase.HERO_POWER
                 } else {
                     MctsActionOrderPhase.EARLY_HERO_ACTION
@@ -284,7 +341,7 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             action is AttackAction && action.creator?.cardType === CardTypeEnum.HERO ->
                 if (tauntEarlyHeroAction) {
                     MctsActionOrderPhase.EARLY_HERO_ACTION
-                } else if (PirateAttackOrderPolicy.hasAdrenalineFiend(war)) {
+                } else if (weaponAttackNeedsHeroPower || PirateAttackOrderPolicy.hasAdrenalineFiend(war)) {
                     MctsActionOrderPhase.HERO_ATTACK
                 } else {
                     MctsActionOrderPhase.EARLY_HERO_ACTION
@@ -296,6 +353,16 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
     override fun isMandatoryAction(action: Action, war: War): Boolean {
         val cliffside = war.me.playArea.cards.firstOrNull { isCard(it, DANGEROUS_CLIFFSIDE) && it.isAlive() }
 
+        // Nu Ling Naga must remain the last friendly-minion attacker. Do not
+        // let the Adrenaline Fiend or setup mandatory filters pull its attack
+        // back into the current node while another minion can still attack.
+        if (PirateAttackOrderPolicy.shouldDeferNuLingNagaAttack(action, war)) return false
+
+        // Adrenaline Fiend is the final friendly-minion attacker. Let the
+        // other Pirates attack first so their attacks can build hero attack
+        // while the Fiend remains alive to provide its trigger.
+        if (PirateAttackOrderPolicy.shouldDeferAdrenalineFiendAttack(action, war)) return false
+
         val earlyZilliax = war.me.handArea.cards.firstOrNull {
             isZilliax(it) &&
                 !it.isUncertain &&
@@ -304,6 +371,21 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         }
         if (earlyZilliax != null) {
             return action is PlayAction && action.creator?.entityId == earlyZilliax.entityId
+        }
+
+        // Cliffside is a higher-priority trigger chain than the Adrenaline
+        // Fiend attack shortcut below. If the location is ready, consume it
+        // before any hero-power/attack resource line can compete. This also
+        // covers the opaque PowerAction fallback when the location parser
+        // emits no bespoke action.
+        if (
+            cliffside != null &&
+            cliffside.canPower() &&
+            freeSlots(war) >= cliffsideActivationSlots(war)
+        ) {
+            return action is PowerAction && action.creator?.let { card ->
+                isCard(card, DANGEROUS_CLIFFSIDE) && card.cardType === CardTypeEnum.LOCATION
+            } == true
         }
 
         // A visible Taunt permits hero-first combat after hand plays. Consume
@@ -322,6 +404,18 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         // allowing hand plays, hero power, or the hero attack to compete.
         if (hasAdrenalineFiend(war) && hasAttackableMinionAction(war)) {
             return action is AttackAction && action.creator?.cardType === CardTypeEnum.MINION
+        }
+
+        // A direct friendly-minion kill exposed by the fresh re-plan must
+        // beat the face-damage prior.  This keeps the two Pirate MCTS models
+        // consistent after an earlier attack leaves a hostile minion at lethal
+        // health.
+        if (PirateAttackOrderPolicy.hasDirectFriendlyMinionKillAction(war, ::effectivePirateAttack)) {
+            return PirateAttackOrderPolicy.isDirectFriendlyMinionKillAction(
+                action,
+                war,
+                ::effectivePirateAttack,
+            )
         }
 
         // When the hero cannot kill a threat by itself but the hero plus one
@@ -394,6 +488,29 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             (!war.me.playArea.isFull || card.cardType !== CardTypeEnum.MINION)
 
     override fun isDeferredAction(action: Action, war: War): Boolean {
+        if (PirateAttackOrderPolicy.shouldDeferNuLingNagaAttack(action, war)) return true
+        if (PirateAttackOrderPolicy.shouldDeferAdrenalineFiendAttack(action, war)) return true
+
+        // Hozen Roughhouser and equivalent Pirate attack-trigger support
+        // minions should survive until ordinary attackable Pirates have
+        // attacked. Use persistent database markers rather than a single
+        // card-name special case. Two support minions alone must not defer one
+        // another forever, so only an ordinary attackable minion qualifies.
+        if (
+            action is AttackAction &&
+            action.creator?.let(::isPersistentPirateAttackSupport) == true
+        ) {
+            return hasOtherOrdinaryAttackableMinionAction(war, action.creator)
+        }
+
+        // Weapons Attendant only produces its deck weapon when another
+        // friendly Pirate is already on board. If another executable action
+        // exists, wait for it to create that Pirate; allow the Attendant when
+        // it is the only remaining action.
+        if (action is PlayAction && action.creator?.let { isCard(it, WEAPONS_ATTENDANT) } == true) {
+            return !hasFriendlyPirateOnBoard(war) && hasOtherPlayableAction(war, action.creator)
+        }
+
         // Demon Hunter's hero power is a resource sink, not an opening move.
         // Keep it out of the current node while any non-hero-power action is
         // still available. It becomes legal again on the next re-plan after
@@ -414,6 +531,13 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         // guard, not a score preference: a receding-horizon re-plan must not
         // discard a remaining attack opportunity or replay a stale hand
         // weapon after the first weapon was dispatched.
+        val creator = action.creator
+        if (action is PlayAction && creator?.let { isCard(it, BATTLEFIELD) } == true &&
+            friendlyMinionCount(war) < 2
+        ) return true
+        if (action is PlayAction && creator?.let { isCard(it, MAGNIFYING_GLAIVE) } == true &&
+            !shouldPlayMagnifyingGlaive(creator, war)
+        ) return true
         if (action is PlayAction && action.creator?.cardType === CardTypeEnum.WEAPON) {
             return war.me.playArea.weapon != null
         }
@@ -423,6 +547,16 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         // as a last-resort action when it is the only useful play.
         if (action is PlayAction && action.creator?.let { isCard(it, PARACHUTE_BRIGAND) } == true) {
             return hasOtherPlayableAction(war, action.creator)
+        }
+
+        // Patches is a last-resort free/one-mana board-development action.
+        // Keeping it visible beside another playable card lets the generic
+        // score model choose it too early, which can strand mana that a
+        // higher-cost location or minion would have consumed.  Defer it while
+        // another card or board action is available, but retain it when it is
+        // genuinely the only remaining card action.
+        if (action is PlayAction && action.creator?.let { isCard(it, PATCHES_THE_PIRATE) } == true) {
+            return hasOtherPlayableCardAction(war, action.creator)
         }
 
         // Blindeye Judge is a last-resort draw card. Remove it from the
@@ -437,10 +571,19 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
     override fun actionPrior(action: Action, war: War): Double {
         val card = action.creator ?: return if (action.javaClass.simpleName == "TurnOverAction") -50.0 else 0.0
         val me = war.me
+        if (PirateConditionalDamageSpellPolicy.isAction(action)) {
+            return PirateConditionalDamageSpellPolicy.softPrior(action, war)
+        }
         val otherPirates = me.playArea.cards.count { isPirate(it) && it.entityId != card.entityId }
         val attackablePirates = me.playArea.cards.count { isPirate(it) && it.canAttack() }
         val friendlyMinions = me.playArea.cards.count { it.cardType === CardTypeEnum.MINION }
         val futurePirates = futurePirateSummons(war)
+        if (action is AttackAction && isPersistentPirateAttackSupport(card)) {
+            // The deferred-action hook is the hard ordering rule. Keep a
+            // negative prior as a defensive signal for callers that inspect
+            // the model without the normal root filtering.
+            return -14.0
+        }
         if (action is PlayAction && card.cardType === CardTypeEnum.WEAPON) {
             return if (war.me.playArea.weapon != null) -48.0 else 4.0
         }
@@ -459,10 +602,10 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             isCard(card, HOZEN_ROUGHHOUSER) ->
                 if (otherPirates == 0) -24.0 else 6.0 + attackablePirates * 1.5
             isCard(card, WEAPONS_ATTENDANT) -> {
-                val otherPirateOnBoard = me.playArea.cards.any { isPirate(it) }
+                val otherPirateOnBoard = hasFriendlyPirateOnBoard(war)
                 val currentWeapon = me.playArea.weapon
                 when {
-                    !otherPirateOnBoard -> -22.0
+                    !otherPirateOnBoard -> -60.0
                     currentWeapon == null -> 14.0 + attackablePirates
                     // A weapon already on board is filtered as illegal above;
                     // keep this prior defensive for callers that inspect the
@@ -480,6 +623,21 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
                 // last-resort development play instead of competing with
                 // immediate board actions.
                 if (friendlyMinions <= 1) -22.0 else 4.0 + friendlyMinions
+            isCard(card, FEL_BARRAGE) -> {
+                // SW_040 has no user-selected target: Hearthstone resolves
+                // both hits against the lowest-health enemy.  Keep the
+                // parser/engine action authoritative and only add a value
+                // signal from visible state; never manufacture a target.
+                val lowestHealth = war.rival.playArea.cards
+                    .filter { it.isAlive() }
+                    .minOfOrNull { it.blood() }
+                when {
+                    lowestHealth == null -> 1.0
+                    lowestHealth <= 4 -> 28.0
+                    lowestHealth <= 6 -> 12.0
+                    else -> 5.0
+                }
+            }
             isCard(card, ADRENALINE_FIEND) ->
                 // This is a board-development Pirate DH card.  A current
                 // attack is valuable, but its absence must not turn the card
@@ -506,7 +664,11 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             }
             isCard(card, MAGNIFYING_GLAIVE) -> {
                 val handAfterPlay = (me.handArea.cards.size - 1).coerceAtLeast(0)
-                if (handAfterPlay >= 3 && !hasHighThreatEnemy(me)) -18.0 else 5.0
+                when {
+                    canMagnifyingGlaiveDraw(handAfterPlay) -> 5.0
+                    canMagnifyingGlaiveKillMinion(card, war) -> 18.0
+                    else -> -24.0
+                }
             }
             isCard(card, BLINDEYE_JUDGE) ->
                 if (hasOtherPlayableAction(war, card)) -28.0 else -2.0
@@ -592,6 +754,10 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         val creator = action.creator
         var expectedReward = 0.0
         var stopRollout = false
+
+        if (PirateConditionalDamageSpellPolicy.applyConditionalDamage(before, after, action) > 0) {
+            expectedReward += 4.0
+        }
 
         if (action is AttackAction && creator != null) {
             val attackerAfter = after.me.playArea.findByEntityId(creator.entityId)
@@ -714,12 +880,19 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             if (otherPirates <= 0) -7.0 else otherPirates * 2.0
 
         val battlefieldInHand = me.handArea.cards.count { isCard(it, BATTLEFIELD) }
-        if (battlefieldInHand > 0) score += if (minions == 0) -6.0 else minions * 1.2
+        if (battlefieldInHand > 0) score += if (minions < 2) -12.0 else minions * 1.2
 
         val glaiveInHand = me.handArea.cards.count { isCard(it, MAGNIFYING_GLAIVE) }
         if (glaiveInHand > 0) {
             val handAfter = (me.handArea.cards.size - glaiveInHand).coerceAtLeast(0)
-            score += if (handAfter >= 3 && !hasHighThreatEnemy(me)) -6.0 else 3.0
+            val canKill = me.handArea.cards.any {
+                isCard(it, MAGNIFYING_GLAIVE) && canMagnifyingGlaiveKillMinion(it, war)
+            }
+            score += when {
+                canMagnifyingGlaiveDraw(handAfter) -> 3.0
+                canKill -> 3.0
+                else -> -10.0
+            }
         }
 
         if (me.handArea.cards.any { isCard(it, BLINDEYE_JUDGE) } && hasOtherPlayableAction(war, null)) {
@@ -749,7 +922,7 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
             card.entityId != excluded?.entityId &&
                 !isCard(card, BLINDEYE_JUDGE) &&
                 !isCard(card, PARACHUTE_BRIGAND) &&
-                !card.isUncertain &&
+                (!card.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)) &&
                 card.cost <= me.usableResource &&
                 (card.cardType !== CardTypeEnum.MINION || !me.playArea.isFull) &&
                 hasPlayableHandAction(card, war)
@@ -766,6 +939,27 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
     }
 
     /**
+     * Patches must yield to another playable card, but not to a hero power or
+     * an attack. Those actions are still valid follow-up work after the card
+     * phase has exhausted the hand.
+     */
+    private fun hasOtherPlayableCardAction(war: War, excluded: Card?): Boolean {
+        val me = war.me
+        val handAction = me.handArea.cards.any { card ->
+            card.entityId != excluded?.entityId &&
+                !isCard(card, BLINDEYE_JUDGE) &&
+                !isCard(card, PARACHUTE_BRIGAND) &&
+                !isCard(card, PATCHES_THE_PIRATE) &&
+                (!card.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)) &&
+                card.cost <= me.usableResource &&
+                (card.cardType !== CardTypeEnum.MINION || !me.playArea.isFull) &&
+                hasPlayableHandAction(card, war)
+        }
+        val boardAction = me.playArea.cards.any { hasGeneratedBoardAction(it, war) }
+        return handAction || boardAction
+    }
+
+    /**
      * Count only a hand action that would survive the same legality and
      * deferral checks as the MCTS root.  A parser-generated action by itself
      * is not enough: special-card policy may still remove it before search.
@@ -774,7 +968,8 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         val generated = runCatching { card.action.generatePlayActions(war, war.me) }
             .getOrDefault(emptyList())
         return generated.any { isActionLegal(it, war) && !isDeferredAction(it, war) } ||
-            (generated.isEmpty() && canCreateOpaqueAction(card, war))
+            (generated.isEmpty() && (canCreateOpaqueAction(card, war) ||
+                MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)))
     }
 
     /** Whether the current state has useful work other than hero power. */
@@ -782,7 +977,7 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         val me = war.me
         val handAction = me.handArea.cards.any { card ->
             !isCard(card, BLINDEYE_JUDGE) &&
-                !card.isUncertain &&
+                (!card.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)) &&
                 !shouldDefer(card, war) &&
                 card.cost <= me.usableResource &&
                 (card.cardType !== CardTypeEnum.MINION || !me.playArea.isFull) &&
@@ -815,6 +1010,36 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
                     .getOrDefault(false)
             }
 
+    private fun hasFriendlyPirateOnBoard(war: War): Boolean =
+        war.me.playArea.cards.any {
+            it.cardType === CardTypeEnum.MINION && isPirate(it) && it.isAlive()
+        }
+
+    private fun hasOtherOrdinaryAttackableMinionAction(war: War, excluded: Card?): Boolean =
+        war.me.playArea.cards
+            .filter {
+                it.entityId != excluded?.entityId &&
+                    it.cardType === CardTypeEnum.MINION &&
+                    it.isAlive() &&
+                    !isPersistentPirateAttackSupport(it) &&
+                    it.canAttack()
+            }
+            .any { card ->
+                runCatching { card.action.generateAttackActions(war, war.me).isNotEmpty() }
+                    .getOrDefault(false)
+            }
+
+    /**
+     * Persistent Pirate attack support is identified from database markers:
+     * `isAura` covers explicit aura cards and `isTriggerVisual` covers cards
+     * such as VAC_938 whose trigger is represented visually by Hearthstone.
+     */
+    private fun isPersistentPirateAttackSupport(card: Card): Boolean =
+        card.cardType === CardTypeEnum.MINION &&
+            isPirate(card) &&
+            card.isAlive() &&
+            (card.isAura || card.isTriggerVisual)
+
     private fun allowsTauntEarlyHeroAction(war: War): Boolean =
         PirateAttackOrderPolicy.hasAttackableEnemyTaunt(war) &&
             PirateAttackOrderPolicy.hasHeroAttackAction(war) &&
@@ -846,23 +1071,36 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         return hero.canAttack() || weaponBacked
     }
 
+    private fun hasLegalHeroAttackAction(war: War): Boolean {
+        val hero = war.me.playArea.hero ?: return false
+        return runCatching {
+            hero.action.generateAttackActions(war, war.me).any { attack ->
+                PirateLethalAttackPolicy.isLethalFaceAction(attack, war) ||
+                    PirateHeroAttackTargetPolicy.isLegal(attack, war)
+            }
+        }.getOrDefault(false)
+    }
+
     private fun hasCoinUnlockingNonHeroPowerCard(war: War): Boolean {
         val me = war.me
-        val coinAvailable = me.handArea.cards.any { it.isCoinCard && !it.isUncertain }
+        val coinAvailable = me.handArea.cards.any {
+            it.isCoinCard && (!it.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(it))
+        }
         if (!coinAvailable) return false
 
         val afterCoinMana = me.usableResource + 1
         return me.handArea.cards.any { card ->
             !card.isCoinCard &&
                 !isCard(card, BLINDEYE_JUDGE) &&
-                !card.isUncertain &&
+                (!card.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)) &&
                 !shouldDefer(card, war) &&
                 card.cost > me.usableResource &&
                 card.cost <= afterCoinMana &&
                 (card.cardType !== CardTypeEnum.MINION || !me.playArea.isFull) &&
                 (
                     card.action.generatePlayActions(war, me).isNotEmpty() ||
-                        canCreateOpaqueAction(card, war)
+                        canCreateOpaqueAction(card, war) ||
+                        MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)
                 )
         }
     }
@@ -921,7 +1159,7 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
         val hozenCount = war.me.playArea.cards.count {
             isCard(it, HOZEN_ROUGHHOUSER) && it.isAlive() && it.entityId != card.entityId
         }
-        return card.atc + hozenCount
+        return PirateDamageAuraPolicy.outgoingDamage(card, card.atc + hozenCount, war)
     }
 
     private fun canFollowWithHeroPower(war: War, card: Card): Boolean {
@@ -957,6 +1195,26 @@ object PirateDemonHunterMctsExperimentModel : MctsDecisionModel {
 
     private fun hasHighThreatEnemy(me: Player): Boolean =
         me.war.rival.playArea.cards.any { it.isTaunt || it.atc >= 5 || it.health >= 6 }
+
+    private fun friendlyMinionCount(war: War): Int =
+        war.me.playArea.cards.count { it.cardType === CardTypeEnum.MINION && it.isAlive() }
+
+    private fun canMagnifyingGlaiveDraw(handAfterPlay: Int): Boolean = handAfterPlay < 3
+
+    private fun canMagnifyingGlaiveKillMinion(card: Card, war: War): Boolean {
+        // A weapon play replaces the equipped weapon and therefore its direct
+        // attack window is governed by the weapon card being played. Do not
+        // reuse a stale/current hero attack value from the old weapon.
+        val weaponAttack = card.atc.coerceAtLeast(0)
+        return weaponAttack > 0 && war.rival.playArea.cards.any {
+            it.cardType === CardTypeEnum.MINION && it.isAlive() && it.blood() <= weaponAttack
+        }
+    }
+
+    private fun shouldPlayMagnifyingGlaive(card: Card, war: War): Boolean {
+        val handAfterPlay = (war.me.handArea.cards.size - 1).coerceAtLeast(0)
+        return canMagnifyingGlaiveDraw(handAfterPlay) || canMagnifyingGlaiveKillMinion(card, war)
+    }
 
     private fun confirmedZilliaxAuraCount(war: War): Int =
         war.me.playArea.cards.count { isZilliax(it) && it.isAlive() }

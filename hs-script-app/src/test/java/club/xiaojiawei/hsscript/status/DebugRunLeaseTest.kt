@@ -53,6 +53,61 @@ class DebugRunLeaseTest {
     }
 
     @Test
+    fun `extension lengthens total window up to max from original start and never shrinks or renews`() {
+        var nowNanos = 0L
+        var wallClock = 1_000L
+        val scheduledDelays = mutableListOf<Long>()
+        val lease = DebugRunLease(
+            nanoTime = { nowNanos },
+            wallClockMillis = { wallClock },
+            schedule = { delayNanos, _ ->
+                scheduledDelays += delayNanos
+                object : java.util.concurrent.ScheduledFuture<Any?> {
+                    override fun getDelay(unit: java.util.concurrent.TimeUnit): Long = 0L
+                    override fun compareTo(other: java.util.concurrent.Delayed): Int = 0
+                    override fun cancel(mayInterruptIfRunning: Boolean): Boolean = true
+                    override fun isCancelled(): Boolean = false
+                    override fun isDone(): Boolean = false
+                    override fun get(): Any? = null
+                    override fun get(timeout: Long, unit: java.util.concurrent.TimeUnit): Any? = null
+                }
+            },
+        )
+
+        val first = lease.enable(10L * 60_000L)
+        assertEquals(1_000L + 10L * 60_000L, first.endEpochMillis)
+
+        nowNanos = 5L * 60L * 1_000_000_000L
+        wallClock = 1_000L + 5L * 60_000L
+        val extended = lease.enable(29L * 60_000L)
+        assertEquals(first.startEpochMillis, extended.startEpochMillis)
+        assertEquals(1_000L + 29L * 60_000L, extended.endEpochMillis)
+        assertEquals(24L * 60_000L, extended.remainingMillis)
+        // Expiry was re-armed for the extended remaining window.
+        assertEquals(24L * 60L * 1_000_000_000L, scheduledDelays.last())
+
+        // Shorter or equal requests are idempotent; oversized requests cap
+        // at start + MAX instead of renewing from now.
+        assertEquals(extended.endEpochMillis, lease.enable(10L * 60_000L).endEpochMillis)
+        assertEquals(extended.endEpochMillis, lease.enable(29L * 60_000L).endEpochMillis)
+        val capped = lease.enable(DebugRunLease.MAX_DURATION_MILLIS * 2)
+        assertEquals(1_000L + DebugRunLease.MAX_DURATION_MILLIS, capped.endEpochMillis)
+        assertEquals(capped.endEpochMillis, lease.enable(DebugRunLease.MAX_DURATION_MILLIS).endEpochMillis)
+    }
+
+    @Test
+    fun `restoring a shorter bounded window preserves its original deadline`() {
+        val lease = DebugRunLease(
+            nanoTime = { 30_000L * 1_000_000L },
+            wallClockMillis = { 31_000L },
+        )
+        val restored = lease.restoreAbsoluteWindow(1_000L, 1_000L + 60_000L)
+        assertEquals(DebugRunLease.State.ACTIVE, restored.state)
+        assertEquals(61_000L, restored.endEpochMillis)
+        assertEquals(30_000L, restored.remainingMillis)
+    }
+
+    @Test
     fun `monotonic expiry is independent from wall clock jumps`() {
         var nowNanos = 0L
         var wallClock = 10_000L
@@ -105,6 +160,69 @@ class DebugRunLeaseTest {
         assertEquals(DebugRunLease.State.DISABLED, afterRestart.state)
         assertEquals(0L, afterRestart.startEpochMillis)
         assertEquals(DebugRunLease.State.DISABLED, lease.snapshot().state)
+
+        // Recovery from a bad/expired persisted lease never auto-arms. The
+        // explicit user toggle is the only action that may create a new cap.
+        val explicitlyRearmed = lease.enable()
+        assertEquals(DebugRunLease.State.ACTIVE, explicitlyRearmed.state)
+        assertEquals(DebugRunLease.MAX_DURATION_MILLIS, explicitlyRearmed.remainingMillis)
+        assertEquals(200L + DebugRunLease.MAX_DURATION_MILLIS, explicitlyRearmed.endEpochMillis)
+    }
+
+    @Test
+    fun `restart can arm a fresh default thirty minute lease`() {
+        var nowNanos = 0L
+        var wallClock = 100L
+        val lease = DebugRunLease(nanoTime = { nowNanos }, wallClockMillis = { wallClock })
+
+        val beforeRestart = lease.enable(30_000L)
+        nowNanos = 5_000_000_000L
+        wallClock = 10_000L
+        val afterRestart = lease.resetForRestart(defaultEnabled = true)
+
+        assertEquals(DebugRunLease.State.ACTIVE, afterRestart.state)
+        assertEquals(DebugRunLease.MAX_DURATION_MILLIS, afterRestart.remainingMillis)
+        assertEquals(10_000L, afterRestart.startEpochMillis)
+        assertEquals(10_000L + DebugRunLease.MAX_DURATION_MILLIS, afterRestart.endEpochMillis)
+        assertNotEquals(beforeRestart.endEpochMillis, afterRestart.endEpochMillis)
+    }
+
+    @Test
+    fun `restoring after process restart preserves original deadline instead of extending run`() {
+        var nowNanos = 25L * 60L * 1_000_000_000L
+        var nowMillis = 1_000L + 25L * 60L * 1_000L
+        val lease = DebugRunLease(
+            nanoTime = { nowNanos },
+            wallClockMillis = { nowMillis },
+        )
+        val originalStart = 1_000L
+        val originalEnd = originalStart + DebugRunLease.MAX_DURATION_MILLIS
+
+        val restored = lease.restoreAbsoluteWindow(originalStart, originalEnd)
+
+        assertEquals(DebugRunLease.State.ACTIVE, restored.state)
+        assertEquals(originalStart, restored.startEpochMillis)
+        assertEquals(originalEnd, restored.endEpochMillis)
+        assertEquals(5L * 60L * 1_000L, restored.remainingMillis)
+        nowNanos += 5L * 60L * 1_000_000_000L
+        nowMillis = originalEnd
+        assertEquals(DebugRunLease.State.EXPIRED, lease.snapshot().state)
+    }
+
+    @Test
+    fun `expired restored run remains expired and cannot be auto rearmed`() {
+        val originalStart = 1_000L
+        val originalEnd = originalStart + DebugRunLease.MAX_DURATION_MILLIS
+        val lease = DebugRunLease(
+            nanoTime = { 40L * 60L * 1_000_000_000L },
+            wallClockMillis = { originalEnd + 10L },
+        )
+
+        val restored = lease.restoreAbsoluteWindow(originalStart, originalEnd)
+
+        assertEquals(DebugRunLease.State.EXPIRED, restored.state)
+        assertEquals(0L, restored.remainingMillis)
+        assertEquals(DebugRunLease.State.EXPIRED, lease.snapshot().state)
     }
 
     @Test

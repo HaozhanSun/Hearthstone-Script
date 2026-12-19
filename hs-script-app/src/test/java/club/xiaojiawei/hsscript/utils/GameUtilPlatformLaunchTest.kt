@@ -27,6 +27,38 @@ class GameUtilPlatformLaunchTest {
     }
 
     @Test
+    fun `Beta startup selects the registered Beta app and requests the WTCG launch verb`() {
+        val platform = "C:\\Program Files\\Battle.net\\Battle.net.exe"
+        val game = "D:\\Hearthstone"
+
+        assertEquals(
+            listOf(platform, "--game=hs_beta", "--exec=launch WTCG"),
+            GameUtil.buildPlatformCommand(platform, true, AppRuntimeChannel.BETA, game),
+        )
+    }
+
+    @Test
+    fun `Stable startup retains the established WTCG command`() {
+        val platform = "C:\\Program Files\\Battle.net\\Battle.net.exe"
+
+        assertEquals(
+            listOf(platform, "--exec=launch WTCG"),
+            GameUtil.buildPlatformCommand(platform, true, AppRuntimeChannel.STABLE, "D:\\Hearthstone"),
+        )
+    }
+
+    @Test
+    fun `Release Candidate startup retains the isolated Beta game install command`() {
+        val platform = "C:\\Program Files\\Battle.net\\Battle.net.exe"
+        val game = "D:\\Hearthstone"
+
+        assertEquals(
+            listOf(platform, "--game=hs_beta", "--gamepath=$game", "-uid", "hs_beta"),
+            GameUtil.buildPlatformCommand(platform, true, AppRuntimeChannel.RELEASE_CANDIDATE, game),
+        )
+    }
+
+    @Test
     fun `blank platform path is rejected before process creation`() {
         assertFailsWith<IllegalArgumentException> {
             GameUtil.buildPlatformCommand("  ", launchGame = true)

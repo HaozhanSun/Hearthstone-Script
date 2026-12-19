@@ -1,11 +1,16 @@
 package club.xiaojiawei.hsscript.controller.javafx.settings
 
 import club.xiaojiawei.hsscript.bean.SettingItem
+import club.xiaojiawei.hsscript.component.ConfigCheckBox
+import club.xiaojiawei.hsscript.component.ConfigFloatNumberField
+import club.xiaojiawei.hsscript.component.ConfigNumberField
+import club.xiaojiawei.hsscript.component.ConfigSwitch
 import club.xiaojiawei.hsscript.component.SettingHBox
 import club.xiaojiawei.hsscript.controller.javafx.settings.view.SettingsView
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.enums.WindowEnum
 import club.xiaojiawei.hsscript.interfaces.StageHook
+import club.xiaojiawei.hsscript.utils.ConfigExUtil
 import club.xiaojiawei.hsscript.utils.WindowUtil
 import club.xiaojiawei.hsscript.utils.getBoolean
 import club.xiaojiawei.kt.ext.runUILater
@@ -13,6 +18,8 @@ import javafx.application.Platform
 import javafx.beans.property.DoubleProperty
 import javafx.fxml.Initializable
 import javafx.scene.Node
+import javafx.scene.Parent
+import javafx.scene.control.ComboBox
 import javafx.scene.control.ScrollPane
 import javafx.scene.control.Tab
 import javafx.scene.input.KeyCode
@@ -192,9 +199,41 @@ class SettingsController : SettingsView(), Initializable, StageHook {
         return null
     }
 
-    fun showTab(window: WindowEnum) {
-        windowMap[window]?.let {
-            tabPane.selectionModel.select(it)
+    fun showTab(window: WindowEnum): Boolean {
+        val tab = windowMap[window] ?: return false
+        tabPane.selectionModel.select(tab)
+        return tabPane.selectionModel.selectedItem === tab
+    }
+
+    fun selectedTabWindow(): WindowEnum? =
+        tabPane.selectionModel.selectedItem?.properties?.get(windowKey) as? WindowEnum
+
+    /**
+     * Refresh every already-loaded bound config component from the stored
+     * config, e.g. after a bridge SetConfig while this window is open.
+     * Unloaded tabs read fresh values when first constructed.
+     */
+    fun refreshBoundConfigComponents() {
+        val roots = listOfNotNull(rootPane) + tabPane.tabs.mapNotNull { it.content }
+        roots.forEach { refreshNode(it) }
+    }
+
+    private fun refreshNode(node: Node) {
+        when (node) {
+            is ConfigCheckBox -> node.refreshFromConfig()
+            is ConfigSwitch -> node.refreshFromConfig()
+            is ConfigNumberField -> node.refreshFromConfig()
+            is ConfigFloatNumberField -> node.refreshFromConfig()
+            else -> {
+                if (node.id == "fileLogLevelComboBox" && node is ComboBox<*>) {
+                    @Suppress("UNCHECKED_CAST")
+                    (node as ComboBox<String>).value =
+                        ConfigExUtil.getFileLogLevel().levelStr.uppercase()
+                }
+            }
+        }
+        if (node is Parent) {
+            node.childrenUnmodifiable.forEach { refreshNode(it) }
         }
     }
 

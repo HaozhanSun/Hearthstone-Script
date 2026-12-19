@@ -9,7 +9,9 @@ import club.xiaojiawei.hsscript.enums.WindowEnum
 class WindowConfig(
     var x: Int, var y: Int,
     var width: Int, var height: Int,
-    val windowEnum: WindowEnum
+    val windowEnum: WindowEnum,
+    /** Older configs omit this and are migrated to the current default placement. */
+    var userPositioned: Boolean = false,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true

@@ -4,6 +4,9 @@ import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.UnsynchronizedAppenderBase
 import club.xiaojiawei.hsscript.utils.UiLogFormatter
+import club.xiaojiawei.hsscript.utils.E2EWindowDiscoveryUiGate
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import java.util.concurrent.ArrayBlockingQueue
 
 /**
@@ -21,11 +24,14 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
         private var lastUiMessage = ""
         private var lastUiMessageAt = 0L
         private var lastUiPhaseMessage = ""
+        private val e2eWindowDiscoveryUiGate = E2EWindowDiscoveryUiGate()
 
     }
 
     override fun append(event: ILoggingEvent) {
-        if (event.level.levelInt >= Level.INFO_INT && shouldShowInUi(event)) {
+        if (event.level.levelInt >= Level.INFO_INT &&
+            shouldShowInUi(event.formattedMessage ?: "", event.level.levelInt)
+        ) {
             // The file appender receives every event.  The UI queue is only a
             // concise operational feed; dropping the oldest item is safer
             // than throwing when a noisy card/parser burst fills the queue.
@@ -36,11 +42,22 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
         }
     }
 
-    private fun shouldShowInUi(event: ILoggingEvent): Boolean {
-        val message = event.formattedMessage ?: ""
+    internal fun shouldShowInUi(
+        message: String,
+        levelInt: Int,
+        betaNoiseReduction: Boolean = DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL),
+    ): Boolean {
         if (UiLogFormatter.isHiddenFromUi(message)) return false
-        if (message.contains("E2E_INPUT_")) return false
-        if (message.contains("行为类-解析卡牌") && event.level.levelInt <= Level.WARN_INT) return false
+        if (UiLogFormatter.isMctsDecisionExplanation(message)) return true
+        if (betaNoiseReduction && message.startsWith("MCTS_OPERATOR_WARNING ")) return true
+        // Beta's pane is an action queue rather than a mirror of log severity:
+        // automatic status, metrics, and recovery stay in hs_script.log at
+        // their original level. Only explicit human requests are admitted.
+        if (betaNoiseReduction) return UiLogFormatter.isBetaUserActionRequest(message)
+        // Successful Robot details belong to DEBUG/file evidence. Do not
+        // suppress WARN/ERROR input failures from the operator-facing feed.
+        if (message.contains("E2E_INPUT_") && levelInt < Level.WARN_INT) return false
+        if (message.contains("行为类-解析卡牌") && levelInt <= Level.WARN_INT) return false
 
         // A phase handler can process many Power.log batches while the game
         // remains in one phase. The detailed batches stay in hs_script.log;
@@ -56,11 +73,12 @@ class ExtraLogAppender : UnsynchronizedAppenderBase<ILoggingEvent>() {
             }
         }
 
-        if (event.level.levelInt >= Level.ERROR_INT) return true
-        if (event.level.levelInt >= Level.WARN_INT) return true
+        if (levelInt >= Level.ERROR_INT) return true
+        if (levelInt >= Level.WARN_INT) return true
+        if (!e2eWindowDiscoveryUiGate.shouldShow(message)) return false
 
         val importantMarkers = arrayOf(
-            "当前处于", "当前模式", "开始匹配", "匹配失败", "已完成第", "已重置游戏状态",
+            "当前处于", "当前模式", "开始匹配", "匹配失败", "已完成第", "已完成总第", "已重置游戏状态",
             "GAME_RESULT_SCREENSHOT", "MULLIGAN_SCREENSHOT", "E2E_", "RANK_POLICY", "RANK_OCR", "收到换牌输入", "换牌选择",
             "自动换牌动作已提交", "自动换牌线程结束", "换牌阶段确认完成", "脚本",
             "触发投降", "策略请求投降", "投降", "执行出牌策略", "阶段转换已确认"

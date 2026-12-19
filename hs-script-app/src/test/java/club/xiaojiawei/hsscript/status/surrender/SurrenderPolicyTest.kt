@@ -3,6 +3,7 @@ package club.xiaojiawei.hsscript.status.surrender
 import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import club.xiaojiawei.hsscriptbase.enums.ModeEnum
 import club.xiaojiawei.hsscript.enums.ConfigEnum
+import club.xiaojiawei.hsscript.enums.SpecialCardEnum
 import club.xiaojiawei.hsscript.ocr.OcrHealth
 import club.xiaojiawei.hsscript.ocr.OcrProviderKind
 import club.xiaojiawei.hsscript.ocr.OcrRecognition
@@ -12,7 +13,9 @@ import club.xiaojiawei.hsscript.ocr.PaddleXOcrSettings
 import club.xiaojiawei.hsscript.status.DebugScreenshotRing
 import club.xiaojiawei.hsscript.status.ActionDispatchGate
 import club.xiaojiawei.hsscript.status.PauseStatus
+import club.xiaojiawei.hsscript.strategy.phase.ReplaceCardPhaseStrategy
 import club.xiaojiawei.hsscript.utils.ConfigUtil
+import club.xiaojiawei.hsscript.utils.GameUtil
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.Player
 import club.xiaojiawei.hsscriptcardsdk.bean.TestCardAction
@@ -34,6 +37,59 @@ import java.time.LocalDateTime
 import javax.imageio.ImageIO
 
 class SurrenderPolicyTest {
+
+    @Test
+    fun `mandatory rank surrender remains a hard fence when later callbacks see capture failure`() {
+        SurrenderPolicy.resetForNewGame()
+        MulliganRankDispatchBarrier.resetForTest()
+        MandatoryRankSurrenderGuard.resetForTest()
+        try {
+            val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
+            assertTrue(MulliganRankDispatchBarrier.requireSurrender(ticket) != null)
+
+            val war = warWithRivalHero("星界雪怒")
+            assertNull(SurrenderPolicy.evaluateTurnStart(war))
+            assertNull(SurrenderPolicy.evaluateOpponentHeroBeforeMulligan(war))
+            assertTrue(SurrenderPolicy.mandatoryRankSurrenderPending())
+        } finally {
+            MandatoryRankSurrenderGuard.resetForTest()
+            MulliganRankDispatchBarrier.resetForTest()
+            SurrenderPolicy.resetForNewGame()
+        }
+    }
+
+    @Test
+    fun `turn-start consumer keeps NeverSurrender pending barrier ahead of ordinary actions`() {
+        val source = sequenceOf(
+            Path.of("src/main/java/club/xiaojiawei/hsscript/strategy/phase/GameTurnPhaseStrategy.kt"),
+            Path.of("hs-script-app/src/main/java/club/xiaojiawei/hsscript/strategy/phase/GameTurnPhaseStrategy.kt"),
+        ).map { it.toFile() }.firstOrNull { it.isFile }?.readText()
+            ?: error("GameTurnPhaseStrategy source unavailable")
+        val pendingGuard = source.indexOf("SurrenderPolicy.mandatoryRankSurrenderPending()")
+        val outCard = source.indexOf("OutCardThread", pendingGuard)
+        assertTrue(pendingGuard >= 0, "turn-start must consult the mandatory rank barrier")
+        assertTrue(outCard > pendingGuard, "ordinary turn actions must follow the pending-rank guard")
+
+        // The NeverSurrender setting is intentionally irrelevant while the
+        // mandatory barrier is pending: policy evaluation must still defer.
+        MulliganRankDispatchBarrier.resetForTest()
+        MandatoryRankSurrenderGuard.resetForTest()
+        val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
+        assertTrue(MulliganRankDispatchBarrier.requireSurrender(ticket) != null)
+        assertTrue(NeverSurrenderPolicy.shouldBlock(enabled = true, mandatoryRank = false))
+        assertNull(SurrenderPolicy.evaluateTurnStart(warWithRivalHero("星界雪怒")))
+        assertFalse(
+            ActionDispatchGate.allowForState(
+                action = "strategy.turn-start",
+                paused = false,
+                working = true,
+                mandatoryRankSurrenderPending = true,
+                recoveryCapabilityValid = false,
+            ),
+        )
+        MandatoryRankSurrenderGuard.resetForTest()
+        MulliganRankDispatchBarrier.resetForTest()
+    }
 
     @Test
     fun `persistent streaks are reconstructed in end time order after restart`() {
@@ -91,6 +147,27 @@ class SurrenderPolicyTest {
         )
         assertFalse(surrenderDecision!!.shouldSurrender)
         assertTrue(surrenderDecision.blocksAutomaticSurrender)
+    }
+
+    @Test
+    fun `rank policy accepts only five or ten and mandatory rank decisions bypass surrender protections`() {
+        val streakBlock = SurrenderPolicy.persistentStreakDecision(
+            PersistentStreakSnapshot(consecutiveSurrenders = 7, consecutiveWins = 0),
+        )!!
+        assertTrue(streakBlock.blocksAutomaticSurrender)
+
+        val ineligibleLegend = SurrenderPolicy.evaluateCurrentRank(
+            rank = 5220,
+            tier = CurrentRankDetector.RankTier.UNKNOWN,
+        )
+        val unresolved = SurrenderPolicy.unresolvedRankDecision(attempts = 3)
+
+        assertTrue(ineligibleLegend?.shouldSurrender == true)
+        assertTrue(NeverSurrenderPolicy.isMandatoryRankRule(ineligibleLegend!!.ruleId))
+        assertTrue(NeverSurrenderPolicy.isMandatoryRankRule(unresolved.ruleId))
+        assertTrue(unresolved.shouldSurrender)
+        assertFalse(streakBlock.shouldSurrender)
+        assertFalse(NeverSurrenderPolicy.shouldBlock(enabled = true, mandatoryRank = true))
     }
 
     @Test
@@ -275,6 +352,71 @@ class SurrenderPolicyTest {
     }
 
     @Test
+    fun revealedOpponentRenathalCardRequestsSurrenderBeforeMulligan() {
+        val war = warWithRivalHero("雷克萨")
+        war.addCard(Card(TestCardAction()).apply {
+            cardId = SpecialCardEnum.PRINCE_RENATHAL.cardId
+            cardType = CardTypeEnum.MINION
+        }, war.rival.handArea)
+
+        SurrenderPolicy.resetForNewGame()
+        val result = SurrenderPolicy.evaluateOpponentHeroBeforeMulligan(war)
+
+        assertTrue(result?.shouldSurrender == true)
+        assertEquals("opponent-prince-renathal", result?.ruleId)
+        assertTrue(result?.reason.orEmpty().contains("card-seen"))
+        assertEquals(
+            OpponentHeroInspectionState.SURRENDER_REQUESTED,
+            SurrenderPolicy.currentOpponentHeroInspectionState(),
+        )
+    }
+
+    @Test
+    fun initialFortyHealthFallbackRequestsSurrenderBeforeMulligan() {
+        val war = warWithRivalHero("雷克萨").apply {
+            rival.playArea.hero!!.health = 40
+            rival.playArea.hero!!.damage = 0
+        }
+
+        SurrenderPolicy.resetForNewGame()
+        val result = SurrenderPolicy.evaluateOpponentHeroBeforeMulligan(war)
+
+        assertTrue(result?.shouldSurrender == true)
+        assertEquals("opponent-health-is-40", result?.ruleId)
+        assertTrue(result?.reason.orEmpty().contains("source=Power.log"))
+    }
+
+    @Test
+    fun revealedOpponentDemonSeedRequestsUnifiedSurrenderFromAnyPowerLogZone() {
+        val war = warWithRivalHero("雷克萨")
+        war.addCard(Card(TestCardAction()).apply {
+            cardId = SpecialCardEnum.THE_DEMON_SEED.cardId
+            entityName = SpecialCardEnum.THE_DEMON_SEED.comment
+            cardType = CardTypeEnum.ENCHANTMENT
+        }, war.rival.secretArea)
+
+        SurrenderPolicy.resetForNewGame()
+        val result = SurrenderPolicy.evaluateOpponentPlayedCard(war)
+
+        assertTrue(result?.shouldSurrender == true)
+        assertEquals("opponent-played-card-demon-seed", result?.ruleId)
+        assertTrue(result?.reason.orEmpty().contains("SW_091"))
+        assertTrue(result?.reason.orEmpty().contains("zone=SECRET"))
+        // The same observed entity must not enqueue duplicate surrender work.
+        SurrenderPolicy.markOpponentCardSurrenderTriggered()
+        assertTrue(SurrenderPolicy.opponentCardSurrenderWasTriggered())
+    }
+
+    @Test
+    fun directSurrenderRegistryIsParameterizedForFutureCards() {
+        val rule = SurrenderPolicy.directSurrenderCardRegistry.single { it.key == "demon-seed" }
+
+        assertTrue(rule.cardIds.contains("SW_091"))
+        assertTrue(rule.localizedNames.contains("恶魔之种"))
+        assertTrue(SurrenderPolicy.directSurrenderCardRegistry.isNotEmpty())
+    }
+
+    @Test
     fun nonOriginalHeroShortCircuitsRankDetectorAndRequestsUnifiedSurrender() {
         val war = warWithRivalHero("星界雪怒")
 
@@ -288,14 +430,50 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun unresolvedOpponentHeroWaitsAndNeverStartsRankDetector() {
+    fun unresolvedOpponentHeroDoesNotBlockRankGateLifecycle() {
         val war = warWithRivalHero("")
 
         SurrenderPolicy.resetForNewGame()
         assertNull(SurrenderPolicy.evaluateOpponentHeroBeforeMulligan(war))
         assertEquals(OpponentHeroInspectionState.WAITING_FOR_HERO, SurrenderPolicy.currentOpponentHeroInspectionState())
         assertNull(SurrenderPolicy.evaluateCurrentRankBeforeMulligan())
+        // Initial rank grace still prevents an immediate OCR call, but the
+        // unresolved opponent portrait must not permanently suppress the rank
+        // gate or make the preflight treat null as safe.
         assertEquals(0, SurrenderPolicy.rankDetectorInvocationCountForTest())
+    }
+
+    @Test
+    fun `new game reset clears completed rank state after canceled preflight`() {
+        SurrenderPolicy.forceRankInspectionLatchForTest(
+            completed = true,
+            authorized = false,
+            attempts = 3,
+        )
+        assertTrue(SurrenderPolicy.currentRankCheckCompleted())
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+        assertEquals(3, SurrenderPolicy.rankInspectionAttemptsForTest())
+
+        // This is the same entry point used by the live Power.log/FillDeck
+        // lifecycle after a new game is recognized.
+        ReplaceCardPhaseStrategy.resetForNewGame()
+
+        assertFalse(SurrenderPolicy.currentRankCheckCompleted())
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+        assertEquals(0, SurrenderPolicy.rankInspectionAttemptsForTest())
+    }
+
+    @Test
+    fun `completed rank diagnostic is emitted once across repeated callbacks`() {
+        SurrenderPolicy.forceRankInspectionLatchForTest(
+            completed = true,
+            authorized = false,
+            attempts = 0,
+        )
+
+        assertNull(SurrenderPolicy.evaluateCurrentRankBeforeMulligan())
+        assertNull(SurrenderPolicy.evaluateCurrentRankBeforeMulligan())
+        assertEquals(1, SurrenderPolicy.rankCompletionDiagnosticCountForTest())
     }
 
     @Test
@@ -309,13 +487,23 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun originalHeroAtFortyHealthDoesNotTriggerLegacyHealthSurrender() {
+    fun exactFortyOpponentHealthRequestsDirectSurrenderEvenWhenHeroSkinRuleIsDisabled() {
         val war = warWithRivalHero("加尔鲁什").apply {
             rival.playArea.hero!!.health = 40
             rival.playArea.hero!!.damage = 0
         }
 
-        assertNull(SurrenderPolicy.evaluateTurnStart(war))
+        val previous = ConfigUtil.getBoolean(ConfigEnum.OPPONENT_HERO_NON_ORIGINAL_SURRENDER)
+        try {
+            ConfigUtil.putBoolean(ConfigEnum.OPPONENT_HERO_NON_ORIGINAL_SURRENDER, false)
+            SurrenderPolicy.resetForNewGame()
+            val result = SurrenderPolicy.evaluateTurnStart(war)
+            assertTrue(result?.shouldSurrender == true)
+            assertEquals("opponent-health-is-40", result?.ruleId)
+            assertTrue(result?.reason.orEmpty().contains("source=Power.log"))
+        } finally {
+            ConfigUtil.putBoolean(ConfigEnum.OPPONENT_HERO_NON_ORIGINAL_SURRENDER, previous)
+        }
     }
 
     @Test
@@ -341,6 +529,8 @@ class SurrenderPolicyTest {
         assertEquals(8, CurrentRankDetector.parseRankText("商8"))
         assertEquals(233, CurrentRankDetector.parseRankText("233"))
         assertEquals(257, CurrentRankDetector.parseRankText("257"))
+        assertEquals(21, CurrentRankDetector.parseRankText("21"))
+        assertNull(CurrentRankDetector.parseRankText("20"))
     }
 
     @Test
@@ -404,8 +594,10 @@ class SurrenderPolicyTest {
 
     @Test
     fun rankResolverPreservesClearlyLargeLegendaryRatings() {
+        assertEquals(21, CurrentRankDetector.resolveRankCandidates(listOf("21")))
         assertEquals(233, CurrentRankDetector.resolveRankCandidates(listOf("233")))
         assertEquals(257, CurrentRankDetector.resolveRankCandidates(listOf("257")))
+        assertNull(CurrentRankDetector.resolveRankCandidates(listOf("20")))
     }
 
     @Test
@@ -491,8 +683,51 @@ class SurrenderPolicyTest {
         assertEquals(Rectangle(0, 885, 105, 108), badge)
         assertTrue(badge.x + badge.width <= 105)
         assertTrue(expanded.x + expanded.width <= 100)
-        assertTrue(digit.x + digit.width <= 70)
-        assertTrue(digit.y >= 950)
+        assertTrue(digit.x + digit.width <= 76)
+        assertEquals(Rectangle(31, 944, 45, 34), digit)
+    }
+
+    @Test
+    fun `rank OCR ROI always targets the lower-left mulligan badge at scaled resolutions`() {
+        val referenceBadge = CurrentRankDetector.rankBadgeBoundsForTest(1920, 1080)
+        val referenceDigit = CurrentRankDetector.rankDigitBoundsForTest(1920, 1080)
+
+        assertEquals(Rectangle(0, 885, 105, 108), referenceBadge)
+        assertEquals(Rectangle(31, 944, 45, 34), referenceDigit)
+        for ((width, height) in listOf(2560 to 1440, 1600 to 900, 1280 to 720)) {
+            val badge = CurrentRankDetector.rankBadgeBoundsForScreenPhaseForTest(width, height, "REPLACE_CARD")
+            val digit = CurrentRankDetector.rankDigitBoundsForScreenPhaseForTest(width, height, "REPLACE_CARD")
+            assertEquals((width * 0.055).toInt(), badge.width)
+            assertTrue(kotlin.math.abs(badge.height.toDouble() / height - 0.10) < 0.002)
+            assertTrue(badge.contains(digit))
+        }
+        assertEquals(
+            referenceBadge,
+            CurrentRankDetector.rankBadgeBoundsForScreenPhaseForTest(1920, 1080, "MULLIGAN"),
+            "screen-phase rank detection must use the same in-game lower-left ROI",
+        )
+    }
+
+    @Test
+    fun rankDetectionSelectsTallerSmallRoiWhenFullBadgeIsUnresolved() {
+        fun probe(roi: String, rank: Int?, text: String = rank?.toString().orEmpty()) =
+            CurrentRankDetector.RankProbeResult(
+                roi = roi,
+                bounds = Rectangle(0, 0, 10, 10),
+                scale = if (roi == "bigRoi") 1 else 4,
+                rawText = text,
+                normalizedText = text,
+                candidate = rank?.let { CurrentRankDetector.RankCandidate(it, 0.99) },
+                confidence = 0.99,
+            )
+
+        val selection = CurrentRankDetector.selectRankProbeResults(
+            probe("bigRoi", null, ""),
+            probe("smallRoi", 9),
+        )
+
+        assertEquals("smallRoi", selection.selectedRoi)
+        assertEquals(9, selection.rank)
     }
 
     @Test
@@ -541,9 +776,9 @@ class SurrenderPolicyTest {
             val detection = CurrentRankDetector.detectCapturedImage(screen, saveEvidence = false)
 
             assertEquals(10, detection?.rank)
-            assertEquals(listOf("current-rank-paddlex-badge"), calls)
-            assertEquals(listOf(105 to 108), roiSizes)
-            assertEquals(listOf("rank-badge"), roiLabels)
+            assertEquals(listOf("current-rank-paddlex-badge-smallRoi"), calls)
+            assertEquals(listOf(180 to 136), roiSizes)
+            assertEquals(listOf("rank-badge-small"), roiLabels)
         } finally {
             OcrRuntime.settingsProvider = originalSettingsProvider
             OcrRuntime.paddleXBridgeFactory = originalBridgeFactory
@@ -555,9 +790,16 @@ class SurrenderPolicyTest {
         val originalSettingsProvider = OcrRuntime.settingsProvider
         val originalBridgeFactory = OcrRuntime.paddleXBridgeFactory
         val originalOutput = System.getProperty("hs.script.unknown-state.dir")
+        val originalArtifactRoot = System.getProperty("hs.script.artifact-root")
+        val originalUsableSpaceOverride = club.xiaojiawei.hsscript.status.BetaArtifactStorage.usableSpaceOverrideForTest
         val root = Files.createTempDirectory("rank-evidence-regression-").toFile()
         try {
+            // Beta screenshot writes require the launcher's artifact-root capability
+            // in addition to a category-specific output directory.
+            System.setProperty("hs.script.artifact-root", root.absolutePath)
             System.setProperty("hs.script.unknown-state.dir", root.absolutePath)
+            club.xiaojiawei.hsscript.status.BetaArtifactStorage.usableSpaceOverrideForTest =
+                club.xiaojiawei.hsscript.status.BetaArtifactStorage.MINIMUM_FREE_BYTES
             var ocrText = "10"
             OcrRuntime.settingsProvider = {
                 PaddleXOcrSettings(
@@ -604,6 +846,12 @@ class SurrenderPolicyTest {
             } else {
                 System.setProperty("hs.script.unknown-state.dir", originalOutput)
             }
+            if (originalArtifactRoot == null) {
+                System.clearProperty("hs.script.artifact-root")
+            } else {
+                System.setProperty("hs.script.artifact-root", originalArtifactRoot)
+            }
+            club.xiaojiawei.hsscript.status.BetaArtifactStorage.usableSpaceOverrideForTest = originalUsableSpaceOverride
             root.deleteRecursively()
         }
     }
@@ -713,8 +961,8 @@ class SurrenderPolicyTest {
             assertEquals(233, detection?.rank)
             assertEquals(CurrentRankDetector.RankTier.LEGEND, detection?.tier)
             assertTrue(SurrenderPolicy.isLegendaryDetection(detection))
-            assertNull(SurrenderPolicy.evaluateCurrentRank(233, detection!!.tier))
-            assertEquals(listOf(105 to 108), roiSizes)
+            assertTrue(SurrenderPolicy.evaluateCurrentRank(233, detection!!.tier)!!.shouldSurrender)
+            assertEquals(listOf(180 to 136), roiSizes)
         } finally {
             OcrRuntime.settingsProvider = originalSettingsProvider
             OcrRuntime.paddleXBridgeFactory = originalBridgeFactory
@@ -740,7 +988,7 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun legendaryDetectionPrecedesUnknownRankFallback() {
+    fun numericLegendDetectionDoesNotDependOnSecondaryTierOCR() {
         val detection = CurrentRankDetector.Detection(
             rank = null,
             tier = CurrentRankDetector.RankTier.LEGEND,
@@ -748,19 +996,22 @@ class SurrenderPolicyTest {
             confidence = null,
             captureBounds = Rectangle(0, 0, 57, 47),
         )
-        assertTrue(SurrenderPolicy.isLegendaryDetection(detection))
+        assertFalse(SurrenderPolicy.isLegendaryDetection(detection))
+        assertTrue(SurrenderPolicy.isLegendaryDetection(detection.copy(rank = 233)))
         assertFalse(SurrenderPolicy.isLegendaryDetection(null))
-        assertFalse(
-            SurrenderPolicy.isLegendaryDetection(detection.copy(tier = CurrentRankDetector.RankTier.UNKNOWN)),
+        assertTrue(
+            SurrenderPolicy.isLegendaryDetection(
+                detection.copy(rank = 233, tier = CurrentRankDetector.RankTier.UNKNOWN),
+            ),
         )
     }
 
     @Test
-    fun activeRankFrameWithoutNumberOrLegendaryBlocksSurrenderInsteadOfRequestingIt() {
+    fun activeRankFrameWithoutNumberFailsClosedAndDoesNotBlockMandatorySurrender() {
         val result = SurrenderPolicy.unresolvedRankDecision(attempts = 3)
 
-        assertFalse(result.shouldSurrender)
-        assertTrue(result.blocksAutomaticSurrender)
+        assertTrue(result.shouldSurrender)
+        assertFalse(result.blocksAutomaticSurrender)
         assertEquals("rank-ocr-unresolved", result.ruleId)
     }
 
@@ -768,8 +1019,8 @@ class SurrenderPolicyTest {
     fun providerFailureStillUsesTheSeparateFailClosedDecision() {
         val result = SurrenderPolicy.unresolvedRankDecision(attempts = 3)
 
-        assertFalse(result.shouldSurrender)
-        assertTrue(result.blocksAutomaticSurrender)
+        assertTrue(result.shouldSurrender)
+        assertFalse(result.blocksAutomaticSurrender)
     }
 
     @Test
@@ -792,15 +1043,69 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun rankTenRequestsSurrenderUnderTheCurrentRankPolicy() {
-        assertTrue(SurrenderPolicy.evaluateCurrentRank(10)?.shouldSurrender == true)
+    fun silverRankTenIsAnAllowedTargetUnderTheCurrentRankPolicy() {
+        assertNull(SurrenderPolicy.evaluateCurrentRank(10, CurrentRankDetector.RankTier.SILVER))
     }
 
     @Test
-    fun ranksFiveAndTenRequestSurrenderRegardlessOfTier() {
+    fun exactRanksFiveAndTenAreAllowedIndependentOfNormalTierLabel() {
         for (tier in CurrentRankDetector.RankTier.values()) {
-            assertTrue(SurrenderPolicy.evaluateCurrentRank(rank = 5, tier = tier)?.shouldSurrender == true)
-            assertTrue(SurrenderPolicy.evaluateCurrentRank(rank = 10, tier = tier)?.shouldSurrender == true)
+            val five = SurrenderPolicy.evaluateCurrentRank(rank = 5, tier = tier)
+            val ten = SurrenderPolicy.evaluateCurrentRank(rank = 10, tier = tier)
+            assertNull(five, "rank 5 remains eligible despite tier=$tier")
+            assertNull(ten, "rank 10 remains eligible despite tier=$tier")
+        }
+    }
+
+    @Test
+    fun numericRatingsAboveTwentyRequestMandatoryRankSurrenderRegardlessOfTierLabel() {
+        for (tier in CurrentRankDetector.RankTier.values()) {
+            assertTrue(SurrenderPolicy.evaluateCurrentRank(rank = 21, tier = tier)!!.shouldSurrender)
+            assertTrue(SurrenderPolicy.evaluateCurrentRank(rank = 233, tier = tier)!!.shouldSurrender)
+        }
+    }
+
+    @Test
+    fun eligibleRankSuppressesTurnStartHeroHealthHeroIdentityAndCardSurrenderRules() {
+        val now = System.currentTimeMillis()
+        val detection = CurrentRankDetector.Detection(
+            rank = 10,
+            tier = CurrentRankDetector.RankTier.UNKNOWN,
+            ocrText = "10",
+            confidence = 1.0,
+            captureBounds = Rectangle(10, 20, 80, 90),
+            provider = "PADDLEX",
+            capturedAtMs = now,
+            agreementCount = 1,
+        )
+        val war = warWithRivalHero("星界雪怒").apply {
+            rival.playArea.hero!!.health = 40
+            rival.playArea.hero!!.damage = 0
+        }
+
+        SurrenderPolicy.resetForNewGame()
+        try {
+            assertNull(
+                SurrenderPolicy.evaluateMulliganRankEvidence(
+                    detection = detection,
+                    actualMode = "GAMEPLAY",
+                    inWar = true,
+                    nowMs = now,
+                    persistentStreakDecision = SurrenderPolicy.persistentStreakDecision(
+                        PersistentStreakSnapshot(consecutiveSurrenders = 0, consecutiveWins = 5),
+                    ),
+                    winRateDecisionProvider = {
+                        SurrenderPolicy.evaluateWinRate(SurrenderPolicy.WinRateSnapshot(games = 20, wins = 12))
+                    },
+                ),
+            )
+            assertTrue(SurrenderPolicy.currentRankContinueAuthorized())
+            assertNull(SurrenderPolicy.evaluateTurnStart(war), "health=40 must not surrender an eligible rank")
+            assertNull(SurrenderPolicy.evaluateOpponentHeroBeforeMulligan(war))
+            assertNull(SurrenderPolicy.evaluateOpponentPlayedCard(war))
+            assertFalse(GameUtil.surrender(reason = "opponent-health-is-40 source=Power.log"))
+        } finally {
+            SurrenderPolicy.resetForNewGame()
         }
     }
 
@@ -927,7 +1232,7 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun offlineRankScenariosMapLegendaryToAllowAndOrdinaryNumbersToSurrender() {
+    fun offlineRankScenariosAllowOnlyFiveAndTenAndSurrenderAllOtherNumericRanks() {
         data class Scenario(
             val name: String,
             val ocr: String,
@@ -937,11 +1242,11 @@ class SurrenderPolicyTest {
         )
 
         val scenarios = listOf(
-            Scenario("legendary-233", "233", CurrentRankDetector.RankTier.LEGEND, true, false),
-            Scenario("legendary-257", "257", CurrentRankDetector.RankTier.LEGEND, true, false),
+            Scenario("legendary-233", "233", CurrentRankDetector.RankTier.LEGEND, true, true),
+            Scenario("legendary-257", "257", CurrentRankDetector.RankTier.LEGEND, true, true),
             Scenario("platinum-2", "2", CurrentRankDetector.RankTier.PLATINUM, false, true),
-            Scenario("rank-5", "5", CurrentRankDetector.RankTier.SILVER, false, true),
-            Scenario("rank-10", "10", CurrentRankDetector.RankTier.GOLD, false, true),
+            Scenario("rank-5", "5", CurrentRankDetector.RankTier.SILVER, false, false),
+            Scenario("rank-10", "10", CurrentRankDetector.RankTier.GOLD, false, false),
             Scenario("rank-7", "7", CurrentRankDetector.RankTier.SILVER, false, true),
         )
 
@@ -955,11 +1260,7 @@ class SurrenderPolicyTest {
                 captureBounds = Rectangle(0, 885, 105, 130),
             )
             assertEquals(scenario.legendary, SurrenderPolicy.isLegendaryDetection(detection), scenario.name)
-            val action = if (scenario.legendary) {
-                null
-            } else {
-                SurrenderPolicy.evaluateCurrentRank(rank!!, scenario.tier)
-            }
+            val action = SurrenderPolicy.evaluateCurrentRank(rank ?: 0, scenario.tier)
             assertEquals(scenario.surrender, action?.shouldSurrender == true, scenario.name)
         }
     }
@@ -970,8 +1271,8 @@ class SurrenderPolicyTest {
 
         assertTrue(result != null)
         assertTrue(result!!.shouldSurrender)
-        assertEquals("current-rank-is-not-target", result.ruleId)
-        assertEquals("current-rank=9 target-ranks=LEGENDARY", result.reason)
+        assertEquals("current-rank-not-5-or-10", result.ruleId)
+        assertEquals("current-rank=9 tier=UNKNOWN target-ranks=5,10", result.reason)
     }
 
     @Test
@@ -981,7 +1282,7 @@ class SurrenderPolicyTest {
                 val result = SurrenderPolicy.evaluateCurrentRank(rank = rank, tier = tier)
                 assertTrue(result != null)
                 assertTrue(result!!.shouldSurrender)
-                assertEquals("current-rank-is-not-target", result.ruleId)
+                assertEquals("current-rank-not-5-or-10", result.ruleId)
             }
         }
     }
@@ -991,7 +1292,7 @@ class SurrenderPolicyTest {
         for (tier in CurrentRankDetector.RankTier.values()) {
             val result = SurrenderPolicy.evaluateCurrentRank(rank = 7, tier = tier)
             assertTrue(result!!.shouldSurrender)
-            assertEquals("current-rank=7 target-ranks=LEGENDARY", result.reason)
+            assertEquals("current-rank=7 tier=${tier.name} target-ranks=5,10", result.reason)
         }
     }
 
@@ -1017,7 +1318,23 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun exhaustedRankUnknownContinuesWithoutPausingOrRequestingSurrender() {
+    fun rankInspectionStateNeverRegressesAfterTerminalResult() {
+        assertEquals(
+            RankInspectionState.RESOLVED,
+            monotonicRankInspectionState(RankInspectionState.RESOLVED, RankInspectionState.NOT_READY),
+        )
+        assertEquals(
+            RankInspectionState.BLOCKED,
+            monotonicRankInspectionState(RankInspectionState.BLOCKED, RankInspectionState.WAITING_FOR_RANK),
+        )
+        assertEquals(
+            RankInspectionState.WAITING_FOR_RANK,
+            monotonicRankInspectionState(RankInspectionState.WAITING_FOR_RANK, RankInspectionState.NOT_READY),
+        )
+    }
+
+    @Test
+    fun exhaustedRankUnknownFailsClosedWithoutPausing() {
         val decision = SurrenderPolicy.classifyRankInspection(
             rank = null,
             detectionAvailable = false,
@@ -1027,8 +1344,8 @@ class SurrenderPolicyTest {
         assertFalse(decision.pause)
         assertFalse(decision.wait)
         val action = SurrenderPolicy.unresolvedRankDecision(3)
-        assertFalse(action.shouldSurrender)
-        assertTrue(action.blocksAutomaticSurrender)
+        assertTrue(action.shouldSurrender)
+        assertFalse(action.blocksAutomaticSurrender)
     }
 
     @Test
@@ -1039,14 +1356,14 @@ class SurrenderPolicyTest {
     }
 
     @Test
-    fun unresolvedRankBlocksOnlyTheSurrenderAndKeepsRuntimeActive() {
+    fun unresolvedRankRequestsBoundedSurrenderWithoutPausing() {
         val previousPause = PauseStatus.isPause
         try {
             PauseStatus.isPause = false
             val result = SurrenderPolicy.blockForUnresolvedRank(attempts = 8)
-            assertFalse(result.shouldSurrender)
+            assertTrue(result.shouldSurrender)
             assertEquals("rank-ocr-unresolved", result.ruleId)
-            assertTrue(result.blocksAutomaticSurrender)
+            assertFalse(result.blocksAutomaticSurrender)
             assertFalse(PauseStatus.isPause)
             assertEquals(RankInspectionState.RESOLVED, SurrenderPolicy.currentRankInspectionState())
         } finally {

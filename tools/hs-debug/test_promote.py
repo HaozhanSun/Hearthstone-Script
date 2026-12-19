@@ -371,6 +371,108 @@ class ValidateEvidenceTest(unittest.TestCase):
         self.assertTrue(validate_evidence(self, None, manifest()))
 
 
+class UserOverrideEvidenceTest(unittest.TestCase):
+    """Explicit user override: waives only the >=3 count threshold."""
+
+    def setUp(self):
+        require_promote(self)
+        self.tmp = tempfile.TemporaryDirectory()
+        self.shot = str(Path(self.tmp.name) / "final.png")
+        Path(self.shot).write_bytes(PNG_BYTES)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def good(self, **over):
+        return evidence(self.shot, **over)
+
+    def test_two_games_pass_only_with_explicit_reason(self):
+        ev = self.good(gamesCompleted=2, terminalMarkers=2)
+        self.assertTrue(promote.validate_evidence(ev, manifest()))
+        self.assertTrue(promote.validate_evidence(ev, manifest(), ""))
+        self.assertTrue(promote.validate_evidence(ev, manifest(), "   "))
+        self.assertEqual(
+            promote.validate_evidence(ev, manifest(), "user: 2 games parity OK"),
+            [])
+
+    def test_override_floor_is_one_game_markers_ge_games(self):
+        for over in ({"gamesCompleted": 0, "terminalMarkers": 0},
+                     {"gamesCompleted": 2, "terminalMarkers": 1},
+                     {"gamesCompleted": "2", "terminalMarkers": 2}):
+            with self.subTest(**over):
+                self.assertTrue(promote.validate_evidence(
+                    self.good(**over), manifest(), "user override"))
+
+    def test_override_never_waives_identity(self):
+        for over in ({"sourceCommit": OTHER_COMMIT},
+                     {"artifactSha256": "0" * 64},
+                     {"status": "FAIL"},
+                     {"scriptProcessStable": False},
+                     {"finalScreenshotPath": ""}):
+            with self.subTest(**over):
+                ev = self.good(gamesCompleted=2, terminalMarkers=2, **over)
+                self.assertTrue(promote.validate_evidence(
+                    ev, manifest(), "user override"))
+
+    def test_override_record_applied_only_when_threshold_waived(self):
+        rec = promote.evidence_override_record(
+            self.good(gamesCompleted=2, terminalMarkers=2), " user said ok ")
+        self.assertTrue(rec["userOverride"])
+        self.assertTrue(rec["applied"])
+        self.assertEqual(rec["reason"], "user said ok")
+        self.assertEqual(rec["gamesCompleted"], 2)
+        full = promote.evidence_override_record(self.good(), "user said ok")
+        self.assertFalse(full["applied"])
+        self.assertIsNone(promote.evidence_override_record(self.good(), ""))
+        self.assertIsNone(promote.evidence_override_record(self.good(), None))
+
+    def test_override_config_fail_closed(self):
+        base = dict(beta_root="B", rc_root="R", worktree="W",
+                    rc_app_log="rc.log", evidence_json="ev.json")
+        ok = promote.Options(user_override_evidence="user ok", **base)
+        self.assertFalse(any("user-override" in m for m in
+                             promote.config_missing("beta-to-rc", ok)))
+        for opts, cmd in (
+                (promote.Options(user_override_evidence="  ", **base),
+                 "beta-to-rc"),
+                (promote.Options(user_override_evidence="user ok",
+                                 no_evidence=True, **base), "beta-to-rc"),
+                (promote.Options(user_override_evidence="user ok",
+                                 stable_root="S", **base), "rc-to-stable")):
+            with self.subTest(cmd=cmd, opts=opts.user_override_evidence):
+                self.assertTrue(any("user-override" in m for m in
+                                    promote.config_missing(cmd, opts)))
+
+    def test_override_recorded_in_report_and_promote_params(self):
+        ev_path = Path(self.tmp.name) / "evidence.json"
+        ev_path.write_text(json.dumps(
+            self.good(gamesCompleted=2, terminalMarkers=2)))
+        beta_log = Path(self.tmp.name) / "beta.log"
+        rc_log = Path(self.tmp.name) / "rc.log"
+        beta_log.write_text(GOOD_RC_LOG)
+        rc_log.write_text(GOOD_RC_LOG)
+        opts = promote.Options(
+            beta_root="C:\\beta", rc_root="C:\\rc", worktree="D:\\wt",
+            shortcut_root="C:\\Desktop", power_log="D:\\Power.log",
+            artifacts_dir="D:\\art", evidence_json=str(ev_path),
+            beta_app_log=str(beta_log), rc_app_log=str(rc_log),
+            screenshot_reasoning_visible=True,
+            locks_dir=str(Path(self.tmp.name) / "locks"),
+            lock_owner="test-override",
+            user_override_evidence="user: accept 2-game parity")
+        report = promote.run_promotion("preflight", opts)
+        self.assertEqual(report["verdict"], "PASS", report.get("error"))
+        self.assertTrue(report["evidenceOverride"]["applied"])
+        self.assertEqual(report["evidenceOverride"]["reason"],
+                         "user: accept 2-game parity")
+        self.assertTrue(any("USER_OVERRIDE" in (s.get("message") or "")
+                            for s in report["steps"]))
+        promoter = promote.Promoter("beta-to-rc", opts,
+                                    promote.DryRunRunner())
+        self.assertIn("-UserOverrideEvidenceReason 'user: accept 2-game parity'",
+                      promoter._promote_params(preflight_only=True))
+
+
 # ---------------------------------------------------------------- version
 
 class ParseVersionTest(unittest.TestCase):

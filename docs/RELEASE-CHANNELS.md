@@ -27,6 +27,98 @@ manifests, single-instance identities, and shortcuts.
   it must never be promoted to `main` merely because it compiles.
 - CI labels beta artifacts as beta and validates that the branch metadata and
   runtime identity are consistent.
+- The Beta deployment stop helper first uses the exact runtime JAR command line
+  or readable process image path. Image-path lookup tries `MainModule`, CIM,
+  then read-only `QueryFullProcessImageNameW` with
+  `PROCESS_QUERY_LIMITED_INFORMATION`; it never treats that API result alone as
+  channel ownership. If elevation still hides the executable path,
+  its fallback requires the schema-1 Beta ownership marker, matching Java
+  process name and exact process start time, the adjacent Beta channel config,
+  and a successfully hash-validated current Beta manifest whose deployment ID
+  matches the marker. Missing/corrupt marker data, missing or mismatched
+  manifest identity, PID reuse, unreadable Java command lines without an exact
+  marker match, or unrelated process names fail closed. The one foreign-process
+  exclusion is an unreadable Java command line whose exact PID lookup reports
+  the exact Release Candidate window title `HS Script Release Candidate`; this
+  lookup applies whether the Beta marker is absent or a valid marker is stale.
+  The PID is recorded as foreign only when it is not independently verified as
+  the exact Beta marker process, and the window title never establishes Beta
+  ownership. A missing, altered, or unrelated title still fails closed. This
+  fallback is Beta-root-only and must not be applied to Stable or Release
+  Candidate process handling.
+- Beta process identity, restart ordering, and the secretary-only force-stop
+  fallback are defined once in the canonical procedure at
+  [`docs/OPERATIONS-SOP.md` §2.5](OPERATIONS-SOP.md#25-restart-and-lineage).
+  This channel rule keeps the boundary explicit: the checked-in Beta path is
+  the only install path, and ambiguous identity or any Stable/Release
+  Candidate process remains out of scope and fails closed.
+
+### Beta post-result recovery latency
+
+Post-result Beta recovery keeps Continue clicks bound to fresh authorized
+captures that visibly contain the calibrated Continue control. The first
+terminal animation frame may skip broad OCR only when terminal cleanup and
+capture authority are valid, no Continue control is visible, and no centered
+modal is detected. After an accepted Continue input, a centered modal frame
+first gets one focused OCR pass over the exact lower-center Continue ROI. Only
+the exact localized or English control label can authorize the existing
+bounded Continue click. If that label is absent, the flow waits for one fresh
+capture with no input and then returns to full classification. Rejected clicks
+do not enable this shortcut.
+`Beta897ResultScreenLatencyIntegrationTest` replays exact v4.16.897 animation,
+Victory, Event Quest, and Casual deck captures. It checks that only the fresh
+Continue frame dispatches and a fresh deck destination stops retries. The
+replay does not establish live terminal-to-Start latency; that remains part of
+secretary owned online E2E verification.
+
+The v4.16.899 traces exposed a bright lower-center gameplay band that looked
+like Continue before the result page appeared. On a terminal-authorized capture,
+an UNKNOWN visual with that band now requires the exact fixed-ROI Continue text;
+the band alone stays no-input. Known result and rank-progress visual signatures
+retain their bounded Continue path. Result probes can wait up to 2.5 seconds for
+a competing authorized foreground capture, then must classify a fresh frame;
+lock contention never grants input permission. `Beta899CasualPostResultLatencyIntegrationTest`
+uses the retained terminal-board artifact and the exact UNKNOWN/bright-band
+observation from the evicted 12:08:30.411 authorized frame to cover this gate,
+bounded capture contention, both defeat/rank Continue stages, and the existing
+fresh-CASUAL-proof accepted-Start consumer. Its timing assertion is controller
+replay evidence, not wall-clock evidence for Robot capture and OCR.
+
+The v4.16.902 Casual trace then showed a 24.910-second result-sequence probe
+and an earlier rejected deck-page attempt. When a fresh authorized post-result
+frame has no Continue signature or centered modal, Beta now checks the exact
+configured mode-title template and enabled Start control before multi-ROI OCR.
+Only a matching title plus Start may produce a destination candidate; it still
+records the normal same-frame, foreground-authorized Start proof and passes
+through the existing terminal destination and queue guards. The selector
+consumer remains blocked until that fresh proof exists. Any missing or
+contradictory visual evidence falls through to the existing OCR classifier or
+fails closed. This is a source-level diagnosis of the slow fallback path; the
+per-ROI timing breakdown for the reported live probe was not retained here, so
+only a fresh secretary-owned online run can establish the actual wall-clock
+cause and whether the latency target is met.
+
+The exact v4.16.902 Casual win capture is now retained as a regression fixture.
+Its fixed lower-center OCR ROI returns `妇趾沫洲` for the visible `点击继续`
+label, explaining why the exact-label authorization path failed. The capture's
+measured Continue band plus a narrow four-region victory-plaque signature now
+classifies that frame as a result, so the existing terminal capability can
+retry only while the same fresh authorized frame still shows the Continue
+control. Observation-budget exhaustion also gets at most one new 20-probe
+episode, and only after a new authorized positive-result observation; the
+input budget stays cumulative. UNKNOWN captures do not authorize retry or
+input, and final exhaustion remains explicitly failed instead of looping.
+
+The two v4.16.899 Casual online traces remain above the 10-second target:
+the loss path took 30.796 seconds (terminal to classification 4.843s; terminal
+sequence to deck proof 19.649s; deck proof to accepted Start 5.836s), and the
+win path took 20.927 seconds (terminal to classification 4.792s; first Continue
+to deck proof 6.876s; deck proof to accepted Start 6.031s). The traces include
+2.1-2.5s authorized capture work, a 1.7s foreground-lock contention gap, and
+required result/rank animations. This patch prevents an UNKNOWN bright-band
+false click and waits boundedly for capture ownership; it does not establish
+that the mandatory UI/capture work now fits the requested 10 seconds. Secretary
+must measure the next fresh online Casual run before claiming the latency goal.
 
 ## Release Candidate
 
@@ -62,114 +154,42 @@ runtime and shortcut separation. The deployment manifest records the channel,
 runtime root, and shortcut name so stale beta artifacts cannot be selected by a
 stable launcher.
 
+When syncing the Beta channel, `sync-shortcuts.ps1` removes only numbered
+Taskbar aliases whose exact channel name and launcher argument both identify
+the canonical Beta pin. Stable, Release Candidate, wrong-target, and unrelated
+shortcuts are left untouched. The offline regression is
+`tests/SyncShortcutsBetaDuplicate.Tests.ps1`.
+
 ## Beta to Release Candidate promotion
 
-Use the checked-out operations/main copy of the promotion helper, but pass
-`-ProjectRoot` for a clean Beta checkout at the exact source commit recorded in
-the Beta manifest. The helper itself must not be run with its default project
-root: that would inspect the operations checkout instead of the Beta source.
-The current deployed Beta identity is branch
-`beta/current-rank-candidate-v4.16-integration`, commit
-`4bc5beba9ac65ad3c3b7f35777ae2f8e110fe9eb`, artifact
-`hs-script_v4.16.679-local-20261023-223850PDT.jar`. These PowerShell variables
-use the current canonical channel roots and the pushed operations checkout:
+Use the checked-in promotion command from a named Beta checkout after the Beta
+artifact has passed the online E2E gate. First run the read-only preflight. The
+gate must be exported as a JSON evidence file bound to the exact deployed Beta
+commit and JAR:
 
 ```powershell
-$scriptRoot = 'C:\Users\yzjsh\.codex\worktrees\rc-promotion-ops-main-20261023'
-$betaSourceRepo = 'C:\Users\yzjsh\.codex\worktrees\beta-current-rank-candidate\Hearthstone Copilot'
-$betaProjectRoot = 'C:\Users\yzjsh\.codex\worktrees\beta-source-exact-4bc5beba'
-$betaRuntimeRoot = 'C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs\Hearthstone Script Beta'
-$rcRuntimeRoot = 'C:\Users\yzjsh\Documents\Codex\2026-08-15\for-all-these-delay-short-are-2\outputs\Hearthstone Script Release Candidate'
-$betaBranch = 'beta/current-rank-candidate-v4.16-integration'
-$betaCommit = '4bc5beba9ac65ad3c3b7f35777ae2f8e110fe9eb'
-```
-
-Do not fetch this Beta branch from GitHub: the deployed Beta source branch is
-local-only. The existing worker worktree has since advanced beyond the deployed
-source commit, so do not reset or move it. Instead create a separate clone
-without hardlinks from its local repository, fetch the local branch ref, and
-create a local branch at the exact deployed commit inside the clone. The
-source worktree is used only as an object source; its dirty POMs are not copied
-and the new clone does not depend on its object database after creation.
-
-```powershell
-if (Test-Path -LiteralPath $betaProjectRoot) { throw "Beta clone target already exists; inspect it before choosing another path: $betaProjectRoot" }
-git clone --no-hardlinks --no-checkout $betaSourceRepo $betaProjectRoot
-if ($LASTEXITCODE -ne 0) { throw 'Could not create isolated Beta source clone' }
-git -C $betaProjectRoot fetch origin $betaBranch
-if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the local Beta branch ref from the source checkout' }
-$cloneHeadBranch = (git -C $betaProjectRoot branch --show-current).Trim()
-if ($cloneHeadBranch) {
-  $cloneHead = (git -C $betaProjectRoot rev-parse HEAD).Trim()
-  $cloneHeadArchiveBranch = "codex/rc-clone-head-$($cloneHead.Substring(0, 8))"
-  git -C $betaProjectRoot branch --move $cloneHeadArchiveBranch
-  if ($LASTEXITCODE -ne 0) { throw 'Could not rename the clone-only default branch before pinning the deployed source' }
-}
-git -C $betaProjectRoot switch --create $betaBranch $betaCommit
-if ($LASTEXITCODE -ne 0) { throw 'Could not create the manifest-named branch at the exact Beta source commit' }
-$actualBetaBranch = (git -C $betaProjectRoot branch --show-current).Trim()
-$actualBetaCommit = (git -C $betaProjectRoot rev-parse HEAD).Trim()
-if ($actualBetaBranch -ne $betaBranch) { throw "Beta branch mismatch: expected $betaBranch, found $actualBetaBranch" }
-if ($actualBetaCommit -ne $betaCommit) { throw "Beta commit mismatch: expected $betaCommit, found $actualBetaCommit; stop and restore the matching source checkout" }
-```
-
-The source worktree was inspected on 2026-10-24: its HEAD was
-`7f1954025111002e4046b5df33e4e5992d250942` and it had generated POM changes.
-The clone recipe leaves that worktree and its POMs untouched, while pinning
-the promotion project to the deployed source commit. If the local
-object database does not contain the manifest commit, stop and restore a known
-backup/worktree; do not invent or publish a Beta branch to GitHub.
-
-Online E2E evidence is optional for creating an RC candidate; this does not
-relax the online gate for Stable or authorize merging an unverified candidate
-to `main`. For the current legacy RC, first run the read-only pending-E2E
-preflight below. It omits `-VerificationEvidencePath` and includes the explicit
-`-AllowLegacyRcUpgrade` opt-in:
-
-```powershell
-pwsh -NoProfile -File (Join-Path $scriptRoot 'promote-beta-to-release-candidate.ps1') `
-  -ProjectRoot $betaProjectRoot `
-  -BetaRuntimeRoot $betaRuntimeRoot `
-  -ReleaseCandidateRuntimeRoot $rcRuntimeRoot `
-  -AllowLegacyRcUpgrade `
+pwsh -File .\promote-beta-to-release-candidate.ps1 `
+  -VerificationEvidencePath .\evidence\beta-online-e2e.json `
   -PreflightOnly
-if ($LASTEXITCODE -ne 0) { throw 'RC preflight failed; do not promote' }
 ```
 
-Proceed only if preflight prints `PREFLIGHT_OK`. This is the exact pending-E2E
-promotion command for the current Beta/legacy-RC pair; it deliberately has no
-`-VerificationEvidencePath`:
+Preflight validates the deployed Beta manifest, artifact hashes and embedded
+build metadata, source commit/branch, evidence binding, channel isolation, and
+the existing RC runtime without creating a branch, worktree, commit, build,
+manifest, or shortcut. It must print `PREFLIGHT_OK` before the real command is
+allowed:
 
 ```powershell
-pwsh -NoProfile -File (Join-Path $scriptRoot 'promote-beta-to-release-candidate.ps1') `
-  -ProjectRoot $betaProjectRoot `
-  -BetaRuntimeRoot $betaRuntimeRoot `
-  -ReleaseCandidateRuntimeRoot $rcRuntimeRoot `
-  -AllowLegacyRcUpgrade
-if ($LASTEXITCODE -ne 0) { throw 'RC promotion failed' }
+pwsh -File .\promote-beta-to-release-candidate.ps1 `
+  -VerificationEvidencePath .\evidence\beta-online-e2e.json
 ```
 
-For another Beta source snapshot or after this legacy RC upgrade, update the
-branch, full commit, artifact identity, and exact-source clone path from the
-Beta deployment manifest. If verified E2E evidence is available instead, pass
-the same `-VerificationEvidencePath` JSON to both preflight and promotion; all
-other roots and `-ProjectRoot` remain explicit.
-
-When supplied, the evidence file must contain `status: PASS`,
-`releaseChannel: beta`, the exact `sourceBranch`, `sourceCommit`, `artifactName`,
-and `artifactSha256`, `gamesCompleted >= 3`, `terminalMarkers >= 3`,
-`scriptProcessStable: true`, and an existing `finalScreenshotPath`. Supplied
-but stale, malformed, or mismatched evidence remains a hard refusal; it never
-silently degrades to pending. With no evidence, both `release-channel.json`
-and the deployed RC manifest record `onlineE2eStatus: PENDING`, bind the status
-to the exact Beta artifact name/hash, leave the evidence hash blank, and set
-`stableReady: false` / `stableReadiness: NOT_READY_E2E_PENDING`. With valid
-evidence, they record `onlineE2eStatus: PASS` and the evidence JSON SHA-256,
-still set `stableReady: false`, and require
-`stableReadiness: REQUIRES_INDEPENDENT_MAIN_GATE_REVIEW`. An RC candidate is
-never automatically Stable-ready; the daytime secretary must independently
-verify the full Stable gate. The script also accepts `-ShortcutRoot` for
-offline contract tests; normal promotion verifies the real Desktop, Start
+The evidence file must contain `status: PASS`, `releaseChannel: beta`, the
+exact `sourceBranch`, `sourceCommit`, `artifactName`, and `artifactSha256`,
+`gamesCompleted >= 3`, `terminalMarkers >= 3`, `scriptProcessStable: true`,
+and an existing `finalScreenshotPath`. Omitting the file or presenting proof
+for another build is a hard refusal. The script also accepts `-ShortcutRoot`
+for offline contract tests; normal promotion verifies the real Desktop, Start
 Menu, and Taskbar locations.
 
 The command reads the current Beta deployment manifest and requires its
@@ -180,67 +200,31 @@ exact artifact version and the root `pom.xml`
 handles the checked-in build path's version propagation across module POMs;
 all other staged, unstaged, or untracked changes are rejected. It then
 creates or reuses a `beta/release-candidate-*` branch in a separate worktree,
-commits only Release Candidate channel metadata, and invokes that worktree's
-checked-in `build-and-deploy.ps1 -Channel release-candidate`. The build path
+commits Release Candidate channel metadata (including `promotionVersion`)
+plus POM version stamps at the exact Beta artifact version, and invokes that
+worktree's checked-in `build-and-deploy.ps1 -Channel release-candidate
+-VersionOverride <exact Beta version>`. The checked-in POM version is stale
+by design and the RC channel manifest must never derive a successor version:
+RC artifact, `build.info`, POM, `promotionVersion`, and manifest `appVersion`
+must all equal the promoted Beta version. The build path
 controls the isolated Release Candidate runtime, manifest, icon, and Desktop,
 Start Menu, and Taskbar shortcuts. It never copies a JAR into Beta or Stable.
-By default, the worktree is placed at
-`%USERPROFILE%\.codex\worktrees\rc-<12-hex-key>`, a deterministic short path
-derived from the repository path and exact RC branch. Set
-`CODEX_RC_PROMOTION_WORKTREE_ROOT` to override the parent directory, or pass an
-explicit short `-PromotionWorktree`; paths longer than 108 characters are
-rejected before branch/worktree creation to avoid Windows checkout failures.
-If a prior attempt created the exact RC branch but failed before registering a
-worktree, rerun with the same branch/evidence and the short default path: the
-promotion validates and reuses that branch rather than creating another one.
-If the exact branch already has a registered worktree at a short path, an
-omitted `-PromotionWorktree` reuses that existing path in place, even if it
-differs from the new deterministic default.
-If an interruption occurs after writing/staging the two promotion metadata
-files but before their commit completes, rerun validates their contents against
-the exact expected transformation from the Beta source before resuming; any
-other dirty file or altered metadata is rejected. The metadata commit uses a
-fixed per-command Git author and a version-formatted subject, so it does not
-depend on user/global Git identity settings.
 
 The generated manifests record `sourceBranch`/`sourceCommit` for the actual
-checkout and `promotionSourceBranch`/`promotionSourceCommit` for the Beta
-snapshot. A rerun with a matching Release Candidate manifest exits with
+checkout, `promotionSourceBranch`/`promotionSourceCommit`/`promotionVersion`
+for the Beta snapshot, and `appVersion` for the built artifact. A rerun with
+a matching Release Candidate manifest (including exact version equality)
+exits with
 `PROMOTION_ALREADY_COMPLETE` without rebuilding or touching the runtime.
 Missing source metadata, a dirty checkout, a branch/channel mismatch, an
-existing worktree at an unexpected path, a missing Beta manifest, invalid
-supplied E2E evidence, an embedded JAR version/channel/timestamp mismatch, an
+existing worktree at an unexpected path, a missing Beta manifest, a missing or
+stale E2E evidence file, an embedded JAR version/channel/timestamp mismatch, an
 invalid manifest hash, a missing launcher/shortcut, duplicate or stale RC
 shortcuts, a non-numeric Beta artifact version, or a non-empty RC runtime with
-no validated matching manifest is a hard refusal. A valid older RC installation
-is still a hard refusal unless `-AllowLegacyRcUpgrade` is explicit. With that
-switch, the script captures an identifiable rollback snapshot of RC-managed
-artifacts, launcher files, and shortcuts, leaves `config`, `data`, `log`,
-custom plugin files, and backups in place, and verifies those protected files
-after the build. Only exact build-managed Base Card/Strategy plugin JARs are
-excluded from custom-plugin hash preservation: the versioned strategy plugin
-in `plugin/` is derived from the deployed manifest's `strategyPluginLib`
-basename, and the Base Card plugin filenames are checked against the release
-build contract. Custom files in `plugin/` remain hash-checked. Rollback snapshots
-record post-deploy verification state. If deployment succeeded but the process
-was interrupted before that state was marked complete, a rerun validates the
-new manifest and rechecks the latest matching snapshot before reporting
-`PROMOTION_ALREADY_COMPLETE`. Unknown or malformed RC state still fails closed. The
-secretary owns the actual build/deploy invocation and live restart.
-
-Preflight is read-only and reports the number of exact duplicate RC Taskbar
-pins as `taskbarDuplicatePins`; cleanup is deferred until promotion. After the
-checked-in RC build path has synchronized the canonical shortcuts, the helper
-moves only `Hearthstone Script Release Candidate (n).lnk` Taskbar files whose
-target is `wscript.exe` and whose arguments point to the exact RC launcher into
-`shortcut-pin-backups/<timestamp>/Taskbar` under the RC runtime. A manifest
-records each original path and SHA-256 so the pins can be restored. The
-canonical RC pin remains in place; Beta and Stable shortcut names/targets are
-not candidates for cleanup. The helper also verifies before promotion that
-`build-and-deploy.ps1` passes `-Channel` to a `sync-shortcuts.ps1` that declares
-that parameter. In the isolated RC source snapshot only, it adds a Desktop
-known-folder fallback for hosts where `Environment.GetFolderPath('Desktop')`
-returns blank; it does not edit the Beta source checkout or Beta runtime.
+no validated matching manifest is a hard refusal. An older RC installation is
+therefore not silently overwritten: archive or otherwise reconcile it through
+the channel owner's approved procedure, then rerun preflight. The secretary
+owns the actual build/deploy invocation and live restart.
 
 For repeat use, rerun the same command with the same evidence only after the
 Beta manifest still names the same source commit and artifact. A matching RC
@@ -249,17 +233,25 @@ shortcuts. For rollback, do not copy a JAR by hand: select the previously
 verified Beta source snapshot, rerun preflight, and use the same promotion
 script so the RC manifest, artifact hashes, launcher, and three shortcuts are
 validated together. Verify the resulting RC manifest and launcher before any
-live restart. This runbook is operations-only and targets GitHub `main`; it must
-not be merged together with Beta application or POM commits.
+live restart. This runbook change is prepared in the worker branch; publishing
+it to GitHub `main` remains a secretary-owned action.
 
 ## PaddleX runtime parity
 
 Both channels use the same PaddleX sidecar contract. During deployment,
-`build-and-deploy.ps1` fills only blank `PADDLEX_OCR_PYTHON`,
-`PADDLEX_OCR_MODULE_PATH`, and `PADDLEX_OCR_MODEL_CACHE` values in the channel
-`config/script.ini`; existing non-empty user values are preserved. Runtime
-resolution uses the same order when a key remains blank: configured value,
-environment variable, packaged module path or the per-user PaddleX venv/cache
-default. The application startup log records the resolved values and health
-check result, so a missing PaddleX installation is explicit rather than a
-silent legacy-provider substitution.
+`build-and-deploy.ps1` fills only blank `PADDLEX_OCR_PYTHON` and
+`PADDLEX_OCR_MODEL_CACHE` values. It preserves a configured
+`PADDLEX_OCR_MODULE_PATH` when that directory exists; a blank or invalid module
+path is repaired to the packaged module directory. Deployment then fails
+closed unless the resolved module directory exists. Runtime resolution uses the configured value,
+environment variable, packaged module path, or per-user PaddleX venv/cache
+default in that order. The application startup log records the resolved values
+and health check result, so a missing PaddleX installation is explicit rather
+than a silent legacy-provider substitution.
+
+Beta preserves its configured `GAME_PATH` and `PLATFORM_PATH` as before. The
+Release Candidate deployment may repair invalid values from the validated Beta
+runtime or verified machine defaults. Both build paths hold the channel runtime
+mutex while they build and deploy, and refresh the deployment contract and
+launcher guardian policy beside the runtime launcher so a shortcut cannot start
+against files being replaced or stale guardian logic.

@@ -17,6 +17,16 @@ class MctsReplayTraceTest {
         val root = Files.createTempDirectory("mcts-replay-trace-").toFile()
         try {
             val war = war("game-a", 101L)
+            val weapon = Card(TestCardAction()).apply {
+                entityId = "weapon-1"
+                cardId = "BAR_844"
+                entityName = "Frontline Axe"
+                cardType = CardTypeEnum.WEAPON
+                atc = 3
+                durability = 3
+                damage = 2
+            }
+            war.addCard(weapon, war.me.playArea)
             val file = MctsReplayTrace.record(
                 war,
                 "turn_end_candidate",
@@ -30,6 +40,8 @@ class MctsReplayTraceTest {
             assertTrue(text.contains("playable cards remain"))
             assertTrue(text.contains("\"myMana\":0"))
             assertTrue(text.contains("\"legalActions\":[\"打出(TEST)\"]"))
+            assertTrue(text.contains("\"durability\":3"))
+            assertTrue(text.contains("\"remainingDurability\":1"))
         } finally {
             root.deleteRecursively()
         }

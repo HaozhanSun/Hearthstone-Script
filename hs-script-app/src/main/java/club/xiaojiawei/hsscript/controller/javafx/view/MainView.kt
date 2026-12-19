@@ -65,7 +65,10 @@ abstract class MainView : Initializable {
     protected lateinit var titledPaneLog: TitledPane
 
     @FXML
-    protected lateinit var gameCount: Text
+    protected lateinit var totalGameCount: Text
+
+    @FXML
+    protected lateinit var playedGameCount: Text
 
     @FXML
     protected lateinit var winningPercentage: Text
@@ -77,10 +80,37 @@ abstract class MainView : Initializable {
     protected lateinit var exp: Text
 
     @FXML
+    protected lateinit var expPerMinute: Text
+
+    @FXML
+    protected lateinit var logTotalGameCount: Text
+
+    @FXML
+    protected lateinit var logPlayedGameCount: Text
+
+    @FXML
+    protected lateinit var logWinningPercentage: Text
+
+    @FXML
+    protected lateinit var logGameTime: Text
+
+    @FXML
+    protected lateinit var logExp: Text
+
+    @FXML
+    protected lateinit var logExpPerMinute: Text
+
+    @FXML
     protected lateinit var runModeBox: ComboBox<RunModeEnum>
 
     @FXML
     protected lateinit var deckStrategyBox: ComboBox<DeckStrategy>
+
+    @FXML
+    protected lateinit var defaultDeckSlotBox: ComboBox<Int>
+
+    @FXML
+    protected lateinit var saveDefaultDeckSlotBtn: Button
 
     @FXML
     protected lateinit var downloadProgress: ProgressBar

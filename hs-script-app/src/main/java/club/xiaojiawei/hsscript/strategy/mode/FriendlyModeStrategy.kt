@@ -23,13 +23,15 @@ object FriendlyModeStrategy : AbstractModeStrategy<Any?>() {
                 return
             }
             DeckStrategyManager.currentDeckStrategy?.let {
-                TournamentModeStrategy.selectDeck(it)
+                if (!TournamentModeStrategy.selectDeck(it)) {
+                    log.warn { "MATCHMAKING_BLOCKED reason=deck-selection-input-not-accepted action=NO_QUEUE_INPUT" }
+                    return
+                }
                 SystemUtil.delayShort()
                 TournamentModeStrategy.startMatching()
             } ?: let {
                 SystemUtil.notice("未配置卡组策略")
                 log.warn { "未配置卡组策略" }
-                PauseStatus.isPause = true
             }
         }
     }

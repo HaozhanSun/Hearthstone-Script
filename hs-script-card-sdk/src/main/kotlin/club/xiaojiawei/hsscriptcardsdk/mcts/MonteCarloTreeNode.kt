@@ -12,6 +12,11 @@ import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
 import club.xiaojiawei.hsscriptcardsdk.bean.area.HandArea
 import club.xiaojiawei.hsscriptcardsdk.util.CardUtil
+import club.xiaojiawei.hsscriptcardsdk.util.CardDBUtil
+import club.xiaojiawei.hsscriptcardsdk.util.CardIdentity
+import club.xiaojiawei.hsscriptcardsdk.util.CardIdentityCatalog
+import club.xiaojiawei.hsscriptcardsdk.diagnostics.UnknownCardCollector
+import club.xiaojiawei.hsscriptcardsdk.diagnostics.UnknownCardSourceZone
 import java.util.*
 import kotlin.math.ln
 import kotlin.math.max
@@ -31,6 +36,9 @@ class MonteCarloTreeNode(
     private val simulationResult: MctsDecisionModel.SimulationResult = MctsDecisionModel.SimulationResult(),
     simulatedSummons: List<CardTriggerSimulator.TriggeredSummon>? = null,
 ) {
+
+    /** Shared correlation key for one root decision and every descendant action. */
+    val rootDecisionId: String = parent?.rootDecisionId ?: UUID.randomUUID().toString()
 
     /**
      * 应用的动作：父节点应用了此动作变成当前节点
@@ -61,6 +69,9 @@ class MonteCarloTreeNode(
     /**
      * 当前所有可执行的动作
      */
+    private var rootActionScanValue: List<Map<String, Any?>> = emptyList()
+    val rootActionScan: List<Map<String, Any?>> get() = rootActionScanValue
+
     val actions: List<Action> = generateActions(war)
 
     /**
@@ -78,14 +89,14 @@ class MonteCarloTreeNode(
         // it is discarded here, EndTurn becomes the only root child and the
         // live executor can replan forever without making progress.
         val deferredTimingActions = mutableListOf<Action>()
-        val rootScan = if (parent == null && arg.debugName.isNotBlank()) mutableListOf<Map<String, Any?>>() else null
+        val rootScan = if (parent == null) mutableListOf<Map<String, Any?>>() else null
 
         fun addScan(details: Map<String, Any?>) {
             rootScan?.add(details)
         }
 
         fun cardDescription(card: Card): String =
-            "${card.cardId.ifBlank { "NO_ID" }}:${card.entityName.ifBlank { "UNKNOWN" }}"
+            "${card.cardId.ifBlank { "NO_ID" }}:${MctsCardDiagnostics.displayName(card)}"
 
         fun actionDescription(action: Action): String {
             if (action === TurnOverAction) return "结束回合"
@@ -99,6 +110,19 @@ class MonteCarloTreeNode(
             return "$kind($card,entity=${action.creator?.entityId ?: ""})"
         }
 
+        val identityCache = mutableMapOf<String, CardIdentity?>()
+        fun identityFor(card: Card): CardIdentity? =
+            if (card.cardId.isBlank()) {
+                null
+            } else {
+                identityCache.getOrPut(card.cardId) {
+                    CardIdentityCatalog.resolve(
+                        card.cardId,
+                        runCatching { CardDBUtil.queryCardById(card.cardId).firstOrNull() }.getOrNull(),
+                    )
+                }
+            }
+
         fun scanCard(
             card: Card,
             outcome: String,
@@ -106,22 +130,50 @@ class MonteCarloTreeNode(
             rawPlayActions: Int? = null,
             addedActions: Int = 0,
             opaqueFallback: Boolean = false,
+            actionRoute: String = "POLICY_FILTER",
+            safeAction: String = "SKIP_POLICY",
+            candidateActions: List<Action> = emptyList(),
         ) {
+            val snapshotStatus = MctsCardDiagnostics.snapshotStatus(card)
+            val identity = identityFor(card)
             addScan(
                 linkedMapOf(
                     "kind" to "HAND_CARD",
                     "cardId" to card.cardId,
-                    "name" to card.entityName,
+                    "name" to MctsCardDiagnostics.displayName(card),
+                    "identityName" to identity?.name,
+                    "identitySource" to identity?.source?.name,
                     "entityId" to card.entityId,
                     "type" to card.cardType.name,
+                    "snapshotStatus" to snapshotStatus.name,
                     "cost" to card.cost,
+                    "attack" to card.atc,
+                    "health" to card.health,
+                    "durability" to card.durability,
+                    "damage" to card.damage,
+                    "remainingDurability" to if (card.cardType === CardTypeEnum.WEAPON) {
+                        (card.durability - card.damage).coerceAtLeast(0)
+                    } else {
+                        null
+                    },
                     "mana" to war.me.usableResource,
                     "uncertain" to card.isUncertain,
+                    "recognition" to when {
+                        card.isUncertain -> "UNCERTAIN"
+                        card.cardId.isBlank() -> "UNKNOWN_CARD_ID"
+                        card.entityName.isBlank() || card.entityName.startsWith("UNKNOWN ENTITY") -> "ID_ONLY"
+                        else -> "IDENTIFIED"
+                    },
+                    "sourceZone" to "HAND",
                     "outcome" to outcome,
                     "reason" to reason,
+                    "candidateActions" to candidateActions.take(64).map(::actionDescription),
                     "rawPlayActions" to rawPlayActions,
                     "addedActions" to addedActions,
                     "opaqueFallback" to opaqueFallback,
+                    "route" to actionRoute,
+                    "actionRoute" to actionRoute,
+                    "safeAction" to safeAction,
                 ),
             )
         }
@@ -132,21 +184,47 @@ class MonteCarloTreeNode(
             val playArea = me.playArea
             result.add(TurnOverAction)
             for (card in handArea.cards) {
+                val snapshotStatus = MctsCardDiagnostics.snapshotStatus(card)
+                if (MctsCardDiagnostics.isFatalSnapshot(snapshotStatus)) {
+                    val identity = identityFor(card)
+                    scanCard(
+                        card,
+                        "FILTERED",
+                        "invalid-entity-snapshot:${snapshotStatus.name}",
+                        actionRoute = "FAIL_CLOSED_INVALID_SNAPSHOT",
+                        safeAction = "SKIP_UNRECOGNIZED",
+                    )
+                    UnknownCardCollector.record(
+                        cardId = card.cardId,
+                        cardName = identity?.name ?: card.getFormatEntityName(),
+                        reason = "invalid-entity-snapshot:${snapshotStatus.name}",
+                        action = "SKIP_UNRECOGNIZED",
+                        sourceZone = UnknownCardSourceZone.HAND,
+                        phase = "mcts-action-scan",
+                        identitySource = identity?.source?.name,
+                        route = "FAIL_CLOSED_INVALID_SNAPSHOT",
+                        safeAction = "SKIP_UNRECOGNIZED",
+                    )
+                    continue
+                }
                 val shouldDefer = arg.decisionModel?.shouldDefer(card, war)
                     ?: CardTimingPolicy.shouldDefer(card, war)
                 if (shouldDefer) {
+                    val deferralReason = arg.decisionModel?.cardDeferralReason(card, war)
+                        ?: if (CardTimingPolicy.isEndOfTurnCostReductionCard(card)) {
+                            "dynamic-cost-reduction-deferred"
+                        } else {
+                            "decision-model-should-defer"
+                        }
                     // Deferral is a timing preference, not a legality bypass.
                     // In particular, a dynamic-cost card must not be put back
                     // into the root action set while it is still unaffordable;
                     // doing so makes the controller believe that progress is
                     // available and can cause repeated stale replans.
                     val timingCardCurrentlyPlayable =
-                        !card.isUncertain &&
-                            me.usableResource >= card.cost &&
-                            !(playArea.isFull &&
-                                card.cardType !== CardTypeEnum.HERO &&
-                                card.cardType !== CardTypeEnum.SPELL &&
-                                card.cardType !== CardTypeEnum.WEAPON)
+                        (!card.isUncertain || MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)) &&
+                            MctsActionAvailability.isCostPayable(card.cost, me.usableResource) &&
+                            !MctsActionAvailability.isPermanentPlayBlockedByFullBoard(card.cardType, playArea.isFull)
                     if (CardTimingPolicy.isEndOfTurnCostReductionCard(card) && timingCardCurrentlyPlayable) {
                         val deferredPlayActions = runCatching { card.action.generatePlayActions(war, me) }
                             .getOrElse {
@@ -170,12 +248,12 @@ class MonteCarloTreeNode(
                             },
                         )
                     }
-                    scanCard(card, "FILTERED", "decision-model-should-defer")
+                    scanCard(card, "FILTERED", deferralReason)
                     if (parent == null && arg.debugName.isNotBlank()) {
                         log.info {
                             "MCTS_DEBUG_ACTION_FILTER strategy=${arg.debugName} " +
                                 "action=打出(${card.cardId.ifBlank { card.entityName }}) " +
-                                "reason=动态减费牌延后，先完成其他手牌动作和攻击"
+                                "reason=$deferralReason"
                         }
                     }
                     continue
@@ -191,15 +269,11 @@ class MonteCarloTreeNode(
                     }
                     continue
                 }
-                if (card.isUncertain) {
-                    scanCard(card, "FILTERED", "uncertain-card")
-                    continue
-                }
-                if (me.usableResource < card.cost) {
+                if (!MctsActionAvailability.isCostPayable(card.cost, me.usableResource)) {
                     scanCard(card, "FILTERED", "insufficient-mana")
                     continue
                 }
-                if (playArea.isFull && card.cardType !== CardTypeEnum.HERO && card.cardType !== CardTypeEnum.SPELL && card.cardType !== CardTypeEnum.WEAPON) {
+                if (MctsActionAvailability.isPermanentPlayBlockedByFullBoard(card.cardType, playArea.isFull)) {
                     scanCard(card, "FILTERED", "board-full-for-permanent")
                     continue
                 }
@@ -209,22 +283,98 @@ class MonteCarloTreeNode(
                     emptyList()
                 }
                 if (playActionsResult.isFailure) continue
-                result.addAll(playActions)
-                val opaqueAllowed = playActions.isEmpty() && arg.decisionModel?.canCreateOpaqueAction(card, war) == true
+                // A non-common CardAction is an engine-provided action route:
+                // it may be available even when the description parser and
+                // local DB have no useful metadata.  Keep only actions that
+                // pass the same hard legality hooks used by the final root
+                // filter.  This lets an unknown targeted spell/minion use a
+                // real legal target without fabricating an opaque click, but
+                // still blocks a stale/illegal generated action.
+                val engineLegalPlayActions = if (!card.action.common) {
+                    playActions.filter { action ->
+                        val timingLegal = CardTimingPolicy.isActionLegal(action, war)
+                        val modelLegal = arg.decisionModel?.isActionLegal(action, war) != false
+                        if (!timingLegal || !modelLegal) {
+                            val modelReason = if (modelLegal) null else {
+                                arg.decisionModel?.actionFilterReason(action, war)
+                            }
+                            addScan(
+                                linkedMapOf(
+                                    "kind" to "ACTION_FILTER",
+                                    "source" to "engine-generated-play-action",
+                                    "outcome" to "FILTERED",
+                                    "reason" to (CardTimingPolicy.actionFilterReason(action, war)
+                                        ?: modelReason
+                                        ?: "decision-model-illegal-action"),
+                                    "action" to actionDescription(action),
+                                    "timingLegal" to timingLegal,
+                                    "modelLegal" to modelLegal,
+                                    "actionFilterReason" to (modelReason ?: ""),
+                                    "modelReason" to (modelReason ?: ""),
+                                    "modelClass" to (arg.decisionModel?.javaClass?.name ?: "none"),
+                                    "actionClass" to action::class.java.name,
+                                    "creatorCardId" to (action.creator?.cardId ?: ""),
+                                    "creatorEntityId" to (action.creator?.entityId ?: ""),
+                                ),
+                            )
+                        }
+                        timingLegal && modelLegal
+                    }
+                } else {
+                    emptyList()
+                }
+                val parserSensitiveGenericAction =
+                    card.action.common &&
+                        MctsCardDiagnostics.requiresDescriptionAction(card) &&
+                        (arg.decisionModel != null || card.isUncertain)
+                val braveOpaqueFallback = MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)
+                val opaqueAllowed = (arg.decisionModel?.canCreateOpaqueAction(card, war) == true || braveOpaqueFallback) &&
+                    (playActions.isEmpty() || parserSensitiveGenericAction)
+                val route = MctsCardDiagnostics.actionRoute(
+                    snapshotStatus = snapshotStatus,
+                    requiresDescriptionAction = MctsCardDiagnostics.requiresDescriptionAction(card),
+                    actionIsCommon = card.action.common,
+                    parsedActionCount = playActions.size,
+                    opaqueFallbackAllowed = opaqueAllowed,
+                    decisionModelInstalled = arg.decisionModel != null,
+                    opaqueFallbackBlockReason = if (opaqueAllowed) null else MctsCardDiagnostics.opaqueFallbackBlockReason(card),
+                )
+                val actionsToAdd = when {
+                    engineLegalPlayActions.isNotEmpty() -> engineLegalPlayActions
+                    !card.action.common -> emptyList()
+                    parserSensitiveGenericAction && opaqueAllowed -> listOf(createOpaquePlayAction(card))
+                    parserSensitiveGenericAction -> emptyList()
+                    else -> playActions
+                }
+                result.addAll(actionsToAdd)
                 if (opaqueAllowed) {
-                    result.add(createOpaquePlayAction(card))
+                    if (parserSensitiveGenericAction) {
+                        // The explicit opaque action was already selected in
+                        // actionsToAdd; do not duplicate it.
+                    } else if (playActions.isEmpty()) {
+                        result.add(createOpaquePlayAction(card))
+                    }
                 }
                 scanCard(
                     card,
-                    if (playActions.isNotEmpty() || opaqueAllowed) "ADDED" else "FILTERED",
+                    if (actionsToAdd.isNotEmpty() || (!parserSensitiveGenericAction && opaqueAllowed)) "ADDED" else "FILTERED",
                     when {
+                        engineLegalPlayActions.isNotEmpty() -> "engine-legal-actions"
+                        braveOpaqueFallback -> "brave-opaque-fallback"
+                        parserSensitiveGenericAction && opaqueAllowed -> "parser-unavailable-opaque-fallback"
+                        parserSensitiveGenericAction -> "parser-unavailable-fail-closed"
                         playActions.isNotEmpty() -> "parsed-play-actions"
                         opaqueAllowed -> "opaque-fallback"
                         else -> "no-play-action-and-no-opaque-fallback"
                     },
                     rawPlayActions = playActions.size,
-                    addedActions = playActions.size + if (opaqueAllowed) 1 else 0,
+                    addedActions = actionsToAdd.size + if (!parserSensitiveGenericAction && opaqueAllowed && playActions.isEmpty()) 1 else 0,
                     opaqueFallback = opaqueAllowed,
+                    actionRoute = route,
+                    safeAction = MctsCardDiagnostics.safeAction(route),
+                    candidateActions = actionsToAdd + if (!parserSensitiveGenericAction && opaqueAllowed && playActions.isEmpty()) {
+                        listOf(createOpaquePlayAction(card))
+                    } else emptyList(),
                 )
             }
             for (card in playArea.cards) {
@@ -237,7 +387,8 @@ class MonteCarloTreeNode(
                 if (attackActions.isNotEmpty()) {
                     result.addAll(attackActions)
                     addScan(mapOf("kind" to "BOARD_CARD", "entityId" to card.entityId, "cardId" to card.cardId, "outcome" to "ADDED", "reason" to "attack-actions", "rawActions" to attackActions.size))
-                } else if (card.canPower()) {
+                }
+                if (card.canPower()) {
                     val powerActions = runCatching { card.action.generatePowerActions(war, me) }.getOrElse {
                         addScan(mapOf("kind" to "BOARD_CARD", "entityId" to card.entityId, "cardId" to card.cardId, "outcome" to "FILTERED", "reason" to "power-action-generation-error:${it::class.java.simpleName}"))
                         emptyList()
@@ -246,7 +397,7 @@ class MonteCarloTreeNode(
                     val opaquePower = powerActions.isEmpty() && arg.decisionModel?.canCreateOpaquePowerAction(card, war) == true
                     if (opaquePower) result.add(createOpaquePowerAction(card))
                     addScan(mapOf("kind" to "BOARD_CARD", "entityId" to card.entityId, "cardId" to card.cardId, "outcome" to if (powerActions.isNotEmpty() || opaquePower) "ADDED" else "FILTERED", "reason" to when { powerActions.isNotEmpty() -> "power-actions"; opaquePower -> "opaque-power-fallback"; else -> "no-power-action-and-no-opaque-fallback" }, "rawActions" to powerActions.size, "opaqueFallback" to opaquePower))
-                } else {
+                } else if (attackActions.isEmpty()) {
                     addScan(mapOf("kind" to "BOARD_CARD", "entityId" to card.entityId, "cardId" to card.cardId, "outcome" to "FILTERED", "reason" to "not-attackable-and-not-powerable"))
                 }
             }
@@ -305,18 +456,41 @@ class MonteCarloTreeNode(
             }
         }
         val decisionModel = arg.decisionModel
-        if (decisionModel != null) {
-            val illegalActions = result.filterNot { decisionModel.isActionLegal(it, war) }
+        if (decisionModel != null || result.isNotEmpty()) {
+            val illegalActions = result.filter {
+                !CardTimingPolicy.isActionLegal(it, war) ||
+                    decisionModel?.isActionLegal(it, war) == false
+            }
             if (illegalActions.isNotEmpty()) {
                 result.removeAll(illegalActions.toSet())
-                addScan(
-                    mapOf(
-                        "kind" to "ACTION_FILTER",
-                        "outcome" to "FILTERED",
-                        "reason" to "decision-model-illegal-action",
-                        "actions" to illegalActions.map(::actionDescription),
-                    ),
-                )
+                illegalActions.forEach { action ->
+                    // Keep the two legality predicates separate. A generic
+                    // fallback reason is not enough to explain why a live
+                    // attack disappeared before the phase fence; in
+                    // particular, it cannot distinguish a timing-policy
+                    // rejection from a strategy-model rejection or a
+                    // deployed model mismatch.
+                    val timingLegal = CardTimingPolicy.isActionLegal(action, war)
+                    val modelLegal = decisionModel?.isActionLegal(action, war) ?: true
+                    val modelReason = decisionModel?.actionFilterReason(action, war)
+                    addScan(
+                        mapOf(
+                            "kind" to "ACTION_FILTER",
+                            "outcome" to "FILTERED",
+                            "reason" to (CardTimingPolicy.actionFilterReason(action, war)
+                                ?: modelReason
+                                ?: "decision-model-illegal-action"),
+                            "action" to actionDescription(action),
+                            "timingLegal" to timingLegal,
+                            "modelLegal" to modelLegal,
+                            "modelClass" to (decisionModel?.javaClass?.name ?: "none"),
+                            "modelReason" to (modelReason ?: ""),
+                            "actionClass" to action::class.java.name,
+                            "creatorCardId" to (action.creator?.cardId ?: ""),
+                            "creatorEntityId" to (action.creator?.entityId ?: ""),
+                        ),
+                    )
+                }
             }
         }
         // A legal face-lethal route is a root-level hard gate. It must run
@@ -339,6 +513,7 @@ class MonteCarloTreeNode(
                     ),
                 )
                 rootScan?.let { scan ->
+                    rootActionScanValue = scan.toList()
                     MctsReplayTrace.record(
                         war,
                         "action_scan",
@@ -370,6 +545,10 @@ class MonteCarloTreeNode(
             val phaseOrder = listOf(
                 MctsActionOrderPhase.POST_HERO_ATTACK_LOCATION,
                 MctsActionOrderPhase.CLIFFSIDE_HERO_ATTACK,
+                // A visible lethal removal is a tactical exception: it must
+                // be considered before ordinary development actions, while
+                // non-lethal copies remain in SPELL_PLAY.
+                MctsActionOrderPhase.TACTICAL_SPELL,
                 MctsActionOrderPhase.MINION_PLAY,
                 MctsActionOrderPhase.SPELL_PLAY,
                 MctsActionOrderPhase.EARLY_HERO_ACTION,
@@ -402,6 +581,7 @@ class MonteCarloTreeNode(
         if (mandatoryActions.isNotEmpty()) {
             addScan(mapOf("kind" to "TREE_FILTER", "outcome" to "MANDATORY_ONLY", "reason" to "decision-model-mandatory-actions", "actions" to mandatoryActions.map(::actionDescription)))
             rootScan?.let { scan ->
+                rootActionScanValue = scan.toList()
                 MctsReplayTrace.record(
                     war,
                     "action_scan",
@@ -419,7 +599,15 @@ class MonteCarloTreeNode(
             deferredDecisions.filterNot { it.second }.map { it.first }
         } else orderedActions
         deferredDecisions.filter { it.second }.forEach { (action, _) ->
-            addScan(mapOf("kind" to "ACTION_FILTER", "outcome" to "FILTERED", "reason" to "decision-model-deferred-action", "action" to actionDescription(action)))
+            addScan(
+                mapOf(
+                    "kind" to "ACTION_FILTER",
+                    "outcome" to "FILTERED",
+                    "reason" to (arg.decisionModel?.actionFilterReason(action, war)
+                        ?: "decision-model-deferred-action"),
+                    "action" to actionDescription(action),
+                ),
+            )
         }
         val nonEndTurnActions = deferredActions.filterNot { it === TurnOverAction }
         val filteredActions = if (nonEndTurnActions.isNotEmpty()) {
@@ -452,6 +640,7 @@ class MonteCarloTreeNode(
         }
         addScan(mapOf("kind" to "TREE_FILTER", "outcome" to "FINAL", "reason" to if (arg.experimentalSearch && filteredActions.any { it !== TurnOverAction }) "experimental-end-turn-removed" else "end-turn-retained", "preFilterActionCount" to orderedActions.size, "deferredActionCount" to deferredActions.size, "finalActionCount" to finalActions.size, "finalActions" to finalActions.map(::actionDescription)))
         rootScan?.let { scan ->
+            rootActionScanValue = scan.toList()
             MctsReplayTrace.record(
                 war,
                 "action_scan",
@@ -463,10 +652,14 @@ class MonteCarloTreeNode(
     }
 
     /**
-     * A conservative fallback for a collectible card whose parser has no
-     * specialized action. The real executor still calls the card's real
-     * CardAction; the simulator only spends mana and removes the card. The
-     * experimental model marks the resulting node as requiring a re-plan.
+     * A bounded last-resort initiation for a collectible card whose parser has
+     * no specialized action. The real executor performs exactly one ordinary
+     * hand-card gesture through the card's CardAction, then recalculates; the
+     * simulator only spends mana/removes the card because it cannot model a
+     * Battlecry, target, discover, trade, or choice prompt. The shared prior
+     * keeps this action behind modeled actions, and the re-plan telemetry makes
+     * a failed/no-state-change attempt observable instead of silently skipping
+     * the card.
      */
     private fun createOpaquePlayAction(card: Card): PlayAction {
         val entityId = card.entityId
@@ -524,11 +717,17 @@ class MonteCarloTreeNode(
         val beforeWar = if (cloneWar) state.war else state.war.clone()
         val newWar = if (cloneWar) state.war.clone() else state.war
 //        新战局应用旧动作
-        var result = arg.decisionModel?.beforeSimulatedAction(newWar, action)
-            ?: MctsDecisionModel.SimulationResult()
-        action.simulate.accept(newWar)
+        val shouldSimulate = arg.decisionModel?.shouldSimulateAction(action, beforeWar) != false
+        var result = if (shouldSimulate) {
+            arg.decisionModel?.beforeSimulatedAction(newWar, action)
+                ?: MctsDecisionModel.SimulationResult()
+        } else {
+            MctsDecisionModel.SimulationResult()
+        }
+        if (shouldSimulate) action.simulate.accept(newWar)
 
         val simulatedSummons = if (
+            shouldSimulate &&
             action is PlayAction &&
             action.creator != null &&
             action.creator!!.area is HandArea &&
@@ -538,8 +737,12 @@ class MonteCarloTreeNode(
         } else {
             emptyList()
         }
-        val afterResult = arg.decisionModel?.afterSimulatedAction(beforeWar, newWar, action)
-            ?: MctsDecisionModel.SimulationResult()
+        val afterResult = if (shouldSimulate) {
+            arg.decisionModel?.afterSimulatedAction(beforeWar, newWar, action)
+                ?: MctsDecisionModel.SimulationResult()
+        } else {
+            MctsDecisionModel.SimulationResult()
+        }
         result = MctsDecisionModel.SimulationResult(
             expectedReward = result.expectedReward + afterResult.expectedReward,
             stopRollout = result.stopRollout || afterResult.stopRollout,
@@ -677,7 +880,7 @@ class MonteCarloTreeNode(
                     val cardCopy = playArea.cards.toList()
                     for (card in cardCopy) {
                         if (card.isAlive()) {
-                            card.action.triggerTurnEnd(war)
+                            card.action.triggerTurnEnd(inverseWar)
                         }
                     }
                 }
@@ -699,7 +902,9 @@ class MonteCarloTreeNode(
                     val cardCopy = playArea.cards.toList()
                     for (card in cardCopy) {
                         if (card.isAlive()) {
-                            card.action.triggerTurnStart(war)
+                            if (arg.decisionModel?.shouldSimulateTurnStart(card, inverseWar) != false) {
+                                card.action.triggerTurnStart(inverseWar)
+                            }
                         }
                     }
                 }

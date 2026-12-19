@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscript.strategy.phase
 
+import club.xiaojiawei.hsscript.ocr.OcrRuntime
 import club.xiaojiawei.hsscript.status.surrender.SurrenderRuleResult
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
@@ -29,7 +30,35 @@ internal data class MulliganRankPreflightConfig(
         require(attemptTimeoutMs > 0)
     }
 
+    /**
+     * The preflight deadline is the lifecycle safety bound. The provider's
+     * configured request timeout may be much larger for general OCR, but it
+     * must not stretch a finite Mulligan retry into minutes. Cancelling the
+     * worker interrupts the sidecar request and the next attempt captures a
+     * fresh frame/probe.
+     */
+    internal fun effectiveAttemptTimeoutMs(provider: String, paddleXRequestTimeoutMs: Long): Long {
+        if (!provider.equals("PADDLEX", ignoreCase = true)) return attemptTimeoutMs
+        // PaddleX's persistent process can load its model pipeline lazily on
+        // the first rank request. The previously-working implementation gave
+        // that request a bounded provider-aware budget; a fixed 5s timeout
+        // cancels the cold start and causes every retry to restart the sidecar.
+        // Keep the lifecycle finite and Beta-safe rather than inheriting the
+        // general OCR timeout (which defaults to 120s).
+        val requestBudget = paddleXRequestTimeoutMs.coerceAtLeast(1L)
+        val providerBudget = if (requestBudget > (Long.MAX_VALUE - PADDLEX_TIMEOUT_MARGIN_MS) / PADDLEX_TIMEOUT_MULTIPLIER) {
+            Long.MAX_VALUE
+        } else {
+            requestBudget * PADDLEX_TIMEOUT_MULTIPLIER + PADDLEX_TIMEOUT_MARGIN_MS
+        }
+        return maxOf(attemptTimeoutMs, providerBudget).coerceAtMost(PADDLEX_ATTEMPT_TIMEOUT_CAP_MS)
+    }
+
     private companion object {
+        private const val PADDLEX_TIMEOUT_MULTIPLIER = 4L
+        private const val PADDLEX_TIMEOUT_MARGIN_MS = 1_000L
+        internal const val PADDLEX_ATTEMPT_TIMEOUT_CAP_MS = 45_000L
+
         fun property(name: String, default: Long): Long =
             System.getProperty(name)?.toLongOrNull()?.coerceAtLeast(0L) ?: default
 
@@ -41,12 +70,16 @@ internal data class MulliganRankPreflightConfig(
 internal interface MulliganRankPreflightScheduler {
     fun schedule(delayMs: Long, task: () -> Unit): ScheduledFuture<*>
 
+    fun scheduleTimeout(delayMs: Long, task: () -> Unit): ScheduledFuture<*> = schedule(delayMs, task)
+
     fun submit(task: () -> Unit): Future<*>
 }
 
 internal object ProductionMulliganRankPreflightScheduler : MulliganRankPreflightScheduler {
     override fun schedule(delayMs: Long, task: () -> Unit): ScheduledFuture<*> =
         EXTRA_THREAD_POOL.schedule({ task() }, delayMs, java.util.concurrent.TimeUnit.MILLISECONDS)
+
+    override fun scheduleTimeout(delayMs: Long, task: () -> Unit): ScheduledFuture<*> = schedule(delayMs, task)
 
     override fun submit(task: () -> Unit): Future<*> = EXTRA_THREAD_POOL.submit { task() }
 }
@@ -62,9 +95,13 @@ internal object ProductionMulliganRankPreflightScheduler : MulliganRankPreflight
 internal class MulliganRankPreflight(
     private val config: MulliganRankPreflightConfig = MulliganRankPreflightConfig(),
     private val scheduler: MulliganRankPreflightScheduler = ProductionMulliganRankPreflightScheduler,
+    private val paddleXRequestTimeoutMs: () -> Long = OcrRuntime::paddleXRequestTimeoutMs,
     private val isEligible: () -> Boolean,
     private val inspect: () -> SurrenderRuleResult?,
     private val isResolved: () -> Boolean = { false },
+    private val authorizeContinue: (SurrenderRuleResult) -> Boolean = { true },
+    private val authorizeUnresolvedContinue: (SurrenderRuleResult) -> Boolean = { false },
+    private val holdSurrender: (SurrenderRuleResult) -> Boolean = { false },
     private val provider: () -> String,
     private val onSurrender: (SurrenderRuleResult) -> Unit,
     private val onContinue: () -> Unit,
@@ -78,6 +115,13 @@ internal class MulliganRankPreflight(
 
     fun start() {
         synchronized(lock) {
+            if (state != MulliganRankPreflightState.IDLE) {
+                log.debug {
+                    "MULLIGAN_RANK_PREFLIGHT_START_IGNORED state=$state attempt=$attempt " +
+                        "reason=already-started action=NO_DUPLICATE_SCHEDULE"
+                }
+                return
+            }
             cancelLocked()
             generation++
             attempt = 0
@@ -115,6 +159,8 @@ internal class MulliganRankPreflight(
 
     private fun startAttempt(expectedGeneration: Long) {
         val attemptNumber: Int
+        lateinit var providerName: String
+        var attemptTimeoutMs = config.attemptTimeoutMs
         synchronized(lock) {
             if (expectedGeneration != generation || state == MulliganRankPreflightState.CANCELLED) return
             if (!isEligible()) {
@@ -128,39 +174,57 @@ internal class MulliganRankPreflight(
             attemptNumber = ++attempt
             state = MulliganRankPreflightState.RETRYING
             nextTask = null
+            providerName = provider()
+            attemptTimeoutMs = config.effectiveAttemptTimeoutMs(
+                providerName,
+                if (providerName.equals("PADDLEX", ignoreCase = true)) paddleXRequestTimeoutMs() else 0L,
+            )
             log.info {
                 "MULLIGAN_RANK_PREFLIGHT_RETRY attempt=$attemptNumber maxAttempts=${config.maxAttempts} " +
-                    "provider=${provider()} action=INSPECT pause=false"
+                    "provider=$providerName timeoutMs=$attemptTimeoutMs action=INSPECT pause=false"
             }
         }
 
-        val context = Attempt(expectedGeneration, attemptNumber)
+        val context = Attempt(expectedGeneration, attemptNumber, attemptTimeoutMs)
         synchronized(lock) {
             if (expectedGeneration != generation) return
             activeAttempt = context
             context.worker = scheduler.submit {
-                val result = runCatching { inspect() }
-                    .onFailure { error ->
+                if (!context.workerStarted.compareAndSet(false, true) || context.completed.get()) return@submit
+                var result: SurrenderRuleResult? = null
+                try {
+                    result = inspect()
+                } catch (error: Throwable) {
+                    if (OcrRuntime.isCancellation(error)) {
+                        log.info {
+                            "MULLIGAN_RANK_PREFLIGHT_CANCELLED attempt=$attemptNumber " +
+                                "provider=${provider()} reason=${error.javaClass.simpleName} action=NO_ACTION"
+                        }
+                    } else {
                         log.warn(error) {
                             "MULLIGAN_RANK_PREFLIGHT_ERROR attempt=$attemptNumber " +
                                 "provider=${provider()} reason=${error.javaClass.simpleName} " +
                                 "action=RETRY pause=false"
                         }
                     }
-                    .getOrNull()
-                complete(context, result, timeout = false)
+                } finally {
+                    complete(context, result, timeout = context.timeoutRequested.get())
+                }
             }
-            context.timeout = scheduler.schedule(config.attemptTimeoutMs) {
-                if (!context.completed.compareAndSet(false, true)) return@schedule
+            context.timeout = scheduler.scheduleTimeout(attemptTimeoutMs) {
+                if (context.completed.get()) return@scheduleTimeout
+                context.timeoutRequested.set(true)
                 context.worker?.cancel(true)
-                complete(context, null, timeout = true)
+                // If cancellation won before the task entered its body there
+                // will be no worker finally-block to finish this attempt.
+                if (!context.workerStarted.get()) complete(context, null, timeout = true)
             }
         }
     }
 
     private fun complete(context: Attempt, result: SurrenderRuleResult?, timeout: Boolean) {
         synchronized(lock) {
-            if (context.completed.get() && !timeout) return
+            if (!context.completed.compareAndSet(false, true)) return
             if (context.expectedGeneration != generation || activeAttempt !== context) return
             context.timeout?.cancel(false)
             activeAttempt = null
@@ -177,22 +241,53 @@ internal class MulliganRankPreflight(
             if (timeout) {
                 log.warn {
                     "MULLIGAN_RANK_PREFLIGHT_TIMEOUT attempt=${context.attemptNumber} " +
-                        "timeoutMs=${config.attemptTimeoutMs} provider=${provider()} " +
+                    "timeoutMs=${context.timeoutMs} provider=${provider()} " +
                         "action=RETRY pause=false"
                 }
             }
 
-            if (!timeout && result == null && isResolved()) {
-                state = MulliganRankPreflightState.RESOLVED
-                log.info {
-                    "MULLIGAN_RANK_PREFLIGHT_RESOLVED attempt=${context.attemptNumber} " +
-                        "provider=${provider()} action=CONTINUE_MULLIGAN pause=false"
+            if (!timeout && result?.ruleId == "rank-continue-authorized" &&
+                result.currentRank?.let { it in 1..10 } == true
+            ) {
+                if (authorizeContinue(result)) {
+                    state = MulliganRankPreflightState.RESOLVED
+                    log.info {
+                        "MULLIGAN_RANK_PREFLIGHT_RESOLVED attempt=${context.attemptNumber} " +
+                            "provider=${provider()} rank=${result.currentRank} action=CONTINUE_MULLIGAN pause=false"
+                    }
+                    onContinue()
+                    return
                 }
-                onContinue()
-                return
+                log.warn {
+                    "MULLIGAN_RANK_PREFLIGHT_CONTINUE_REJECTED attempt=${context.attemptNumber} " +
+                        "provider=${provider()} rank=${result.currentRank} " +
+                        "reason=dispatch-barrier-rejected action=RETRY pause=false"
+                }
+            }
+
+            if (!timeout && result?.ruleId == "rank-continue-authorized") {
+                log.warn {
+                    "MULLIGAN_RANK_PREFLIGHT_CONTINUE_REJECTED attempt=${context.attemptNumber} " +
+                        "provider=${provider()} rank=${result.currentRank ?: "UNKNOWN"} " +
+                        "reason=eligible-result-missing-valid-numeric-rank action=RETRY pause=false"
+                }
             }
 
             if (result?.shouldSurrender == true) {
+                if (result.ruleId == "rank-ocr-unresolved" && authorizeUnresolvedContinue(result)) {
+                    state = MulliganRankPreflightState.RESOLVED
+                    log.warn {
+                        "MULLIGAN_RANK_PREFLIGHT_TEMPORARY_OVERRIDE attempt=${context.attemptNumber} " +
+                            "provider=${provider()} rank=UNKNOWN evidence=ACTIVE_BETA_DEBUG_LEASE " +
+                            "action=CONTINUE_MULLIGAN surrender=false pause=false"
+                    }
+                    onContinue()
+                    return
+                }
+                if (holdSurrender(result)) {
+                    retryFreshRankAfterHeldDecision(context, result)
+                    return
+                }
                 state = MulliganRankPreflightState.SURRENDER_REQUESTED
                 log.warn {
                     "MULLIGAN_RANK_PREFLIGHT_DECISION attempt=${context.attemptNumber} " +
@@ -212,20 +307,47 @@ internal class MulliganRankPreflight(
                 scheduleNextLocked(context.expectedGeneration, config.retryIntervalMs)
             } else {
                 state = MulliganRankPreflightState.EXHAUSTED
+                val failClosed = SurrenderRuleResult(
+                    ruleId = "rank-ocr-unresolved",
+                    matched = false,
+                    shouldSurrender = true,
+                    reason = "rank-ocr-unresolved attempts=${context.attemptNumber}",
+                    blocksAutomaticSurrender = false,
+                )
+                if (holdSurrender(failClosed)) {
+                    retryFreshRankAfterHeldDecision(context, failClosed)
+                    return
+                }
                 log.warn {
                     "MULLIGAN_RANK_PREFLIGHT_EXHAUSTED attempt=${context.attemptNumber} " +
                         "maxAttempts=${config.maxAttempts} provider=${provider()} " +
-                        "action=CONTINUE_MULLIGAN pause=false surrender=false"
+                        "action=SURRENDER pause=false surrender=true rule=${failClosed.ruleId} " +
+                        "reason=${failClosed.reason}"
                 }
-                onContinue()
+                state = MulliganRankPreflightState.SURRENDER_REQUESTED
+                onSurrender(failClosed)
             }
         }
+    }
+
+    /** Held unresolved ranks get another finite fresh-capture cycle until the lease expires. */
+    private fun retryFreshRankAfterHeldDecision(context: Attempt, result: SurrenderRuleResult) {
+        attempt = 0
+        state = MulliganRankPreflightState.WAITING_FOR_RANK
+        log.warn {
+            "MULLIGAN_RANK_PREFLIGHT_HELD attempt=${context.attemptNumber} " +
+                "maxAttempts=${config.maxAttempts} provider=${provider()} " +
+                "action=RETRY_FRESH_RANK_CAPTURE pause=false surrender=false " +
+                "ordinaryInput=false rule=${result.ruleId} reason=active-never-surrender-debug-lease"
+        }
+        scheduleNextLocked(context.expectedGeneration, config.retryIntervalMs)
     }
 
     private fun cancelLocked() {
         nextTask?.cancel(true)
         nextTask = null
         activeAttempt?.let { context ->
+            context.completed.set(true)
             context.timeout?.cancel(true)
             context.worker?.cancel(true)
         }
@@ -235,7 +357,10 @@ internal class MulliganRankPreflight(
     private class Attempt(
         val expectedGeneration: Long,
         val attemptNumber: Int,
+        val timeoutMs: Long,
         val completed: AtomicBoolean = AtomicBoolean(false),
+        val workerStarted: AtomicBoolean = AtomicBoolean(false),
+        val timeoutRequested: AtomicBoolean = AtomicBoolean(false),
         var worker: Future<*>? = null,
         var timeout: ScheduledFuture<*>? = null,
     )

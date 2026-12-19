@@ -17,7 +17,9 @@ val PROTECT_PATH = WString(ROOT_PATH)
 
 val TEMP_VERSION_PATH: String by lazy { Path.of(ROOT_PATH, "new_version_temp").toString() }
 
-val LOG_PATH: String by lazy { Path.of(ROOT_PATH, "log").toString() }
+val LOG_PATH: String by lazy {
+    System.getProperty("hs.script.log.dir") ?: Path.of(ROOT_PATH, "log").toString()
+}
 
 const val AOT_DIR = "aot"
 

@@ -50,6 +50,46 @@ object VersionListener {
 
     fun canUpdateReadOnlyProperty(): ReadOnlyBooleanProperty = canUpdateProperty.readOnlyProperty
 
+    private val checkingProperty: ReadOnlyBooleanWrapper = ReadOnlyBooleanWrapper(false)
+
+    val checking: Boolean
+        get() = checkingProperty.get()
+
+    fun checkingReadOnlyProperty(): ReadOnlyBooleanProperty = checkingProperty.readOnlyProperty
+
+    /** Last completed check outcome, surfaced read-only through GetState. */
+    @Volatile
+    var lastCheckResult: String = "never-checked"
+        private set
+
+    @Volatile
+    var lastCheckedAtEpochMs: Long = 0L
+        private set
+
+    /**
+     * Dispatch a version check on the background pool and return at once.
+     * This path only checks: it never downloads a release and never
+     * executes an update. A check already in flight is idempotent.
+     */
+    fun checkVersionAsync(): Boolean {
+        synchronized(checkingProperty) {
+            if (checkingProperty.get()) return true
+            checkingProperty.set(true)
+        }
+        lastCheckResult = "checking"
+        EXTRA_THREAD_POOL.submit {
+            try {
+                checkVersion()
+            } catch (e: Exception) {
+                lastCheckResult = "check-failed"
+                log.error(e) { "VERSION_CHECK_ASYNC_FAILED" }
+            } finally {
+                synchronized(checkingProperty) { checkingProperty.set(false) }
+            }
+        }
+        return true
+    }
+
     /**
      * 正在升级中
      */
@@ -206,7 +246,17 @@ object VersionListener {
      * 检查最新版本
      */
     fun checkVersion() {
-        ConfigUtil.putLong(ConfigEnum.LAST_CHECK_VERSION_TIME, System.currentTimeMillis())
+        synchronized(checkingProperty) { checkingProperty.set(true) }
+        try {
+            checkVersionLocked()
+        } finally {
+            synchronized(checkingProperty) { checkingProperty.set(false) }
+        }
+    }
+
+    private fun checkVersionLocked() {
+        lastCheckedAtEpochMs = System.currentTimeMillis()
+        ConfigUtil.putLong(ConfigEnum.LAST_CHECK_VERSION_TIME, lastCheckedAtEpochMs)
         synchronized(canUpdateProperty) {
             val updateDev = ConfigUtil.getBoolean(ConfigEnum.UPDATE_DEV)
             val repositoryList = ConfigExUtil.getUpdateSourceList()
@@ -231,6 +281,7 @@ object VersionListener {
             latestRelease?.let {
                 if (currentRelease < it && VersionTypeEnum.getEnum(it) !== VersionTypeEnum.TEST) {
                     canUpdateProperty.set(true)
+                    lastCheckResult = "update-available"
                     log.info { "有更新可用😊，当前版本：【${currentRelease.tagName}】, 最新版本：【${it.tagName}】" }
                     SystemUtil.notice(
                         String.format("更新日志：\n%s", it.body),
@@ -241,10 +292,12 @@ object VersionListener {
                 } else {
                     log.info { "已是最新，当前版本：【${currentRelease.tagName}】, 最新版本：【${it.tagName}】" }
                     canUpdateProperty.set(false)
+                    lastCheckResult = "up-to-date"
                 }
             } ?: {
                 log.warn { "没有任何最新版本" }
                 canUpdateProperty.set(false)
+                lastCheckResult = "no-release"
             }
         }
     }

@@ -12,6 +12,8 @@ import club.xiaojiawei.hsscriptcardsdk.bean.TurnOverAction
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptbase.config.CALC_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
+import club.xiaojiawei.hsscriptbase.util.DiagnosticLogChannelPolicy
 import club.xiaojiawei.hsscriptbase.util.randomSelect
 import java.util.*
 import java.util.concurrent.CompletableFuture
@@ -30,6 +32,14 @@ import kotlin.math.min
 const val MCTS_DEFAULT_DEPTH = 10
 
 class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
+
+    private inline fun logRoutineMctsDetail(crossinline message: () -> String) {
+        if (DiagnosticLogChannelPolicy.betaNoiseReductionEnabled(BuildInfo.RELEASE_CHANNEL)) {
+            log.debug { message() }
+        } else {
+            log.info { message() }
+        }
+    }
 
     private fun select(rootNode: MonteCarloTreeNode, endTime: Long): MonteCarloTreeNode {
         if (rootNode.arg.experimentalSearch) {
@@ -72,7 +82,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             val unExpanded = node.getUnExpanded()
             val action = if (node.arg.experimentalSearch && node.arg.decisionModel != null) {
                 unExpanded.maxWithOrNull(
-                    compareBy<Action> { node.arg.decisionModel.actionPrior(it, node.state.war) }
+                    compareBy<Action> { node.arg.decisionModel.actionPrior(it, node.state.war) + MctsCardDiagnostics.genericOpaqueFallbackPrior(it) }
                         .thenBy { it.javaClass.simpleName },
                 ) ?: unExpanded.randomSelect()
             } else {
@@ -92,7 +102,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             val decisionModel = tempNode.arg.decisionModel
             val action = if (tempNode.arg.experimentalSearch && decisionModel != null) {
                 actions.maxWithOrNull(
-                    compareBy<Action> { decisionModel.actionPrior(it, tempNode.state.war) }
+                    compareBy<Action> { decisionModel.actionPrior(it, tempNode.state.war) + MctsCardDiagnostics.genericOpaqueFallbackPrior(it) }
                         .thenBy { it.javaClass.simpleName },
                 ) ?: actions.randomSelect()
             } else {
@@ -133,7 +143,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 rootNode.parent == null &&
                     rootNode.arg.rootSelectionPolicy == MctsRootSelectionPolicy.GLOBAL_TURN_PLAN
             ) {
-                return selectGlobalTurnPlan(rootNode)?.path?.toMutableList() ?: result
+                return selectGlobalTurnPlan(rootNode).selected?.path?.toMutableList() ?: result
             }
             // In the multi-threaded path the worker receives an already
             // expanded root child.  Keep that worker root in the returned
@@ -222,6 +232,11 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
         val terminalVisits: Int,
     )
 
+    private data class GlobalPlanSelection(
+        val selected: GlobalPlanCandidate?,
+        val ranked: List<GlobalPlanCandidate>,
+    )
+
     /**
      * Build the best discovered complete path by terminal state score. This
      * is used only by the opt-in global-plan experiment; the legacy and
@@ -253,9 +268,17 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             (terminal.arg.decisionModel?.turnPlanAdjustment(rootWar, terminal.state.war, actions) ?: 0.0)
     }
 
-    private fun selectGlobalTurnPlan(rootNode: MonteCarloTreeNode): GlobalPlanCandidate? {
+    private fun selectGlobalTurnPlan(rootNode: MonteCarloTreeNode): GlobalPlanSelection {
         val rootWar = rootNode.state.war
-        val candidates = rootNode.children.map { child ->
+        // EndTurn is a legal terminal branch, but it must not win global-plan
+        // comparison merely because its one-node terminal is more stable
+        // while another executable root action is present.
+        val hasExecutableRootChild = rootNode.children.any {
+            it.applyAction !== TurnOverAction
+        }
+        val candidates = rootNode.children
+            .filter { !hasExecutableRootChild || it.applyAction !== TurnOverAction }
+            .map { child ->
             val path = buildGlobalPlan(rootWar, child)
             val terminal = path.last()
             GlobalPlanCandidate(
@@ -266,16 +289,25 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 terminalVisits = terminal.state.visitCount,
             )
         }
-        val selected = candidates.maxWithOrNull(
-            compareBy<GlobalPlanCandidate> { it.score }
-                .thenBy { it.terminalAverageValue }
-                .thenBy { it.terminalVisits },
-        )
+        if (rootNode.arg.debugName.isNotBlank() && hasExecutableRootChild && candidates.size < rootNode.children.size) {
+            logRoutineMctsDetail {
+                "MCTS_DEBUG_GLOBAL_PLAN_END_TURN_FILTERED strategy=${rootNode.arg.debugName} " +
+                    "reason=executable-root-action-present rootChildren=${rootNode.children.size} " +
+                    "candidateChildren=${candidates.size}"
+            }
+        }
+        val comparator = compareBy<GlobalPlanCandidate> { it.score }
+            .thenBy { it.terminalAverageValue }
+            .thenBy { it.terminalVisits }
+        // maxWithOrNull keeps the last item when all comparator keys tie.
+        // Reverse the stable ascending traversal to preserve that exact tie order.
+        val ranked = candidates.sortedWith(comparator).asReversed()
+        val selected = candidates.maxWithOrNull(comparator)
         if (rootNode.arg.debugName.isNotBlank()) {
             candidates.sortedByDescending { it.score }.take(12).forEachIndexed { index, candidate ->
                 val terminal = candidate.path.last()
                 val adjustment = candidate.score - terminal.state.score
-                log.info {
+                logRoutineMctsDetail {
                     "MCTS_DEBUG_GLOBAL_PLAN strategy=${rootNode.arg.debugName} " +
                         "rank=${index + 1} rootAction=${describeAction(candidate.rootChild.applyAction)} " +
                         "planScore=${"%.3f".format(candidate.score)} " +
@@ -301,7 +333,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 )
             }
         }
-        return selected
+        return GlobalPlanSelection(selected, ranked)
     }
 
     fun searchBestNode(
@@ -324,6 +356,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             arg.experimentalTurnBudgetMillis,
             arg.experimentalActionBudgetMillis,
             arg.rootSelectionPolicy,
+            arg.selectionExplanationObserver,
         )
         val endTime = arg.endMillisTime
         val rootNode = MonteCarloTreeNode(newWar, InitAction, newArg)
@@ -340,6 +373,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 "search_started",
                 "MCTS created a root from the current live state",
                 mapOf(
+                    "decisionId" to rootNode.rootDecisionId,
                     "strategy" to arg.debugName,
                     "experimentalSearch" to arg.experimentalSearch,
                     "turnCount" to arg.turnCount,
@@ -477,7 +511,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                         .thenByDescending { it.state.visitCount },
                 )
                 .take(12)
-            log.info {
+            logRoutineMctsDetail {
                 "MCTS_DEBUG_RANKING strategy=${arg.debugName} " +
                     "legal=${rootNode.actions.size} expanded=${rootNode.children.size} " +
                     "rootVisits=$rootTotal ranking=即时状态评分↓,访问次数↓"
@@ -486,7 +520,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 val visits = child.state.visitCount
                 val winRate = if (visits == 0) 0.0 else child.state.winCount.toDouble() / visits
                 val ucb = child.state.calcUCB(rootTotal)
-                    log.info {
+                    logRoutineMctsDetail {
                         "MCTS_DEBUG_CANDIDATE strategy=${arg.debugName} rank=${index + 1} " +
                             "action=${describeAction(child.applyAction)} " +
                             "stateScore=${"%.3f".format(child.state.score)} " +
@@ -522,12 +556,42 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             }
         }
 
-        var maxScore = Int.MIN_VALUE.toDouble()
         var bestResult: MutableList<MonteCarloTreeNode>? = null
+        var selectionMode = when {
+            arg.experimentalSearch && arg.rootSelectionPolicy == MctsRootSelectionPolicy.GLOBAL_TURN_PLAN -> "GLOBAL_TURN_PLAN"
+            arg.experimentalSearch -> "VISITS_THEN_VALUE"
+            else -> "TERMINAL_STATE_SCORE"
+        }
+        var rankedSelectedActions: List<Action> = emptyList()
+        var rankedPolicyEvidence: List<Map<String, Any?>> = emptyList()
+        var runnerUpReasonCode = "NO_RUNNER_UP_EVIDENCE"
+        var explicitRunnerUpPlanNextAction: String? = null
         if (arg.experimentalSearch) {
             if (arg.rootSelectionPolicy == MctsRootSelectionPolicy.GLOBAL_TURN_PLAN) {
-                val selectedPlan = selectGlobalTurnPlan(rootNode)
+                val selection = selectGlobalTurnPlan(rootNode)
+                val selectedPlan = selection.selected
                 bestResult = selectedPlan?.path?.toMutableList()
+                val distinctPlans = selection.ranked.distinctBy { describeAction(it.rootChild.applyAction) }
+                rankedSelectedActions = listOfNotNull(selectedPlan?.rootChild?.applyAction) +
+                    distinctPlans.filter { it.rootChild.applyAction !== selectedPlan?.rootChild?.applyAction }
+                        .map { it.rootChild.applyAction }
+                val orderedPlans = listOfNotNull(selectedPlan) + distinctPlans
+                    .filter { it.rootChild.applyAction !== selectedPlan?.rootChild?.applyAction }
+                rankedPolicyEvidence = orderedPlans.mapIndexed { index, candidate ->
+                    mapOf(
+                        "rank" to index + 1,
+                        "rootAction" to describeAction(candidate.rootChild.applyAction),
+                        "planScore" to candidate.score,
+                        "terminalScore" to candidate.path.lastOrNull()?.state?.score,
+                        "terminalAverageValue" to candidate.terminalAverageValue,
+                        "terminalVisits" to candidate.terminalVisits,
+                    )
+                }
+                explicitRunnerUpPlanNextAction = distinctPlans
+                    .firstOrNull { it.rootChild.applyAction !== selectedPlan?.rootChild?.applyAction }
+                    ?.path?.getOrNull(1)
+                    ?.applyAction?.let(::describeAction)
+                runnerUpReasonCode = "LOWER_GLOBAL_PLAN_COMPARATOR_RANK"
                 if (arg.debugName.isNotBlank()) {
                     MctsReplayTrace.record(
                         war,
@@ -549,10 +613,25 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                 // the path from the selected master-root child so cannon-first,
                 // deferred-card, and location-chain constraints survive the
                 // worker merge.
-                val selectedRootChild = rootNode.children.maxWithOrNull(
-                    compareBy<MonteCarloTreeNode> { it.state.visitCount }
-                        .thenBy { it.state.averageValue() },
-                )
+                val rootComparator = compareBy<MonteCarloTreeNode> { it.state.visitCount }
+                    .thenBy { it.state.averageValue() }
+                val rankedRootChildren = rootNode.children.sortedWith(rootComparator).asReversed()
+                val selectedRootChild = rootNode.children.maxWithOrNull(rootComparator)
+                rankedSelectedActions = listOfNotNull(selectedRootChild?.applyAction) +
+                    rankedRootChildren.filterNot { it === selectedRootChild }.map { it.applyAction }
+                        .distinctBy(::describeAction)
+                rankedPolicyEvidence = rankedSelectedActions.mapIndexedNotNull { index, action ->
+                    rootNode.children.firstOrNull { it.applyAction === action }?.let { child ->
+                        mapOf(
+                            "rank" to index + 1,
+                            "action" to describeAction(action),
+                            "visits" to child.state.visitCount,
+                            "averageValue" to child.state.averageValue(),
+                            "stateScore" to child.state.score,
+                        )
+                    }
+                }
+                runnerUpReasonCode = "LOWER_VISITS_VALUE_COMPARATOR_RANK"
                 bestResult = selectedRootChild?.let { buildBest(it) }
                     ?: if (results.isEmpty()) buildBest(rootNode) else null
                 if (arg.debugName.isNotBlank()) {
@@ -570,16 +649,44 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             }
         } else if (results.isEmpty()) {
             bestResult = buildBest(rootNode)
-        } else {
-            for (result in results) {
-                if (result.isNotEmpty()) {
-                    val score = result.last().state.score
-                    if (score > maxScore) {
-                        maxScore = score
-                        bestResult = result
-                    }
+            val terminals = mutableListOf<MonteCarloTreeNode>()
+            var frontier = rootNode.children.toList()
+            while (frontier.isNotEmpty()) {
+                val next = mutableListOf<MonteCarloTreeNode>()
+                frontier.forEach { node ->
+                    if (node.isEnd()) terminals += node else next += node.children
+                    if (node.isEnd()) next += node.children
                 }
+                frontier = next
             }
+            val rankedTerminals = terminals.sortedByDescending { it.state.score }
+            rankedSelectedActions = rankedTerminals.mapNotNull { terminal ->
+                var first = terminal
+                while (first.parent != null && first.parent !== rootNode) first = first.parent!!
+                first.applyAction
+            }.distinctBy(::describeAction)
+            rankedPolicyEvidence = rankedSelectedActions.mapIndexed { index, action ->
+                val terminal = rankedTerminals.firstOrNull { node ->
+                    var first = node
+                    while (first.parent != null && first.parent !== rootNode) first = first.parent!!
+                    first.applyAction === action
+                }
+                mapOf("rank" to index + 1, "rootAction" to describeAction(action), "terminalScore" to terminal?.state?.score)
+            }
+            runnerUpReasonCode = "LOWER_TERMINAL_PATH_COMPARATOR_RANK"
+        } else {
+            val rankedResults = results.filter { it.isNotEmpty() }.sortedByDescending { it.last().state.score }
+            bestResult = rankedResults.firstOrNull()
+            val distinctResults = rankedResults.distinctBy { it.firstOrNull()?.applyAction?.let(::describeAction) }
+            rankedSelectedActions = distinctResults.mapNotNull { it.firstOrNull()?.applyAction }
+            rankedPolicyEvidence = distinctResults.mapIndexed { index, path ->
+                mapOf(
+                    "rank" to index + 1,
+                    "rootAction" to path.firstOrNull()?.applyAction?.let(::describeAction),
+                    "terminalScore" to path.lastOrNull()?.state?.score,
+                )
+            }
+            runnerUpReasonCode = "LOWER_TERMINAL_PATH_COMPARATOR_RANK"
         }
 
         var finalResult = bestResult ?: mutableListOf()
@@ -607,12 +714,29 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             val fallback = rootNode.actions
                 .filterNot { it === TurnOverAction }
                 .maxWithOrNull(
-                    compareBy<Action> { arg.decisionModel?.actionPrior(it, rootNode.state.war) ?: 0.0 }
+                    compareBy<Action> { (arg.decisionModel?.actionPrior(it, rootNode.state.war) ?: 0.0) + MctsCardDiagnostics.genericOpaqueFallbackPrior(it) }
                         .thenBy { it.javaClass.simpleName },
                 ) ?: rootNode.actions.first()
             rootNode.expand(fallback)?.let { expanded ->
                 finalResult = mutableListOf(expanded)
                 rootFallbackDispatched = true
+                selectionMode = "ROOT_LEGAL_ACTION_FALLBACK"
+                val fallbackComparator = compareBy<Action> {
+                    (arg.decisionModel?.actionPrior(it, rootNode.state.war) ?: 0.0) +
+                        MctsCardDiagnostics.genericOpaqueFallbackPrior(it)
+                }.thenBy { it.javaClass.simpleName }
+                rankedSelectedActions = listOf(fallback) + rootNode.actions
+                    .filter { it !== TurnOverAction && it !== fallback }
+                    .sortedWith(fallbackComparator).asReversed()
+                rankedPolicyEvidence = rankedSelectedActions.mapIndexed { index, action ->
+                    mapOf(
+                        "rank" to index + 1,
+                        "action" to describeAction(action),
+                        "actionPrior" to (arg.decisionModel?.actionPrior(action, rootNode.state.war) ?: 0.0),
+                        "opaqueFallbackPrior" to MctsCardDiagnostics.genericOpaqueFallbackPrior(action),
+                    )
+                }
+                runnerUpReasonCode = "LOWER_FALLBACK_COMPARATOR_RANK"
                 if (arg.debugName.isNotBlank()) {
                     log.info {
                         "MCTS_DEBUG_ROOT_FALLBACK strategy=${arg.debugName} " +
@@ -643,7 +767,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
             }
         }
         if (arg.debugName.isNotBlank()) {
-            log.info {
+            logRoutineMctsDetail {
                 "MCTS_DEBUG_BEST_PATH strategy=${arg.debugName} " +
                     "path=${finalResult.filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
                         .joinToString(" -> ") { describeAction(it.applyAction) }
@@ -655,28 +779,161 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
                         else -> "best complete simulated path by final state score"
                     }}"
             }
+        }
+        val selectedRootAction = finalResult.firstOrNull()?.applyAction
+        val rootChildrenByAction = rootNode.children.associateBy { it.applyAction }
+        val rootCandidateLimit = 64
+        val candidateSummary = rootNode.actions.take(rootCandidateLimit).map { action ->
+            val child = rootChildrenByAction[action]
+            linkedMapOf<String, Any?>(
+                "actionId" to describeAction(action),
+                "creatorCardId" to action.creator?.cardId,
+                "creatorName" to action.creator?.entityName,
+                "creatorEntityId" to action.creator?.entityId,
+                "targetEntityId" to (action as? AttackAction)?.targetEntityId,
+                "targetIsHero" to (action as? AttackAction)?.targetIsHero,
+                "selected" to (action === selectedRootAction),
+                "candidateState" to when {
+                    action === selectedRootAction -> "SELECTED"
+                    child == null -> "LEGAL_NOT_EXPANDED"
+                    else -> "LEGAL_SCORED_NOT_SELECTED"
+                },
+                "visits" to child?.state?.visitCount,
+                "value" to child?.state?.averageValue(),
+                "stateScore" to child?.state?.score,
+                "actionPrior" to (arg.decisionModel?.actionPrior(action, rootNode.state.war) ?: 0.0),
+                "actionPriorReason" to arg.decisionModel?.actionPriorReason(action, rootNode.state.war),
+                "ucb" to child?.state?.calcUCB(rootNode.state.visitCount),
+            )
+        }
+        val rootScan = rootNode.rootActionScan
+        val selectedPlanNextAction = finalResult.getOrNull(1)?.applyAction?.let(::describeAction)
+        val runnerUpPlanNextAction = explicitRunnerUpPlanNextAction ?: rankedSelectedActions.getOrNull(1)?.let { secondAction ->
+            rootNode.children.firstOrNull { it.applyAction === secondAction }
+                ?.let(::buildBest)?.getOrNull(1)?.applyAction?.let(::describeAction)
+        }
+        val selectedExplanation = MctsDecisionExplanation(
+            decisionId = rootNode.rootDecisionId,
+            selectionMode = selectionMode,
+            selectedAction = selectedRootAction?.let(::describeAction),
+            runnerUpAction = rankedSelectedActions.getOrNull(1)?.let(::describeAction),
+            selectedActionUi = MctsActionUiText.describe(selectedRootAction),
+            runnerUpActionUi = MctsActionUiText.describe(rankedSelectedActions.getOrNull(1)),
+            selectedReasonUi = if (selectedRootAction is PlayAction) when (selectionMode) {
+                "GLOBAL_TURN_PLAN" -> "本回合计划收益最高"
+                "TERMINAL_STATE_SCORE" -> "完整计划评分最高"
+                "ROOT_LEGAL_ACTION_FALLBACK" -> "合法动作兜底选择"
+                else -> "搜索优先选择"
+            } else null,
+            selectedPlanNextActionUi = MctsActionUiText.describe(finalResult.getOrNull(1)?.applyAction),
+            runnerUpReasonCode = when {
+                rankedSelectedActions.size > 1 -> runnerUpReasonCode
+                selectedRootAction == null && rootNode.actions.any { it !== TurnOverAction } -> "NO_RUNNER_UP_EVIDENCE"
+                rootNode.actions.count { it !== TurnOverAction } > 1 -> "NO_RUNNER_UP_EVIDENCE"
+                else -> "NO_SECOND_LEGAL_CANDIDATE"
+            },
+            selectedPlanNextAction = selectedPlanNextAction,
+            runnerUpPlanNextAction = runnerUpPlanNextAction,
+            filteredAlternativeCount = rootScan.count { it["outcome"] == "FILTERED" },
+            operatorWarnings = MctsOperatorDiagnostics.fromRootScan(rootScan),
+            selectedPolicyEvidence = rankedPolicyEvidence.getOrNull(0).orEmpty(),
+            runnerUpPolicyEvidence = rankedPolicyEvidence.getOrNull(1).orEmpty(),
+            selectedPlanPath = finalResult.map { describeAction(it.applyAction) },
+        )
+        runCatching { arg.selectionExplanationObserver?.invoke(selectedExplanation) }
+        if (arg.debugName.isNotBlank()) {
             MctsReplayTrace.record(
                 war,
-                "search_selected",
-                if (finalResult.isEmpty()) {
-                    "search returned no executable path; the caller must inspect whether only EndTurn or no legal action remained"
-                } else {
-                    "selected the best path using the configured MCTS selection rule"
-                },
-                mapOf(
-                    "strategy" to arg.debugName,
-                    "experimentalSearch" to arg.experimentalSearch,
-                    "path" to finalResult
-                        .filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
-                        .map { describeAction(it.applyAction) },
-                    "pathLength" to finalResult.size,
-                    "rootLegalActionCount" to rootNode.actions.size,
-                    "rootLegalActions" to rootNode.actions.map(::describeAction),
-                    "selectedRootAction" to finalResult.firstOrNull()?.let { describeAction(it.applyAction) },
-                    "selectedFinalScore" to finalResult.lastOrNull()?.state?.score,
+                "search_decision_explanation",
+                "selected action and true runner-up captured from the active selection policy",
+                selectedExplanation.toRecord() + mapOf(
+                    "selectedPlanPath" to finalResult.map { describeAction(it.applyAction) },
+                    "runnerUpRankedBySamePolicy" to (rankedSelectedActions.size > 1),
+                    "filteredAlternatives" to rootScan.filter { it["outcome"] == "FILTERED" }.take(128),
                 ),
             )
         }
+        val handScanByEntity = rootScan
+            .filter { it["kind"] == "HAND_CARD" }
+            .associateBy { it["entityId"]?.toString().orEmpty() }
+        val liveCardsByEntity = war.me.handArea.cards.associateBy { it.entityId }
+        val inputStateDiscrepancies = rootNode.state.war.me.handArea.cards.mapNotNull { searchCard ->
+            val liveCard = liveCardsByEntity[searchCard.entityId] ?: return@mapNotNull null
+            if (liveCard.isUncertain == searchCard.isUncertain) null else mapOf(
+                "entityId" to searchCard.entityId,
+                "cardId" to searchCard.cardId,
+                "liveUncertain" to liveCard.isUncertain,
+                "searchRootUncertain" to searchCard.isUncertain,
+                "effect" to "search-root-copy-changed-card-uncertainty",
+            )
+        }
+        fun ownHandAudit(cards: List<club.xiaojiawei.hsscriptcardsdk.bean.Card>, attachScan: Boolean) =
+            cards.take(64).map { card ->
+                mapOf(
+                    "cardId" to card.cardId,
+                    "name" to card.entityName,
+                    "entityId" to card.entityId,
+                    "uncertain" to card.isUncertain,
+                    "recognition" to when {
+                        card.isUncertain -> "UNCERTAIN"
+                        card.cardId.isBlank() -> "UNKNOWN_CARD_ID"
+                        card.entityName.isBlank() || card.entityName.startsWith("UNKNOWN ENTITY") -> "ID_ONLY"
+                        else -> "IDENTIFIED"
+                    },
+                    "rootGeneration" to if (attachScan) handScanByEntity[card.entityId]?.let { scan ->
+                        mapOf(
+                            "route" to scan["route"],
+                            "outcome" to scan["outcome"],
+                            "reason" to scan["reason"],
+                            "candidateActions" to scan["candidateActions"],
+                        )
+                    } else null,
+                )
+            }
+        MctsReplayTrace.record(
+            war,
+            "root_decision_summary",
+            "bounded own-hand, root-generation, filtering, and candidate-value audit",
+            mapOf(
+                "decisionId" to rootNode.rootDecisionId,
+                "strategy" to arg.debugName,
+                "liveOwnHand" to ownHandAudit(war.me.handArea.cards, attachScan = false),
+                "searchRootOwnHand" to ownHandAudit(rootNode.state.war.me.handArea.cards, attachScan = true),
+                "inputStateDiscrepancies" to inputStateDiscrepancies.take(64),
+                "inputStateDiscrepanciesTruncated" to (inputStateDiscrepancies.size > 64),
+                "liveHandTruncated" to (war.me.handArea.cards.size > 64),
+                "searchRootHandTruncated" to (rootNode.state.war.me.handArea.cards.size > 64),
+                "candidateCount" to rootNode.actions.size,
+                "candidateLimit" to rootCandidateLimit,
+                "candidatesTruncated" to (rootNode.actions.size > rootCandidateLimit),
+                "candidates" to candidateSummary,
+                "filterDecisions" to rootScan.take(128),
+                "filterDecisionLimit" to 128,
+                "filterDecisionsTruncated" to (rootScan.size > 128),
+                "selectedActionId" to selectedRootAction?.let(::describeAction),
+                "selectionExplanation" to selectedExplanation.toRecord(),
+            ),
+        )
+        MctsReplayTrace.record(
+            war,
+            "search_selected",
+            if (finalResult.isEmpty()) {
+                "search returned no executable path; the caller must inspect whether only EndTurn or no legal action remained"
+            } else "selected the best path using the configured MCTS selection rule",
+            mapOf(
+                "decisionId" to rootNode.rootDecisionId,
+                "strategy" to arg.debugName,
+                "experimentalSearch" to arg.experimentalSearch,
+                "path" to finalResult.filter { it.applyAction !is club.xiaojiawei.hsscriptcardsdk.bean.EmptyAction }
+                    .map { describeAction(it.applyAction) },
+                "pathLength" to finalResult.size,
+                "rootLegalActionCount" to rootNode.actions.size,
+                "rootLegalActions" to rootNode.actions.map(::describeAction),
+                "selectedRootAction" to selectedRootAction?.let(::describeAction),
+                "selectedFinalScore" to finalResult.lastOrNull()?.state?.score,
+                "selectionExplanation" to selectedExplanation.toRecord(),
+            ),
+        )
         return finalResult
     }
 
@@ -684,7 +941,7 @@ class MonteCarloTreeSearch(val maxDepth: Int = MCTS_DEFAULT_DEPTH) {
         if (action === TurnOverAction) return "结束回合"
         val creator = action.creator
         val card = creator?.let {
-            "${it.cardId.ifBlank { "NO_ID" }}:${it.entityName.ifBlank { "UNKNOWN" }}" +
+            "${it.cardId.ifBlank { "NO_ID" }}:${MctsCardDiagnostics.displayName(it)}" +
                 "(cost=${it.cost},entity=${it.entityId})"
         } ?: "无来源卡牌"
         val kind = when (action) {

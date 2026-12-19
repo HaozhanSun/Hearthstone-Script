@@ -6,12 +6,12 @@
     <parent>
         <groupId>com.github.xjw580.Hearthstone-Script</groupId>
         <artifactId>hs-script</artifactId>
-        <version>v4.16.252-local-20260907-020509PDT</version>
+        <version>v4.16.989-local-20261218-221633PST</version>
     </parent>
 
     <groupId>com.github.xjw580</groupId>
     <artifactId>hs-script-base-strategy-plugin</artifactId>
-    <version>1.1.6</version>
+    <version>1.1.14</version>
 
     <name>hs-script-base-strategy-plugin</name>
 
@@ -74,6 +74,38 @@
                                 </resource>
                             </resources>
                             <overwrite>true</overwrite>
+                        </configuration>
+                    </execution>
+                </executions>
+            </plugin>
+            <!-- The generated Java release identity is needed while Kotlin
+                 sources compile. Compile only that real generated source
+                 before the inherited Kotlin compile; the normal Java compile
+                 remains responsible for the rest of the module. -->
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-compiler-plugin</artifactId>
+                <version>${maven-compiler-plugin-version}</version>
+                <executions>
+                    <execution>
+                        <id>compile-generated-version-before-kotlin</id>
+                        <!-- kapt is bound by the inherited Kotlin plugin to
+                             process-sources.  Compile this generated Java
+                             dependency one lifecycle phase earlier so kapt,
+                             as well as the main Kotlin compiler, can resolve
+                             VersionInfo. -->
+                        <phase>generate-sources</phase>
+                        <goals>
+                            <goal>compile</goal>
+                        </goals>
+                        <configuration>
+                            <compileSourceRoots>
+                                <compileSourceRoot>${project.build.directory}/generated-sources/version</compileSourceRoot>
+                            </compileSourceRoots>
+                            <includes>
+                                <include>VersionInfo.java</include>
+                            </includes>
+                            <outputDirectory>${project.build.outputDirectory}</outputDirectory>
                         </configuration>
                     </execution>
                 </executions>

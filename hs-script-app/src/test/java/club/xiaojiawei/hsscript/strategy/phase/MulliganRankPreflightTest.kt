@@ -1,7 +1,17 @@
 package club.xiaojiawei.hsscript.strategy.phase
 
 import club.xiaojiawei.hsscript.status.PauseStatus
+import club.xiaojiawei.hsscript.status.DebugRunLease
+import club.xiaojiawei.hsscript.status.surrender.BetaNeverSurrenderOverride
+import club.xiaojiawei.hsscript.status.surrender.CurrentRankDetector
+import club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier
+import club.xiaojiawei.hsscript.status.surrender.NeverSurrenderPolicy
+import club.xiaojiawei.hsscript.status.surrender.PersistentStreakSnapshot
+import club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy
 import club.xiaojiawei.hsscript.status.surrender.SurrenderRuleResult
+import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
+import club.xiaojiawei.hsscriptbase.enums.WarPhaseEnum
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertNotNull
@@ -9,8 +19,7 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import java.awt.image.BufferedImage
-import java.nio.file.Files
-import java.nio.file.Path
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Delayed
 import java.util.concurrent.Future
 import java.util.concurrent.ScheduledFuture
@@ -19,15 +28,53 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MulliganRankPreflightTest {
 
+    private val originalRunMode = DeckStrategyManager.currentRunMode
+
     @BeforeEach
     fun resetPauseState() {
         PauseStatus.isPause = false
+        MulliganRankDispatchBarrier.resetForTest()
+    }
+
+    @org.junit.jupiter.api.AfterEach
+    fun restoreRunMode() {
+        DeckStrategyManager.currentRunMode = originalRunMode
+        SurrenderPolicy.resetForNewGame()
     }
 
     @Test
-    fun `normal mulligan reservation is not gated by rank waiting`() {
-        val gate = MulliganActionGate()
+    fun `casual mulligan bypasses rank eligibility barrier while constructed modes retain it`() {
+        MulliganRankDispatchBarrier.beginCurrentGame()
+        club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.begin("casual-transition")
+        DeckStrategyManager.currentRunMode = RunModeEnum.CASUAL
+        assertFalse(SurrenderPolicy.isRankEnforcementApplicable())
+        assertEquals(MulliganRankDispatchBarrier.State.IDLE, MulliganRankDispatchBarrier.currentState())
+        assertFalse(club.xiaojiawei.hsscript.status.surrender.MandatoryRankSurrenderGuard.isPending())
+        assertFalse(SurrenderPolicy.isRankInspectionEligible(true, WarPhaseEnum.REPLACE_CARD))
+        assertTrue(SurrenderPolicy.currentRankContinueAuthorized())
+        assertFalse(SurrenderPolicy.mandatoryRankSurrenderPending())
+        assertEquals(null, SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = false))
 
+        DeckStrategyManager.currentRunMode = RunModeEnum.STANDARD
+        assertTrue(SurrenderPolicy.isRankEnforcementApplicable())
+        assertTrue(SurrenderPolicy.isRankInspectionEligible(true, WarPhaseEnum.REPLACE_CARD))
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+        assertEquals("rank-eligibility-not-resolved", SurrenderPolicy.surrenderDispatchBlockReason(mandatoryRank = false))
+    }
+
+    @Test
+    fun `mulligan worker reservation follows eligible-rank release and remains duplicate-safe`() {
+        val gate = MulliganActionGate()
+        val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
+
+        assertEquals(
+            MulliganRankDispatchBarrier.State.PENDING,
+            MulliganRankDispatchBarrier.currentState(),
+        )
+        assertFalse(gate.tryReserve(), "normal worker must not be queued while rank is unresolved")
+        assertTrue(
+            MulliganRankDispatchBarrier.authorizeEligibleRank(ticket, 5),
+        )
         assertTrue(gate.tryReserve())
         assertFalse(gate.tryReserve(), "duplicate INPUT must remain suppressed")
         assertFalse(
@@ -37,18 +84,301 @@ class MulliganRankPreflightTest {
     }
 
     @Test
+    fun `only verified rank five and ten continue through policy guards after grace`() {
+        val now = System.currentTimeMillis()
+        val winningStreakDecision = SurrenderPolicy.persistentStreakDecision(
+            PersistentStreakSnapshot(consecutiveSurrenders = 0, consecutiveWins = 5),
+        )!!
+        val surrenderStreakDecision = SurrenderPolicy.persistentStreakDecision(
+            PersistentStreakSnapshot(consecutiveSurrenders = 7, consecutiveWins = 0),
+        )!!
+        val winRateDecision = SurrenderPolicy.evaluateWinRate(
+            SurrenderPolicy.WinRateSnapshot(games = 20, wins = 12),
+        )!!
+        assertTrue(winningStreakDecision.shouldSurrender)
+        assertTrue(surrenderStreakDecision.blocksAutomaticSurrender)
+        assertTrue(winRateDecision.shouldSurrender)
+
+        for (rank in listOf(5, 10)) {
+            for (tier in listOf(CurrentRankDetector.RankTier.GOLD, CurrentRankDetector.RankTier.UNKNOWN)) {
+                for (streakDecision in listOf(winningStreakDecision, surrenderStreakDecision)) {
+                    SurrenderPolicy.resetForNewGame()
+                    val detection = CurrentRankDetector.Detection(
+                        rank = rank,
+                        tier = tier,
+                        ocrText = rank.toString(),
+                        confidence = 1.0,
+                        captureBounds = java.awt.Rectangle(10, 20, 80, 90),
+                        provider = "PADDLEX",
+                        capturedAtMs = now,
+                        agreementCount = 1,
+                    )
+
+                    val scheduler = ManualScheduler()
+                    val barrierTicket = MulliganRankDispatchBarrier.beginCurrentGame()
+                    val actionGate = MulliganActionGate()
+                    var surrendered = 0
+                    var continued = 0
+                    var inspections = 0
+                    val preflight = MulliganRankPreflight(
+                        config = MulliganRankPreflightConfig(initialDelayMs = 5_000, maxAttempts = 1),
+                        scheduler = scheduler,
+                        isEligible = { true },
+                        inspect = {
+                            inspections++
+                            val decision = SurrenderPolicy.evaluateMulliganRankEvidence(
+                                detection = detection,
+                                actualMode = "GAMEPLAY",
+                                inWar = true,
+                                nowMs = now,
+                                persistentStreakDecision = streakDecision,
+                                winRateDecisionProvider = { winRateDecision },
+                            )
+                            if (decision?.shouldSurrender == true) {
+                                decision
+                            } else if (SurrenderPolicy.currentRankContinueAuthorized()) {
+                                SurrenderRuleResult(
+                                    ruleId = "rank-continue-authorized",
+                                    matched = true,
+                                    shouldSurrender = false,
+                                    reason = "verified-rank-$rank-tier-$tier",
+                                    currentRank = rank,
+                                )
+                            } else null
+                        },
+                        authorizeContinue = { result ->
+                            result.currentRank?.let { MulliganRankDispatchBarrier.authorizeEligibleRank(barrierTicket, it) }
+                                ?: false
+                        },
+                        provider = { "PADDLEX" },
+                        onSurrender = { surrendered++ },
+                        onContinue = {
+                            continued++
+                            assertTrue(actionGate.tryReserve(), "verified rank=$rank must release worker queue")
+                        },
+                    )
+
+                    preflight.start()
+                    assertEquals(0, surrendered, "no surrender may occur during the five-second grace")
+                    assertEquals(0, continued)
+                    assertEquals(0, inspections, "the policy must not run before the preflight delay")
+                    scheduler.runScheduledAfter(5_000)
+                    scheduler.runWorker()
+
+                    assertEquals(0, surrendered, "authorized rank=$rank tier=$tier must stay protected")
+                    assertEquals(1, continued)
+                    assertEquals(1, inspections)
+                    assertEquals(MulliganRankPreflightState.RESOLVED, preflight.snapshot().state)
+                }
+            }
+        }
+    }
+
+    @Test
+    fun `rank policy surrenders verified non-target and fails closed for unknown evidence`() {
+        val now = System.currentTimeMillis()
+        val nonTarget = CurrentRankDetector.Detection(
+            rank = 7,
+            tier = CurrentRankDetector.RankTier.UNKNOWN,
+            ocrText = "7",
+            confidence = 1.0,
+            captureBounds = java.awt.Rectangle(10, 20, 80, 90),
+            provider = "PADDLEX",
+            capturedAtMs = now,
+            agreementCount = 1,
+        )
+
+        SurrenderPolicy.resetForNewGame()
+        val denied = SurrenderPolicy.evaluateMulliganRankEvidence(
+            detection = nonTarget,
+            actualMode = "GAMEPLAY",
+            inWar = true,
+            nowMs = now,
+            persistentStreakDecision = SurrenderPolicy.persistentStreakDecision(
+                PersistentStreakSnapshot(consecutiveSurrenders = 7, consecutiveWins = 0),
+            ),
+        )
+        assertEquals("current-rank-not-5-or-10", denied?.ruleId)
+        assertTrue(denied?.shouldSurrender == true)
+        assertFalse(denied!!.blocksAutomaticSurrender)
+        assertTrue(NeverSurrenderPolicy.isMandatoryRankDispatch("mulligan-rank-preflight", denied.ruleId))
+        assertFalse(NeverSurrenderPolicy.shouldBlock(enabled = true, mandatoryRank = true))
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+
+        SurrenderPolicy.resetForNewGame()
+        SurrenderPolicy.forceRankInspectionLatchForTest(completed = false, authorized = false, attempts = 3)
+        val unresolved = SurrenderPolicy.evaluateMulliganRankEvidence(
+            detection = null,
+            actualMode = "GAMEPLAY",
+            inWar = true,
+            nowMs = now,
+            persistentStreakDecision = null,
+        )
+        assertEquals("rank-ocr-unresolved", unresolved?.ruleId)
+        assertTrue(unresolved?.shouldSurrender == true)
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized())
+    }
+
+    @Test
+    fun `active Beta never surrender lease carries a fresh rank nine through dispatch and queues ordinary mulligan work`() {
+        val now = System.currentTimeMillis()
+        var neverSurrenderEnabled = true
+        val override = BetaNeverSurrenderOverride(
+            betaBuild = true,
+            neverSurrenderEnabled = { neverSurrenderEnabled },
+            debugRunLease = {
+                DebugRunLease.Snapshot(
+                    state = DebugRunLease.State.ACTIVE,
+                    startEpochMillis = now - 1_000L,
+                    endEpochMillis = now - 1_000L + DebugRunLease.MAX_DURATION_MILLIS,
+                    remainingMillis = DebugRunLease.MAX_DURATION_MILLIS - 1_000L,
+                )
+            },
+        )
+        val detection = CurrentRankDetector.Detection(
+            rank = 9,
+            tier = CurrentRankDetector.RankTier.DIAMOND,
+            ocrText = "9",
+            confidence = 0.95,
+            captureBounds = java.awt.Rectangle(10, 20, 80, 90),
+            provider = "PADDLEX",
+            capturedAtMs = now,
+            agreementCount = 1,
+        )
+        val scheduler = ManualScheduler()
+        val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
+        val actionGate = MulliganActionGate()
+        var continued = 0
+        var surrendered = 0
+
+        SurrenderPolicy.resetForNewGame()
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 1, maxAttempts = 1),
+            scheduler = scheduler,
+            isEligible = { true },
+            inspect = {
+                SurrenderPolicy.evaluateMulliganRankEvidence(
+                    detection = detection,
+                    actualMode = "GAMEPLAY",
+                    inWar = true,
+                    nowMs = now,
+                    persistentStreakDecision = null,
+                    betaOverride = override,
+                ) ?: SurrenderRuleResult(
+                    ruleId = "rank-continue-authorized",
+                    matched = true,
+                    shouldSurrender = false,
+                    reason = "fresh-beta-never-surrender-rank-nine",
+                    currentRank = SurrenderPolicy.currentRankAuthorizedNumber(),
+                )
+            },
+            authorizeContinue = { result ->
+                result.currentRank?.let { rank ->
+                    MulliganRankDispatchBarrier.authorizeEligibleRank(
+                        ticket = ticket,
+                        rank = rank,
+                        allowVerifiedTemporaryRank =
+                            SurrenderPolicy.currentRankUsesTemporaryNeverSurrenderOverride(),
+                        authorizationStillValid = SurrenderPolicy::currentRankContinueAuthorized,
+                    )
+                } ?: false
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { surrendered++ },
+            onContinue = {
+                continued++
+                assertTrue(actionGate.tryReserve(), "a live temporary authorization must release ordinary mulligan work")
+            },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(1)
+        scheduler.runWorker()
+
+        assertEquals(0, surrendered)
+        assertEquals(1, continued)
+        assertEquals(MulliganRankDispatchBarrier.State.ELIGIBLE, MulliganRankDispatchBarrier.currentState())
+        assertTrue(SurrenderPolicy.currentRankContinueAuthorized())
+        assertTrue(
+            SurrenderPolicy.currentRankContinueAuthorized(
+                now + BetaNeverSurrenderOverride.MAX_RANK_AGE_MS + 1L,
+            ),
+            "fresh OCR admits the game once; the live lease, not OCR age, governs later turns",
+        )
+        assertFalse(
+            SurrenderPolicy.currentRankContinueAuthorized(
+                now - 1_000L + DebugRunLease.MAX_DURATION_MILLIS,
+            ),
+            "the same authorization must expire with its original thirty-minute lease",
+        )
+
+        neverSurrenderEnabled = false
+        assertFalse(SurrenderPolicy.currentRankContinueAuthorized(), "toggle revocation must invalidate later dispatch")
+        SurrenderPolicy.resetForNewGame()
+    }
+
+    @Test
+    fun `repeated start does not schedule a second rank lifecycle`() {
+        val scheduler = ManualScheduler()
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 7_000, maxAttempts = 1),
+            scheduler = scheduler,
+            isEligible = { true },
+            inspect = { null },
+            provider = { "PADDLEX" },
+            onSurrender = { result -> throw AssertionError("duplicate start must not surrender: $result") },
+            onContinue = {},
+        )
+
+        preflight.start()
+        preflight.start()
+
+        assertEquals(1, scheduler.scheduledCount)
+        assertEquals(MulliganRankPreflightState.WAITING_FOR_RANK, preflight.snapshot().state)
+    }
+
+    @Test
+    fun `resolved callback without explicit rank authorization still fails closed`() {
+        val scheduler = ManualScheduler()
+        var surrenderCount = 0
+        var continueCount = 0
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 7_000, maxAttempts = 1),
+            scheduler = scheduler,
+            isEligible = { true },
+            inspect = { null },
+            isResolved = { true },
+            provider = { "PADDLEX" },
+            onSurrender = { result ->
+                assertEquals("rank-ocr-unresolved", result.ruleId)
+                surrenderCount++
+            },
+            onContinue = { continueCount++ },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(7_000)
+        scheduler.runWorker()
+
+        assertEquals(1, surrenderCount)
+        assertEquals(0, continueCount)
+        assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state)
+    }
+
+    @Test
     fun `retries after seven second grace without another Power log line`() {
         val scheduler = ManualScheduler()
         val attempts = mutableListOf<Long>()
-        var continueCount = 0
+        var surrenderCount = 0
         var logLines = listOf("MULLIGAN_STATE=INPUT", "MULLIGAN_STATE=INPUT")
         val gate = MulliganActionGate()
+        MulliganRankDispatchBarrier.beginCurrentGame()
         var changeCardSchedules = 0
 
         logLines.forEach {
             if (gate.tryReserve { true }) changeCardSchedules++
         }
-        assertEquals(1, changeCardSchedules, "duplicate INPUT must schedule changeCard once")
+        assertEquals(0, changeCardSchedules, "unresolved rank must not queue changeCard")
 
         val preflight = MulliganRankPreflight(
             config = MulliganRankPreflightConfig(
@@ -64,8 +394,12 @@ class MulliganRankPreflightTest {
                 null
             },
             provider = { "PADDLEX" },
-            onSurrender = { result -> throw AssertionError("safe fixture must not surrender: $result") },
-            onContinue = { continueCount++ },
+            onSurrender = { result ->
+                assertEquals("rank-ocr-unresolved", result.ruleId)
+                assertTrue(result.shouldSurrender)
+                surrenderCount++
+            },
+            onContinue = { error("unresolved rank must not continue") },
         )
 
         preflight.start()
@@ -77,17 +411,17 @@ class MulliganRankPreflightTest {
         scheduler.runWorker()
 
         assertEquals(listOf(7_000L, 14_000L, 21_000L), attempts)
-        assertEquals(1, continueCount)
-        assertEquals(MulliganRankPreflightState.EXHAUSTED, preflight.snapshot().state)
+        assertEquals(1, surrenderCount)
+        assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state)
         assertFalse(PauseStatus.isPause)
         logLines = emptyList()
         assertTrue(logLines.isEmpty(), "the retry schedule must not depend on a new log line")
     }
 
     @Test
-    fun `timeout is bounded and fails soft without pausing`() {
+    fun `timeout is bounded and fails closed without pausing`() {
         val scheduler = ManualScheduler()
-        var continueCount = 0
+        var surrenderCount = 0
         val preflight = MulliganRankPreflight(
             config = MulliganRankPreflightConfig(
                 initialDelayMs = 7_000,
@@ -96,29 +430,199 @@ class MulliganRankPreflightTest {
                 attemptTimeoutMs = 5_000,
             ),
             scheduler = scheduler,
+            paddleXRequestTimeoutMs = { 1_000L },
             isEligible = { true },
             inspect = { error("slow OCR should be cancelled before returning") },
             provider = { "PADDLEX" },
-            onSurrender = { result -> throw AssertionError("timeout must not surrender: $result") },
-            onContinue = { continueCount++ },
+            onSurrender = { result ->
+                assertEquals("rank-ocr-unresolved", result.ruleId)
+                assertTrue(result.shouldSurrender)
+                surrenderCount++
+            },
+            onContinue = { error("timeout must not continue mulligan") },
         )
 
         preflight.start()
         scheduler.runScheduledAfter(7_000)
         scheduler.runTimeout()
 
-        assertEquals(1, continueCount)
-        assertEquals(MulliganRankPreflightState.EXHAUSTED, preflight.snapshot().state)
+        assertEquals(1, surrenderCount)
+        assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state)
         assertFalse(PauseStatus.isPause)
     }
 
     @Test
-    fun `empty unknown and exception reads exhaust into continue mulligan`() {
+    fun `PaddleX preflight gives cold sidecar startup a bounded provider-aware budget`() {
+        val scheduler = ManualScheduler()
+        var continued = 0
+        var attempts = 0
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(
+                initialDelayMs = 7_000,
+                maxAttempts = 1,
+                attemptTimeoutMs = 5_000,
+            ),
+            scheduler = scheduler,
+            paddleXRequestTimeoutMs = { 10_000L },
+            isEligible = { true },
+            inspect = {
+                attempts++
+                SurrenderRuleResult(
+                    ruleId = "rank-continue-authorized",
+                    matched = true,
+                    shouldSurrender = false,
+                    reason = "rank=10",
+                    blocksAutomaticSurrender = true,
+                    currentRank = 10,
+                )
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { error("resolved rank must not surrender") },
+            onContinue = { continued++ },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(7_000)
+        assertEquals(41_000L, scheduler.nextTimeoutDelayMs())
+        scheduler.runWorker(elapsedAfterStartMs = 4_000L)
+
+        assertEquals(1, attempts)
+        assertEquals(1, continued)
+        assertEquals(MulliganRankPreflightState.RESOLVED, preflight.snapshot().state)
+    }
+
+    @Test
+    fun `PaddleX cold-start budget is capped while legacy keeps the configured deadline`() {
+        val config = MulliganRankPreflightConfig(attemptTimeoutMs = 5_000L)
+
+        assertEquals(
+            41_000L,
+            config.effectiveAttemptTimeoutMs("PADDLEX", 10_000L),
+        )
+        assertEquals(
+            45_000L,
+            config.effectiveAttemptTimeoutMs("PADDLEX", 120_000L),
+        )
+        assertEquals(
+            5_000L,
+            config.effectiveAttemptTimeoutMs("LEGACY", 120_000L),
+        )
+    }
+
+    @Test
+    fun `timeout before worker starts cannot overlap a retry with the cancelled attempt`() {
+        val scheduler = ManualScheduler()
+        var attempts = 0
+        var continued = 0
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(
+                initialDelayMs = 7_000,
+                retryIntervalMs = 7_000,
+                maxAttempts = 2,
+                attemptTimeoutMs = 5_000,
+            ),
+            scheduler = scheduler,
+            paddleXRequestTimeoutMs = { 1_000L },
+            isEligible = { true },
+            inspect = {
+                attempts++
+                SurrenderRuleResult(
+                    ruleId = "rank-continue-authorized",
+                    matched = true,
+                    shouldSurrender = false,
+                    reason = "rank=10",
+                    blocksAutomaticSurrender = true,
+                    currentRank = 10,
+                )
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { error("resolved rank must not surrender") },
+            onContinue = { continued++ },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(7_000)
+        scheduler.runTimeout()
+        scheduler.runScheduledAfter(7_000)
+        scheduler.runWorker()
+
+        assertEquals(1, attempts, "the timed-out queued worker must not later inspect rank")
+        assertEquals(1, continued)
+        assertEquals(MulliganRankPreflightState.RESOLVED, preflight.snapshot().state)
+    }
+
+    @Test
+    fun `timed out in-flight worker exits before the retry is scheduled`() {
+        val scheduler = ManualScheduler()
+        val workerEntered = CountDownLatch(1)
+        var inspectCalls = 0
+        var continued = 0
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(
+                initialDelayMs = 7_000,
+                retryIntervalMs = 7_000,
+                maxAttempts = 2,
+                attemptTimeoutMs = 5_000,
+            ),
+            scheduler = scheduler,
+            paddleXRequestTimeoutMs = { 1_000L },
+            isEligible = { true },
+            inspect = {
+                inspectCalls++
+                if (inspectCalls == 1) {
+                    workerEntered.countDown()
+                    try {
+                        check(CountDownLatch(1).await(3, TimeUnit.SECONDS)) {
+                            "timed rank worker was not interrupted"
+                        }
+                    } catch (interrupted: InterruptedException) {
+                        throw club.xiaojiawei.hsscript.ocr.PaddleXOcrCancelledException(
+                            "rank preflight timed out",
+                            interrupted,
+                        )
+                    }
+                    null
+                } else {
+                    SurrenderRuleResult(
+                        ruleId = "rank-continue-authorized",
+                        matched = true,
+                        shouldSurrender = false,
+                        reason = "rank=10",
+                        blocksAutomaticSurrender = true,
+                        currentRank = 10,
+                    )
+                }
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { error("resolved rank must not surrender") },
+            onContinue = { continued++ },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(7_000)
+        val worker = scheduler.runWorkerAsync()
+        assertTrue(workerEntered.await(1, TimeUnit.SECONDS))
+        scheduler.runTimeout()
+        worker.join(1_000)
+
+        assertFalse(worker.isAlive, "cancelled PaddleX worker must unwind before retry")
+        assertEquals(MulliganRankPreflightState.WAITING_FOR_RANK, preflight.snapshot().state)
+        assertEquals(1, inspectCalls)
+        scheduler.runScheduledAfter(7_000)
+        scheduler.runWorker()
+
+        assertEquals(2, inspectCalls)
+        assertEquals(1, continued)
+        assertEquals(MulliganRankPreflightState.RESOLVED, preflight.snapshot().state)
+    }
+
+    @Test
+    fun `empty unknown and exception reads exhaust into surrender`() {
         val outcomes = listOf("empty", "UNKNOWN", "PaddleOCR exception")
         outcomes.forEach { outcome ->
             val scheduler = ManualScheduler()
             var attempts = 0
-            var continueCount = 0
+            var surrenderCount = 0
             val preflight = MulliganRankPreflight(
                 config = MulliganRankPreflightConfig(
                     initialDelayMs = 7_000,
@@ -127,6 +631,7 @@ class MulliganRankPreflightTest {
                     attemptTimeoutMs = 5_000,
                 ),
                 scheduler = scheduler,
+                paddleXRequestTimeoutMs = { 1_000L },
                 isEligible = { true },
                 inspect = {
                     attempts++
@@ -134,8 +639,12 @@ class MulliganRankPreflightTest {
                     null
                 },
                 provider = { "PADDLEX" },
-                onSurrender = { result -> throw AssertionError("$outcome must not surrender: $result") },
-                onContinue = { continueCount++ },
+                onSurrender = { result ->
+                    assertEquals("rank-ocr-unresolved", result.ruleId, outcome)
+                    assertTrue(result.shouldSurrender, outcome)
+                    surrenderCount++
+                },
+                onContinue = { error("$outcome must not continue mulligan") },
             )
 
             preflight.start()
@@ -145,10 +654,86 @@ class MulliganRankPreflightTest {
             }
 
             assertEquals(3, attempts, outcome)
-            assertEquals(1, continueCount, outcome)
-            assertEquals(MulliganRankPreflightState.EXHAUSTED, preflight.snapshot().state, outcome)
+            assertEquals(1, surrenderCount, outcome)
+            assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state, outcome)
             assertFalse(PauseStatus.isPause, outcome)
         }
+    }
+
+    @Test
+    fun `cancelled OCR exhausts into rank surrender and cannot release ordinary input`() {
+        val scheduler = ManualScheduler()
+        val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
+        var surrenderCapability: MulliganRankDispatchBarrier.SurrenderCapability? = null
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 0, maxAttempts = 1),
+            scheduler = scheduler,
+            isEligible = { true },
+            inspect = { throw club.xiaojiawei.hsscript.ocr.PaddleXOcrCancelledException("test cancellation") },
+            provider = { "PADDLEX" },
+            onSurrender = { result ->
+                assertEquals("rank-ocr-unresolved", result.ruleId)
+                surrenderCapability = MulliganRankDispatchBarrier.requireSurrender(ticket)
+            },
+            onContinue = { error("cancelled OCR must never continue") },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(0)
+        scheduler.runWorker()
+
+        assertNotNull(surrenderCapability)
+        assertEquals(
+            MulliganRankDispatchBarrier.State.SURRENDER_REQUIRED,
+            MulliganRankDispatchBarrier.currentState(),
+        )
+        assertFalse(
+            club.xiaojiawei.hsscript.status.ActionDispatchGate.allowForState(
+                action = "mulligan.confirm",
+                paused = false,
+                working = true,
+                rankBarrierState = MulliganRankDispatchBarrier.currentState(),
+            ),
+        )
+        assertFalse(
+            club.xiaojiawei.hsscript.status.ActionDispatchGate.allowForState(
+                action = "strategy.card.play",
+                paused = false,
+                working = true,
+                rankBarrierState = MulliganRankDispatchBarrier.currentState(),
+            ),
+        )
+        assertTrue(
+            club.xiaojiawei.hsscript.status.ActionDispatchGate.allowForState(
+                action = "surrender.request",
+                paused = false,
+                working = true,
+                rankBarrierState = MulliganRankDispatchBarrier.currentState(),
+                rankSurrenderRequestCapabilityValid =
+                    MulliganRankDispatchBarrier.isSurrenderCapabilityValid(surrenderCapability),
+            ),
+        )
+    }
+
+    @Test
+    fun `main ready without a recognized local Mulligan input creates unresolved-rank barrier`() {
+        ReplaceCardPhaseStrategy.resetForNewGame()
+
+        val capability = ReplaceCardPhaseStrategy.requireUnresolvedRankSurrenderCapability()
+
+        assertNotNull(capability)
+        assertEquals(
+            MulliganRankDispatchBarrier.State.SURRENDER_REQUIRED,
+            MulliganRankDispatchBarrier.currentState(),
+        )
+        assertFalse(
+            club.xiaojiawei.hsscript.status.ActionDispatchGate.allowForState(
+                action = "strategy.card.play",
+                paused = false,
+                working = true,
+                rankBarrierState = MulliganRankDispatchBarrier.currentState(),
+            ),
+        )
     }
 
     @Test
@@ -156,8 +741,9 @@ class MulliganRankPreflightTest {
         val scheduler = ManualScheduler()
         val surrenderRequested = AtomicBoolean(false)
         val gate = MulliganActionGate()
+        val ticket = MulliganRankDispatchBarrier.beginCurrentGame()
         var changeCardSchedules = 0
-        assertTrue(gate.tryReserve { true }.also { if (it) changeCardSchedules++ })
+        assertFalse(gate.tryReserve { true }, "rank-pending game must not reserve a mulligan worker")
 
         val preflight = MulliganRankPreflight(
             config = MulliganRankPreflightConfig(initialDelayMs = 7_000, maxAttempts = 3),
@@ -172,7 +758,10 @@ class MulliganRankPreflightTest {
                 )
             },
             provider = { "PADDLEX" },
-            onSurrender = { surrenderRequested.set(true) },
+            onSurrender = {
+                assertNotNull(MulliganRankDispatchBarrier.requireSurrender(ticket))
+                surrenderRequested.set(true)
+            },
             onContinue = { error("unsafe rank must not continue") },
         )
 
@@ -180,7 +769,7 @@ class MulliganRankPreflightTest {
         scheduler.runScheduledAfter(7_000)
         scheduler.runWorker()
 
-        assertEquals(1, changeCardSchedules)
+        assertEquals(0, changeCardSchedules)
         assertTrue(surrenderRequested.get())
         assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state)
         assertFalse(gate.tryReserve { !surrenderRequested.get() })
@@ -188,14 +777,49 @@ class MulliganRankPreflightTest {
     }
 
     @Test
-    fun `phase transition cancels pending retry and historical screenshot is retained`() {
-        val screenshot = Path.of(
-            "C:/Users/yzjsh/Documents/Codex/2026-08-15/for-all-these-delay-short-are-2/" +
-                "outputs/Hearthstone Script/log/mulligan/" +
-                "game-0001-before-selection-20260901-054413-930.png",
+    fun `continue-shaped result without exact numeric rank retries and then fails closed`() {
+        val scheduler = ManualScheduler()
+        var inspections = 0
+        var surrenderCount = 0
+        var continueCount = 0
+        val preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 0, retryIntervalMs = 0, maxAttempts = 2),
+            scheduler = scheduler,
+            isEligible = { true },
+            inspect = {
+                inspections++
+                SurrenderRuleResult(
+                    ruleId = "rank-continue-authorized",
+                    matched = true,
+                    shouldSurrender = false,
+                    reason = "stale-or-incomplete-authorized-result",
+                )
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { assertEquals("rank-ocr-unresolved", it.ruleId); surrenderCount++ },
+            onContinue = { continueCount++ },
         )
-        assertTrue(Files.isRegularFile(screenshot), "retained screenshot fixture must exist")
-        assertNotNull(javax.imageio.ImageIO.read(screenshot.toFile()))
+
+        preflight.start()
+        repeat(2) {
+            scheduler.runScheduledAfter(0)
+            scheduler.runWorker()
+        }
+
+        assertEquals(2, inspections)
+        assertEquals(1, surrenderCount)
+        assertEquals(0, continueCount)
+        assertEquals(MulliganRankPreflightState.SURRENDER_REQUESTED, preflight.snapshot().state)
+    }
+
+    @Test
+    fun `phase transition cancels pending retry and historical screenshot is retained`() {
+        val screenshot = requireNotNull(
+            javaClass.classLoader.getResourceAsStream(
+                "club/xiaojiawei/hsscript/status/surrender/rank6-live-mulligan-unknown-ocr.png",
+            ),
+        ) { "tracked mulligan screenshot fixture must exist" }
+        screenshot.use { assertNotNull(javax.imageio.ImageIO.read(it)) }
 
         val scheduler = ManualScheduler()
         var phaseActive = true
@@ -220,6 +844,35 @@ class MulliganRankPreflightTest {
         assertFalse(PauseStatus.isPause)
     }
 
+    @Test
+    fun `phase exit during active rank inspection suppresses all callbacks`() {
+        val scheduler = ManualScheduler()
+        lateinit var preflight: MulliganRankPreflight
+        var surrenderCount = 0
+        var continueCount = 0
+        preflight = MulliganRankPreflight(
+            config = MulliganRankPreflightConfig(initialDelayMs = 7_000, maxAttempts = 2),
+            scheduler = scheduler,
+            paddleXRequestTimeoutMs = { 1_000L },
+            isEligible = { true },
+            inspect = {
+                preflight.cancel("phase-transition")
+                null
+            },
+            provider = { "PADDLEX" },
+            onSurrender = { surrenderCount++ },
+            onContinue = { continueCount++ },
+        )
+
+        preflight.start()
+        scheduler.runScheduledAfter(7_000)
+        scheduler.runWorker()
+
+        assertEquals(MulliganRankPreflightState.CANCELLED, preflight.snapshot().state)
+        assertEquals(0, surrenderCount)
+        assertEquals(0, continueCount)
+    }
+
     private class ManualScheduler : MulliganRankPreflightScheduler {
         private data class Entry(
             val dueAt: Long,
@@ -231,11 +884,18 @@ class MulliganRankPreflightTest {
         private enum class Kind { SCHEDULED, WORKER, TIMEOUT }
 
         private val entries = mutableListOf<Entry>()
+        var scheduledCount: Int = 0
+            private set
         var now: Long = 0
             private set
 
-        override fun schedule(delayMs: Long, task: () -> Unit): ScheduledFuture<*> =
-            add(delayMs, if (delayMs == 5_000L) Kind.TIMEOUT else Kind.SCHEDULED, task)
+        override fun schedule(delayMs: Long, task: () -> Unit): ScheduledFuture<*> {
+            scheduledCount++
+            return add(delayMs, Kind.SCHEDULED, task)
+        }
+
+        override fun scheduleTimeout(delayMs: Long, task: () -> Unit): ScheduledFuture<*> =
+            add(delayMs, Kind.TIMEOUT, task)
 
         override fun submit(task: () -> Unit): Future<*> = add(0, Kind.WORKER, task)
 
@@ -246,12 +906,28 @@ class MulliganRankPreflightTest {
             run(entry)
         }
 
-        fun runWorker() {
+        fun nextTimeoutDelayMs(): Long = entries.firstOrNull {
+            it.kind == Kind.TIMEOUT && !it.future.isCancelled && !it.future.isDone
+        }?.let { it.dueAt - now } ?: error("no pending timeout")
+
+        fun runWorker(elapsedAfterStartMs: Long = 0L) {
             val entry = entries.firstOrNull {
                 it.kind == Kind.WORKER && !it.future.isCancelled && !it.future.isDone
             }
                 ?: error("no worker task; entries=${entries.map { it.kind to it.dueAt }}")
+            now = maxOf(now, entry.dueAt + elapsedAfterStartMs)
             run(entry)
+        }
+
+        fun runWorkerAsync(): Thread {
+            val entry = entries.firstOrNull {
+                it.kind == Kind.WORKER && !it.future.isCancelled && !it.future.isDone
+            }
+                ?: error("no worker task; entries=${entries.map { it.kind to it.dueAt }}")
+            val worker = Thread({ run(entry) }, "mulligan-rank-preflight-test")
+            entry.future.workerThread = worker
+            worker.start()
+            return worker
         }
 
         fun runTimeout() {
@@ -279,6 +955,8 @@ class MulliganRankPreflightTest {
     private class ManualFuture : ScheduledFuture<Unit> {
         private var cancelled = false
         private var done = false
+        @Volatile
+        var workerThread: Thread? = null
 
         fun complete() {
             done = true
@@ -287,6 +965,7 @@ class MulliganRankPreflightTest {
         override fun cancel(mayInterruptIfRunning: Boolean): Boolean {
             cancelled = true
             done = true
+            if (mayInterruptIfRunning) workerThread?.interrupt()
             return true
         }
 

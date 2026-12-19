@@ -68,6 +68,16 @@
                                   HBox.hgrow="ALWAYS" styleClass="combo-box-ui, combo-box-ui-small, combo-box-ui-normal"/>
                     </HBox>
 
+                    <HBox alignment="CENTER_LEFT" spacing="6" maxWidth="Infinity">
+                        <Label text="默认槽位：" minWidth="65"/>
+                        <ComboBox fx:id="defaultDeckSlotBox" prefWidth="64" minWidth="64"
+                                  styleClass="combo-box-ui, combo-box-ui-small, combo-box-ui-normal"/>
+                        <Button fx:id="saveDefaultDeckSlotBtn" text="保存为默认策略-卡组槽位绑定"
+                                onAction="#saveDefaultDeckSlotBinding"
+                                styleClass="btn-ui, btn-ui-small, btn-ui-normal"
+                                HBox.hgrow="ALWAYS" maxWidth="Infinity"/>
+                    </HBox>
+
                     <ConfigCheckBox text="打开时自动开始" styleClass="check-box-ui, check-box-ui-success"
                                     contentDisplay="RIGHT" config="START_ON_OPEN">
                         <graphic>
@@ -81,7 +91,7 @@
                                         contentDisplay="RIGHT" config="DEBUG_RUN_MODE"
                                         onAction="#toggleDebugRun">
                             <tooltip>
-                                <Tooltip text="一次性绕过工作时间段，最多运行30分钟；重启不会恢复租约"/>
+                                <Tooltip text="启动后默认开启一次，最多运行30分钟；到期或手动关闭后恢复正常时间表"/>
                             </tooltip>
                         </ConfigCheckBox>
                         <Label fx:id="debugRunStatus" text="DISABLED" style="-fx-font-size: 10px;"/>
@@ -89,54 +99,98 @@
 
                     <GridPane>
                         <fx:define>
-                            <Double fx:id="dataRowHeight" fx:value="25"/>
+                            <Double fx:id="dataRowHeight" fx:value="46"/>
                         </fx:define>
                         <columnConstraints>
-                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS"/>
-                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS"/>
-                            <ColumnConstraints halignment="CENTER" hgrow="NEVER"/>
+                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS" percentWidth="44"/>
+                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS" percentWidth="44"/>
+                            <ColumnConstraints halignment="CENTER" hgrow="NEVER" percentWidth="12"/>
                         </columnConstraints>
                         <rowConstraints>
                             <RowConstraints prefHeight="${dataRowHeight}" vgrow="NEVER" valignment="CENTER"/>
                             <RowConstraints prefHeight="${dataRowHeight}" vgrow="NEVER" valignment="CENTER"/>
+                            <RowConstraints prefHeight="${dataRowHeight}" vgrow="NEVER" valignment="CENTER"/>
                         </rowConstraints>
 
-                        <Label GridPane.rowIndex="0" GridPane.columnIndex="0"
-                               text="游戏局数："
-                               contentDisplay="RIGHT">
+                        <VBox GridPane.rowIndex="0" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日总局数" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="今天已提交结算的对局数；结算日志、截图和记录仍使用跨日期递增的总第 N 局序号。"/>
+                            </tooltip>
                             <graphic>
-                                <Text text="0" fx:id="gameCount"/>
+                                <Text text="0" fx:id="totalGameCount"/>
                             </graphic>
-                        </Label>
+                          </Label>
+                        </VBox>
 
-                        <Label GridPane.rowIndex="0" GridPane.columnIndex="1"
-                               text="胜率："
-                               contentDisplay="RIGHT">
+                        <VBox GridPane.rowIndex="0" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日实战（未投降）" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="今天已完成且未记录为我方主动投降的对局；仅用于今日实战胜率分母。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="0" fx:id="playedGameCount"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+
+                        <VBox GridPane.rowIndex="1" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日胜率" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
                             <graphic>
                                 <Text text="?" fx:id="winningPercentage"/>
                             </graphic>
-                        </Label>
+                          </Label>
+                        </VBox>
 
-                        <Label GridPane.rowIndex="1" GridPane.columnIndex="0"
-                               text="游戏时长："
-                               contentDisplay="RIGHT">
+                        <VBox GridPane.rowIndex="1" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日时长" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
                             <graphic>
                                 <Text text="0" fx:id="gameTime"/>
                             </graphic>
-                        </Label>
+                          </Label>
+                        </VBox>
 
-                        <Label GridPane.rowIndex="1" GridPane.columnIndex="1"
-                               text="经验："
-                               contentDisplay="RIGHT">
+                        <VBox GridPane.rowIndex="2" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日经验" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
                             <tooltip>
                                 <Tooltip text="预估值"/>
                             </tooltip>
                             <graphic>
                                 <Text text="0" fx:id="exp"/>
                             </graphic>
-                        </Label>
+                          </Label>
+                        </VBox>
 
-                        <Group GridPane.rowIndex="0" GridPane.rowSpan="2" GridPane.columnIndex="2">
+                        <VBox GridPane.rowIndex="2" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日经验/分钟" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="—" fx:id="expPerMinute"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+
+                        <Group GridPane.rowIndex="0" GridPane.rowSpan="3" GridPane.columnIndex="2">
                             <ClearIco styleClass="resetDataIcon" onMouseClicked="#resetStatistics"/>
                         </Group>
                     </GridPane>
@@ -207,12 +261,96 @@
                 </VBox>
             </TitledPane>
             <TitledPane text="日志" fx:id="titledPaneLog">
-                <ScrollPane fx:id="logScrollPane" hbarPolicy="NEVER"
-                            fitToWidth="true"
-                            onMouseEntered="#mouseEnteredLog" onMouseExited="#mouseExitedLog"
-                            onMouseClicked="#mouseClickedLog">
-                    <VBox fillWidth="true" maxWidth="Infinity" spacing="5" fx:id="logVBox"/>
-                </ScrollPane>
+                <VBox minWidth="0" fillWidth="true" spacing="5">
+                    <GridPane fx:id="logStatisticsPane" minWidth="0" maxWidth="Infinity"
+                              hgap="6" vgap="2" style="-fx-padding: 2 5 2 5;">
+                        <columnConstraints>
+                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS" percentWidth="50"/>
+                            <ColumnConstraints halignment="CENTER" hgrow="ALWAYS" percentWidth="50"/>
+                        </columnConstraints>
+                        <rowConstraints>
+                            <RowConstraints prefHeight="46" vgrow="NEVER"/>
+                            <RowConstraints prefHeight="46" vgrow="NEVER"/>
+                            <RowConstraints prefHeight="46" vgrow="NEVER"/>
+                        </rowConstraints>
+                        <VBox GridPane.rowIndex="0" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日总局数" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="今天已提交结算的对局数；结算日志、截图和记录仍使用跨日期递增的总第 N 局序号。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="0" fx:id="logTotalGameCount"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                        <VBox GridPane.rowIndex="0" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日实战（未投降）" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="今天已完成且未记录为我方主动投降的对局；仅用于今日实战胜率分母。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="0" fx:id="logPlayedGameCount"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                        <VBox GridPane.rowIndex="1" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日胜率" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <graphic>
+                                <Text text="?" fx:id="logWinningPercentage"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                        <VBox GridPane.rowIndex="1" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日时长" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <graphic>
+                                <Text text="0" fx:id="logGameTime"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                        <VBox GridPane.rowIndex="2" GridPane.columnIndex="0" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日经验" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <graphic>
+                                <Text text="0" fx:id="logExp"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                        <VBox GridPane.rowIndex="2" GridPane.columnIndex="1" alignment="CENTER"
+                              spacing="1" minWidth="0" maxWidth="Infinity">
+                          <Label text="今日经验/分钟" contentDisplay="TOP" wrapText="true"
+                                 alignment="CENTER" minWidth="0" maxWidth="Infinity"
+                                 style="-fx-font-size: 10px;">
+                            <tooltip>
+                                <Tooltip text="完成对局经验 ÷ 从换牌阶段到胜负结算的执行时长；不含排队、选牌、奖励动画和结算导航。"/>
+                            </tooltip>
+                            <graphic>
+                                <Text text="—" fx:id="logExpPerMinute"/>
+                            </graphic>
+                          </Label>
+                        </VBox>
+                    </GridPane>
+                    <Separator/>
+                    <ScrollPane fx:id="logScrollPane" hbarPolicy="NEVER"
+                                fitToWidth="true" VBox.vgrow="ALWAYS"
+                                onMouseEntered="#mouseEnteredLog" onMouseExited="#mouseExitedLog"
+                                onMouseClicked="#mouseClickedLog">
+                        <VBox fillWidth="true" maxWidth="Infinity" minWidth="0" spacing="5" fx:id="logVBox"/>
+                    </ScrollPane>
+                </VBox>
             </TitledPane>
         </panes>
     </Accordion>

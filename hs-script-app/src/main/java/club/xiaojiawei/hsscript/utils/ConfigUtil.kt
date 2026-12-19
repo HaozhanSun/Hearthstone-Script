@@ -3,15 +3,16 @@ package club.xiaojiawei.hsscript.utils
 import club.xiaojiawei.hsscript.consts.CONFIG_PATH
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscriptbase.config.log
+import club.xiaojiawei.hsscriptbase.const.BuildInfo
 import club.xiaojiawei.hsscriptbase.util.isFalse
 import com.fasterxml.jackson.databind.ObjectMapper
 import com.fasterxml.jackson.datatype.jsr310.JavaTimeModule
 import com.fasterxml.jackson.module.kotlin.jacksonObjectMapper
 import com.fasterxml.jackson.module.kotlin.readValue
-import org.ini4j.Config
 import org.ini4j.Ini
 import java.io.File
 import java.nio.file.Path
+import java.util.concurrent.CopyOnWriteArrayList
 
 
 /**
@@ -19,6 +20,8 @@ import java.nio.file.Path
  * @date 2024/9/28 15:35
  */
 object ConfigUtil {
+
+    private val booleanChangeListeners = CopyOnWriteArrayList<(ConfigEnum, Boolean) -> Unit>()
 
     private val objectMapper: ObjectMapper by lazy {
         jacksonObjectMapper().apply {
@@ -36,9 +39,18 @@ object ConfigUtil {
             configFile.createNewFile()
             log.info { "已创建配置文件【${configFile.absolutePath}】" }
         }
-        val ini = Ini(configFile)
-        val cfg = Config()
-        ini.config = cfg
+        val ini = BetaConfigPathRecovery.load(configFile, BuildInfo.RELEASE_CHANNEL)
+        val recoveredPaths = BetaConfigPathRecovery.recoverFromBackup(
+            currentFile = configFile,
+            current = ini,
+            channel = BuildInfo.RELEASE_CHANNEL,
+        )
+        if (recoveredPaths != null) {
+            log.warn {
+                "BETA_CONFIG_PATH_RECOVERED source=${recoveredPaths.sourceFileName} " +
+                    "gamePathRestored=true platformPathRestored=true"
+            }
+        }
         checkConfig(ini)
         ini
     }
@@ -137,10 +149,21 @@ object ConfigUtil {
      * 存储boolean类型数据
      */
     fun putBoolean(key: ConfigEnum, value: Boolean, store: Boolean = true) {
+        val previous = getBoolean(key)
         CONFIG.put(key.group.name, key.name, value)
         if (store) {
             store()
         }
+        if (previous != value) {
+            booleanChangeListeners.forEach { listener ->
+                runCatching { listener(key, value) }
+                    .onFailure { error -> log.warn(error) { "配置变更监听器失败 key=${key.name}" } }
+            }
+        }
+    }
+
+    fun addBooleanChangeListener(listener: (ConfigEnum, Boolean) -> Unit) {
+        booleanChangeListeners.addIfAbsent(listener)
     }
 
     /**

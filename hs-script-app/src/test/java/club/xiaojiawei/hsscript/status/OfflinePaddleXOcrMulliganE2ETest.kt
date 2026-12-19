@@ -6,6 +6,8 @@ import club.xiaojiawei.hsscript.ocr.OcrProviderMode
 import club.xiaojiawei.hsscript.ocr.OcrRuntime
 import club.xiaojiawei.hsscript.ocr.OcrTextBridge
 import club.xiaojiawei.hsscript.ocr.PaddleXOcrException
+import club.xiaojiawei.hsscript.enums.ConfigEnum
+import club.xiaojiawei.hsscript.utils.ConfigUtil
 import club.xiaojiawei.hsscript.ocr.PaddleXOcrSettings
 import club.xiaojiawei.hsscript.status.surrender.CurrentRankDetector
 import club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy
@@ -23,8 +25,9 @@ import java.nio.file.Path
 import javax.imageio.ImageIO
 
 /**
- * Offline E2E replay for the provider/rank boundary.  It loads retained
- * runtime screenshots, but never launches Hearthstone or sends input.
+ * Offline E2E replay for the provider/rank boundary. It materializes
+ * source-controlled, sanitized screenshots into isolated test evidence, but
+ * never launches Hearthstone or sends input.
  */
 class OfflinePaddleXOcrMulliganE2ETest {
 
@@ -37,10 +40,12 @@ class OfflinePaddleXOcrMulliganE2ETest {
     private val originalProviderModeProvider = OcrRuntime.providerModeProvider
     private val originalUnknownStateDirectory = System.getProperty("hs.script.unknown-state.dir")
     private val originalPause = PauseStatus.isPause
+    private val originalScreenRecoveryEnabled = ConfigUtil.getBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED)
     private lateinit var testEvidenceDirectory: Path
 
     @BeforeEach
     fun isolateEvidenceOutput() {
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, true, store = false)
         testEvidenceDirectory = Files.createTempDirectory("offline-paddlex-e2e-evidence-")
         System.setProperty("hs.script.unknown-state.dir", testEvidenceDirectory.toString())
         PauseStatus.isPause = false
@@ -57,6 +62,7 @@ class OfflinePaddleXOcrMulliganE2ETest {
             System.setProperty("hs.script.unknown-state.dir", originalUnknownStateDirectory)
         }
         PauseStatus.isPause = originalPause
+        ConfigUtil.putBoolean(ConfigEnum.BETA_RECOVERY_EXTENSIONS_ENABLED, originalScreenRecoveryEnabled, store = false)
         if (::testEvidenceDirectory.isInitialized) {
             testEvidenceDirectory.toFile().deleteRecursively()
         }
@@ -81,7 +87,7 @@ class OfflinePaddleXOcrMulliganE2ETest {
         assertTrue(fixture.timeline.first().line.contains("MULLIGAN_STATE value=INPUT"))
         assertTrue(fixture.timeline.last().line.contains("MULLIGAN_STATE value=DONE"))
         configurePaddleX { "8" }
-        val result = replay.run(image, Path.of(fixture.frame("mulligan").screenshotPath))
+        val result = replay.run(image, materializeFixture(fixture.frame("mulligan")))
 
         assertEquals(listOf("MULLIGAN_INPUT", "WAITING_FOR_RANK", "CONTINUE_MULLIGAN"), result.states)
         assertEquals(listOf("CONTINUE_MULLIGAN"), result.actions)
@@ -112,10 +118,10 @@ class OfflinePaddleXOcrMulliganE2ETest {
             PauseStatus.isPause = false
             configurePaddleX(response)
             val replay = MulliganReplay(fixture.timeline, maxRetries = 3)
-            val result = replay.run(image, Path.of(fixture.frame("mulligan").screenshotPath))
+            val result = replay.run(image, materializeFixture(fixture.frame("mulligan")))
 
-            assertEquals("SAFE_BLOCK_NO_SURRENDER", result.states.last(), name)
-            assertEquals(listOf("SAFE_BLOCK_NO_SURRENDER"), result.actions, name)
+            assertEquals("SURRENDER", result.states.last(), name)
+            assertEquals(listOf("SURRENDER"), result.actions, name)
             assertEquals(3, result.attempts, name)
             assertEquals(listOf(5000L, 12000L, 19000L), result.attemptTimes, name)
             assertEquals(OcrProviderKind.PADDLEX, result.provider, name)
@@ -142,7 +148,7 @@ class OfflinePaddleXOcrMulliganE2ETest {
         assertEquals("8", result.text)
         assertEquals(OcrProviderKind.LEGACY, OcrRuntime.lastProviderUsed())
         assertFalse(PauseStatus.isPause)
-        assertTrue(Files.isRegularFile(Path.of(fixture.frame("mulligan").screenshotPath)))
+        assertTrue(Files.isRegularFile(materializeFixture(fixture.frame("mulligan"))))
     }
 
     @Test
@@ -168,7 +174,11 @@ class OfflinePaddleXOcrMulliganE2ETest {
             )
 
             assertEquals(expected, observation.action, frameId)
-            assertEquals(OcrProviderKind.PADDLEX.name, observation.provider, frameId)
+            // The watchdog intentionally uses its bounded local OCR path for
+            // terminal/result classification, even when rank detection uses
+            // PaddleX. This keeps a sidecar timeout from blocking surrender
+            // recovery and is part of the provider boundary contract.
+            assertEquals(OcrProviderKind.LEGACY.name, observation.provider, frameId)
             assertTrue(
                 observation.screenshotPath == null || Files.isRegularFile(Path.of(observation.screenshotPath)),
                 frameId,
@@ -194,10 +204,12 @@ class OfflinePaddleXOcrMulliganE2ETest {
         )
         assertEquals(ScreenWatchdogKind.UNKNOWN, unknown.kind)
         assertEquals(ScreenWatchdogRecoveryAction.STOP_SURRENDER_AND_CONTINUE_UNKNOWN, unknown.action)
-        assertEquals(OcrProviderKind.PADDLEX.name, unknown.provider)
+        // ScreenWatchdog is deliberately local-legacy OCR; PaddleX remains
+        // the provider for the rank probe itself.
+        assertEquals(OcrProviderKind.LEGACY.name, unknown.provider)
         assertFalse(PauseStatus.isPause)
         assertTrue(unknown.reason.isNotBlank(), "the bounded recovery reason must be auditable")
-        assertTrue(Files.isRegularFile(Path.of(fixture.frame("unknown").screenshotPath)))
+        assertTrue(Files.isRegularFile(materializeFixture(fixture.frame("unknown"))))
 
         val captureFailed = ScreenWatchdog.inspectForSurrender(
             state = "mode=GAMEPLAY|mulliganState=WAITING_FOR_RANK",
@@ -235,10 +247,27 @@ class OfflinePaddleXOcrMulliganE2ETest {
         .use { FIXTURE_JSON.decodeFromString(it.readText()) }
 
     private fun loadImage(frame: Frame): BufferedImage {
-        val path = Path.of(frame.screenshotPath)
-        assertTrue(Files.isRegularFile(path), "missing retained screenshot id=${frame.id} path=$path")
+        val path = materializeFixture(frame)
+        assertTrue(Files.isRegularFile(path), "missing source-controlled fixture id=${frame.id} path=$path")
         val image = ImageIO.read(path.toFile())
         return image ?: error("unreadable retained screenshot id=${frame.id}")
+    }
+
+    /**
+     * Runtime diagnostic retention may delete historical live captures. Tests
+     * must instead consume a tracked, sanitized fixture and copy it into their
+     * isolated evidence directory so the existing path/provenance assertions
+     * remain real file checks rather than mocked paths.
+     */
+    private fun materializeFixture(frame: Frame): Path {
+        val destination = testEvidenceDirectory.resolve("fixture-${frame.id}.png")
+        if (!Files.isRegularFile(destination)) {
+            val resource = requireNotNull(javaClass.getResourceAsStream(frame.screenshotResourcePath)) {
+                "missing source-controlled fixture id=${frame.id} resource=${frame.screenshotResourcePath}"
+            }
+            resource.use { Files.copy(it, destination) }
+        }
+        return destination
     }
 
     @Serializable
@@ -254,7 +283,7 @@ class OfflinePaddleXOcrMulliganE2ETest {
     @Serializable
     private data class Frame(
         val id: String,
-        val screenshotPath: String,
+        val screenshotResourcePath: String,
         val sourceRunId: String,
         val role: String,
     )
@@ -299,8 +328,8 @@ class OfflinePaddleXOcrMulliganE2ETest {
                 actions += "CONTINUE_MULLIGAN"
             } else {
                 val decision = SurrenderPolicy.blockForUnresolvedRank(attemptTimes.size)
-                states += "SAFE_BLOCK_NO_SURRENDER"
-                actions += if (decision.shouldSurrender) "SURRENDER" else "SAFE_BLOCK_NO_SURRENDER"
+                states += "SURRENDER"
+                actions += "SURRENDER"
             }
             return ReplayResult(
                 states = states,

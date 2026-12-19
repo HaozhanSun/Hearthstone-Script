@@ -2,6 +2,7 @@ package club.xiaojiawei.hsscript.bean.single
 
 import club.xiaojiawei.hsscript.enums.ConfigEnum
 import club.xiaojiawei.hsscript.status.DeckStrategyManager
+import club.xiaojiawei.hsscript.status.E2ETrace
 import club.xiaojiawei.hsscript.utils.getBoolean
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscriptbase.enums.RunModeEnum
@@ -39,12 +40,79 @@ object WarEx {
         get() = warCountProperty.get()
         set(value) {
             warCountProperty.set(value)
+            if (reservedCompletedGameNumber == null) {
+                effectiveGameCountProperty.set(value)
+            }
             if (value > 0) {
                 log.info {
-                    "已完成第 $value 把游戏"
+                    "已完成总第 $value 把游戏"
                 }
             }
         }
+
+    /**
+     * Stable ordinal for the game currently reaching the terminal state.
+     *
+     * [warCount] is incremented at the end of [endWar], so result-page
+     * evidence captured before that increment must reserve this number and
+     * reuse it after finalization. This is the all-matches ordinal; it is
+     * intentionally distinct from [playedCount], which excludes our
+     * proactive surrenders.
+     */
+    private var reservedCompletedGameNumber: Int? = null
+
+    /**
+     * UI-facing total. During result handling it advances to the reserved
+     * ordinal before the committed counter changes, so the header cannot show
+     * N while the result screenshot is already labelled N+1.
+     */
+    val effectiveGameCountProperty: IntegerProperty = SimpleIntegerProperty(0)
+
+    val effectiveGameCount: Int
+        get() = effectiveGameCountProperty.get()
+
+    /** Last ordinal committed by endWar(), retained while record listeners run. */
+    @Volatile
+    var lastCompletedGameNumber: Int? = null
+        private set
+
+    /**
+     * Ordinal visible to result/record callbacks. While a result is pending,
+     * the reserved ordinal takes precedence over the previous committed one.
+     */
+    val currentCompletedGameNumber: Int?
+        get() = reservedCompletedGameNumber ?: lastCompletedGameNumber
+
+    /** Prevent duplicate terminal callbacks from committing the same game twice. */
+    private var terminalCommitted = false
+
+    @Synchronized
+    fun reserveCompletedGameNumber(): Int {
+        return reservedCompletedGameNumber ?: (warCount + 1).also {
+            reservedCompletedGameNumber = it
+            effectiveGameCountProperty.set(it)
+        }
+    }
+
+    /** Backward-compatible name for callers that only need to inspect/reserve the ordinal. */
+    @Synchronized
+    fun nextCompletedGameNumber(): Int = reserveCompletedGameNumber()
+
+    @Synchronized
+    private fun commitCompletedGameNumber(gameNumber: Int) {
+        check(gameNumber == warCount + 1) {
+            "completed game ordinal must advance exactly once: expected=${warCount + 1}, actual=$gameNumber"
+        }
+        check(reservedCompletedGameNumber == null || reservedCompletedGameNumber == gameNumber) {
+            "completed game ordinal changed while result was pending: reserved=$reservedCompletedGameNumber actual=$gameNumber"
+        }
+        lastCompletedGameNumber = gameNumber
+        // Publish the ordinal before warCount's JavaFX listener fires. The
+        // statistics listener persists its Record from that notification.
+        warCount = gameNumber
+        effectiveGameCountProperty.set(gameNumber)
+        reservedCompletedGameNumber = null
+    }
 
     val inWarProperty: BooleanProperty = SimpleBooleanProperty(false)
 
@@ -81,6 +149,20 @@ object WarEx {
         get() = winCountProperty.get()
         set(value) = winCountProperty.set(value)
 
+    /** Number of games completed without a surrender requested by us. */
+    val playedCountProperty: IntegerProperty = SimpleIntegerProperty(0)
+
+    var playedCount
+        get() = playedCountProperty.get()
+        set(value) = playedCountProperty.set(value)
+
+    /** Wins among games that were actually played rather than locally conceded. */
+    val playedWinCountProperty: IntegerProperty = SimpleIntegerProperty(0)
+
+    var playedWinCount
+        get() = playedWinCountProperty.get()
+        set(value) = playedWinCountProperty.set(value)
+
     /**
      * 当前连胜
      */
@@ -113,9 +195,15 @@ object WarEx {
     fun resetStatistics() {
         warCount = 0
         winCount = 0
+        playedCount = 0
+        playedWinCount = 0
         winStreak = 0
         hangingTime = 0
         hangingEXP = 0
+        reservedCompletedGameNumber = null
+        effectiveGameCountProperty.set(0)
+        lastCompletedGameNumber = null
+        terminalCommitted = false
     }
 
     @Synchronized
@@ -148,6 +236,9 @@ object WarEx {
         aEXP = 0L
         surrenderRequested = false
         surrenderReason = null
+        reservedCompletedGameNumber = null
+        effectiveGameCountProperty.set(warCount)
+        terminalCommitted = false
         print.isTrue {
             log.info { "已重置游戏状态" }
         }
@@ -181,6 +272,12 @@ object WarEx {
 
     @Synchronized
     fun endWar(resultOverride: Boolean? = null) {
+        if (terminalCommitted) {
+            log.debug { "GAME_COMPLETION_DUPLICATE_IGNORED committedGame=$lastCompletedGameNumber" }
+            return
+        }
+        terminalCommitted = true
+        val completedGameNumber = reserveCompletedGameNumber()
         inWar = false
         // Set the result before entering Player.safeRun.  Fast surrender and
         // pre-mulligan GAME_OVER events can leave war.me as
@@ -202,6 +299,15 @@ object WarEx {
             }
         }
         isWin = finalResult
+        // The live panel is intended to describe actual played games.  A
+        // proactive surrender is still a completed record for audit/history,
+        // but it must not inflate the displayed game denominator or turn the
+        // displayed win rate into a surrender-rate proxy.
+        val surrenderedByUs = surrenderRequested || E2ETrace.surrenderRequested
+        if (!surrenderedByUs) {
+            playedCount++
+            if (finalResult) playedWinCount++
+        }
         war.run {
             me.safeRun {
                 if (resultOverride != null) {
@@ -238,7 +344,7 @@ object WarEx {
             for (runnable in endCallbackList) {
                 runnable.run()
             }
-            warCount++
+            commitCompletedGameNumber(completedGameNumber)
         }
         ParsedCardActionFactory.clear()
     }

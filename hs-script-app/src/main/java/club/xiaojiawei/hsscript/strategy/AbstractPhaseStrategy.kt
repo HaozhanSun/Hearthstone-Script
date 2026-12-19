@@ -10,6 +10,8 @@ import club.xiaojiawei.hsscript.interfaces.closer.ThreadCloser
 import club.xiaojiawei.hsscript.listener.WorkTimeListener
 import club.xiaojiawei.hsscript.listener.log.PowerLogListener
 import club.xiaojiawei.hsscript.status.TaskManager
+import club.xiaojiawei.hsscript.status.surrender.NeverSurrenderPolicy
+import club.xiaojiawei.hsscript.status.surrender.PowerLogTerminalTailReader
 import club.xiaojiawei.hsscript.status.surrender.SurrenderPolicy
 import club.xiaojiawei.hsscript.strategy.phase.ReplaceCardPhaseStrategy
 import club.xiaojiawei.hsscript.utils.ConfigUtil
@@ -55,6 +57,7 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
         val logFile = PowerLogListener.logFile
         logFile ?: return false
         var l: String? = line
+        var firstObservedLine = true
         // A phase handler may consume the tail of the file while it waits for
         // the next state transition. Bound one pass so one malformed or very
         // large power-log burst cannot monopolize the listener forever.
@@ -62,6 +65,16 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
         var processedLines = 0
         while (WorkTimeListener.working && processedLines++ < 2_000 && System.nanoTime() < deadlineNanos) {
             try {
+                // dealNewLog observes its triggering line before entering this
+                // phase handler. Every later line here is read directly from
+                // the shared cursor and must also reach the terminal tracker;
+                // otherwise phase transitions can consume surrender proof
+                // before the outer listener sees it.
+                if (firstObservedLine) {
+                    firstObservedLine = false
+                } else if (l != null) {
+                    PowerLogListener.observeCurrentGameTerminalEvidenceLine(l)
+                }
                 if (l == null) {
                     SystemUtil.delay(RandomUtil.getInteractionDelay(100))
                 } else if (isRelevance(l)) {
@@ -70,36 +83,57 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
                     }
                     if (l.contains(TAG_CHANGE)) {
                         val phaseTransitionDetected = dealTagChangeThenIsOver(l, dealTagChange(l))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
-                        if (phaseTransitionDetected || war.currentTurnStep == StepEnum.FINAL_GAMEOVER) return true
+                        if (phaseTransitionDetected || war.currentTurnStep == StepEnum.FINAL_GAMEOVER) {
+                            if (war.currentTurnStep == StepEnum.FINAL_GAMEOVER) {
+                                val tailResult = PowerLogTerminalTailReader.observeUntilComplete(
+                                    file = logFile,
+                                    maxLines = 256,
+                                    deadlineNanos = System.nanoTime() + 100_000_000L,
+                                    observeLine = PowerLogListener::observeCurrentGameTerminalEvidenceLine,
+                                )
+                                log.info {
+                                    "POWER_LOG_TERMINAL_TAIL_DRAIN result=${tailResult.stopReason} " +
+                                        "lines=${tailResult.linesRead}"
+                                }
+                            }
+                            return true
+                        }
                     } else if (l.contains(SHOW_ENTITY)) {
                         val phaseTransitionDetected = dealShowEntityThenIsOver(l, dealShowEntity(l, logFile))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
                     } else if (l.contains(FULL_ENTITY)) {
                         val phaseTransitionDetected = dealFullEntityThenIsOver(l, dealFullEntity(l, logFile))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
                     } else if (l.contains(CHANGE_ENTITY)) {
                         val phaseTransitionDetected = dealChangeEntityThenIsOver(l, dealChangeEntity(l, logFile))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
                     } else if (l.contains(BLOCK_TYPE) || l.contains(BLOCK_START_NULL)) {
                         val phaseTransitionDetected = dealBlockIsOver(l, PowerLogUtil.dealBlock(l))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
                     } else if (l.contains(BLOCK_END) || l.contains(BLOCK_END_NULL)) {
                         val phaseTransitionDetected = dealBlockEndIsOver(l, PowerLogUtil.dealBlockEnd(l))
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
                     } else {
                         val phaseTransitionDetected = dealOtherThenIsOver(l)
+                        if (surrenderImmediatelyForPlayedOpponentCard()) return true
                         if (surrenderImmediatelyForResolvedOpponentHero()) return true
                         if (surrenderImmediatelyForCurrentRank()) return true
                         if (phaseTransitionDetected) return true
@@ -107,10 +141,35 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
                 }
                 l = logFile.readLine()
             } catch (e: IOException) {
-                throw RuntimeException(e)
+                log.warn(e) {
+                    "POWER_LOG_PHASE_READ_FAILED phase=${WarPhaseEnum.find(this@AbstractPhaseStrategy)?.name ?: "UNKNOWN"} " +
+                        "action=yield-and-rescan"
+                }
+                return false
             }
         }
         return false
+    }
+
+    /**
+     * A live Power.log event can reveal a registered opponent card before the
+     * next turn-start callback. Dispatch it immediately through the same
+     * surrender executor as the hero/rank policies. Historical replay is
+     * state-only and must never generate a live surrender click.
+     */
+    private fun surrenderImmediatelyForPlayedOpponentCard(): Boolean {
+        if (PowerLogListener.replayingExistingLog ||
+            SurrenderPolicy.opponentCardSurrenderWasTriggered()
+        ) {
+            return false
+        }
+        val result = SurrenderPolicy.evaluateOpponentPlayedCard(war) ?: return false
+        SurrenderPolicy.markOpponentCardSurrenderTriggered()
+        log.warn {
+            "立即投降：检测到对手已打出的注册卡牌 " +
+                "rule=${result.ruleId} reason=${result.reason ?: "none"}"
+        }
+        return dispatchSurrenderDecision(result, source = "opponent-card-played")
     }
 
     /**
@@ -157,7 +216,15 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
     protected fun dispatchSurrenderDecision(
         result: club.xiaojiawei.hsscript.status.surrender.SurrenderRuleResult,
         source: String,
+        rankSurrenderCapability: club.xiaojiawei.hsscript.status.surrender.MulliganRankDispatchBarrier.SurrenderCapability? = null,
     ): Boolean {
+        if (result.shouldSurrender && !SurrenderPolicy.isAutomatedSurrenderAllowed()) {
+            log.warn {
+                "SURRENDER_ACTION_BLOCKED source=$source rule=${result.ruleId} " +
+                    "reason=selected-casual-mode pause=false dispatch=false continue=true"
+            }
+            return false
+        }
         if (result.blocksAutomaticSurrender || !result.shouldSurrender) {
             log.warn {
                 "SURRENDER_ACTION_BLOCKED source=$source rule=${result.ruleId} " +
@@ -173,7 +240,12 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
             "SURRENDER_ACTION_REQUESTED source=$source rule=${result.ruleId} " +
                 "reason=${result.reason ?: "none"} dispatch=requested"
         }
-        val dispatched = GameUtil.surrender(skipEndTurn = true, reason = result.reason)
+        val dispatched = GameUtil.surrender(
+            skipEndTurn = true,
+            reason = result.reason,
+            mandatoryRank = NeverSurrenderPolicy.isMandatoryRankDispatch(source, result.ruleId),
+            rankSurrenderCapability = rankSurrenderCapability,
+        )
         if (!dispatched) {
             log.warn {
                 "SURRENDER_ACTION_BLOCKED source=$source rule=${result.ruleId} " +
@@ -246,12 +318,25 @@ abstract class AbstractPhaseStrategy : PhaseStrategy {
             tasks.add(task)
         }
 
-        fun cancelAllTask() {
+        fun cancelAllTask() = cancelAllTask(null)
+
+        fun cancelAllTask(origin: club.xiaojiawei.hsscriptcardsdk.mcts.PhaseCancellationOrigin?) {
             val toList = tasks.toList()
             tasks.clear()
             toList.forEach {
                 it.isAlive.isTrue {
-                    it.interrupt()
+                    // Best-effort evidence must never prevent or replace the interrupt.
+                    val evidence = runCatching {
+                        club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.beforeInterrupt(it, origin)
+                    }.getOrNull()
+                    try {
+                        it.interrupt()
+                    } catch (error: Throwable) {
+                        runCatching {
+                            club.xiaojiawei.hsscriptcardsdk.mcts.ControllerCancellationCorrelation.interruptFailed(it, evidence)
+                        }
+                        throw error
+                    }
                 }
             }
         }

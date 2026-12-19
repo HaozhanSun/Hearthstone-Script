@@ -1,5 +1,6 @@
 package club.xiaojiawei.hsscriptcardsdk.mcts
 
+import club.xiaojiawei.hsscriptcardsdk.bean.Action
 import club.xiaojiawei.hsscriptcardsdk.bean.Card
 import club.xiaojiawei.hsscriptcardsdk.bean.War
 import club.xiaojiawei.hsscriptcardsdk.enums.CardTypeEnum
@@ -17,11 +18,13 @@ object CardTimingPolicy {
     const val PATCHES_THE_PIRATE_ID = "CFM_637"
     const val RAGEWING_ID = "YOD_032"
     const val ZILLIAX_DELUXE_3000_ID_PREFIX = "TOY_330"
+    const val AREDAR_BRUTE_ID = "GDB_320"
 
     private val ragewingNames = setOf(
         "狂暴邪翼蝠",
         "狂暴血义斧",
         "狂暴血翼斧",
+        "狂暴血液服",
     )
 
     fun isPatchesThePirate(card: Card): Boolean =
@@ -49,6 +52,17 @@ object CardTimingPolicy {
     fun isEndOfTurnCostReductionCard(card: Card): Boolean =
         isOpponentDamageReductionCard(card) || isZilliaxDeluxe3000(card)
 
+    fun isAredarBrute(card: Card): Boolean = card.cardId == AREDAR_BRUTE_ID
+
+    /**
+     * No card-specific hard legality is currently defined here. GDB_320's
+     * printed rule is a live cost reduction per enemy minion, not a hand-size
+     * or hero-health requirement; the old gate incorrectly blocked valid plays.
+     */
+    fun isActionLegal(action: Action, war: War): Boolean = true
+
+    fun actionFilterReason(action: Action, war: War): String? = null
+
     /**
      * Keep a timing card out of the action set while another useful action is
      * available.  Attacks count as useful actions, which makes the MCTS path
@@ -60,7 +74,6 @@ object CardTimingPolicy {
         val me = war.me
         val hasPlayableOtherHandCard = me.handArea.cards.any { other ->
             other.entityId != card.entityId &&
-                !other.isUncertain &&
                 !isEndOfTurnCostReductionCard(other) &&
                 isHandCardPlayable(other, me.usableResource, me.playArea.isFull, war)
         }
@@ -108,11 +121,13 @@ object CardTimingPolicy {
     private fun isHandCardPlayable(card: Card, usableMana: Int, boardFull: Boolean, war: War): Boolean {
         if (card.cost > usableMana) return false
         if (card.cardType === CardTypeEnum.MINION && boardFull) return false
+        if (MctsCardDiagnostics.isFatalSnapshot(MctsCardDiagnostics.snapshotStatus(card))) return false
         // Match the upstream MCTS action contract: a card is only a useful
         // competing action when its CardAction actually produced an action.
         // A collectible card with an empty parser result is not a reason to
         // defer a playable timing card; the turn-end guard may still attempt
         // the live direct-play fallback after MCTS has exhausted parsed moves.
-        return card.action.generatePlayActions(war, war.me).isNotEmpty()
+        return card.action.generatePlayActions(war, war.me).isNotEmpty() ||
+            MctsCardDiagnostics.braveOpaqueFallbackAllowed(card)
     }
 }

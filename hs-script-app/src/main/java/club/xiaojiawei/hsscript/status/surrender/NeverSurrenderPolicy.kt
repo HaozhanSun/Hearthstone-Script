@@ -7,9 +7,9 @@ import club.xiaojiawei.hsscriptbase.const.BuildChannel
 import club.xiaojiawei.hsscriptbase.const.BuildInfo
 
 /**
- * Beta-only kill switch for script-initiated concessions.
+ * Beta-derived-channel kill switch for script-initiated concessions.
  *
- * The setting is deliberately channel-scoped: a persisted Beta diagnostic
+ * The setting is deliberately channel-scoped: a persisted diagnostic
  * choice cannot silently alter Stable behavior.  This policy only blocks
  * automation requests.  It does not change authoritative terminal-state
  * parsing or result recording.
@@ -22,18 +22,38 @@ object NeverSurrenderPolicy {
     )
 
     internal fun enabledForChannel(channel: String?, setting: Boolean): Boolean =
-        setting && BuildChannel.identityToken(channel) == "beta"
+        setting && BuildChannel.isBetaDerived(channel)
 
     internal fun rankIsIneligible(rank: Int): Boolean =
-        rank in 1..10 && rank != 5 && rank != 10
+        rank != 5 && rank != 10
+
+    /** Rank-floor decisions are an explicit safety policy, not ordinary strategy surrender. */
+    internal fun isMandatoryRankRule(ruleId: String?): Boolean =
+        ruleId == "current-rank-not-5-or-10" ||
+            ruleId == "current-rank-is-not-silver-target" ||
+            ruleId == "rank-ocr-unresolved"
+
+    internal fun isMandatoryRankDispatch(source: String, ruleId: String?): Boolean =
+        (source == "current-rank" || source == "mulligan-rank-preflight") &&
+            isMandatoryRankRule(ruleId)
 
     /** Returns true when the caller must stop before enqueueing any surrender work. */
-    fun blockSurrender(source: String): Boolean {
-        if (!enabled()) return false
+    fun blockSurrender(source: String, mandatoryRank: Boolean = false): Boolean {
+        if (mandatoryRank) {
+            log.info {
+                "SURRENDER_ALLOWED reason=mandatory-rank-policy channel=${BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)} source=$source " +
+                    "dispatch=true queue=true retry=false replan=false"
+            }
+            return false
+        }
+        if (!shouldBlock(enabled(), mandatoryRank = false)) return false
         log.warn {
-            "SURRENDER_BLOCKED reason=never-surrender channel=beta source=$source " +
+            "SURRENDER_BLOCKED reason=never-surrender channel=${BuildChannel.identityToken(BuildInfo.RELEASE_CHANNEL)} source=$source " +
                 "dispatch=false queue=false retry=false replan=false"
         }
         return true
     }
+
+    internal fun shouldBlock(enabled: Boolean, mandatoryRank: Boolean): Boolean =
+        enabled && !mandatoryRank
 }

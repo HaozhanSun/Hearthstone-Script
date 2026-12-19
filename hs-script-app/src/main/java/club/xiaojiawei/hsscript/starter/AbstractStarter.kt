@@ -3,7 +3,7 @@ package club.xiaojiawei.hsscript.starter
 import club.xiaojiawei.hsscriptbase.config.EXTRA_THREAD_POOL
 import club.xiaojiawei.hsscriptbase.config.log
 import club.xiaojiawei.hsscript.interfaces.closer.ScheduledCloser
-import club.xiaojiawei.hsscript.status.PauseStatus
+import club.xiaojiawei.hsscript.utils.SystemUtil
 import club.xiaojiawei.hsscript.status.TaskManager
 import club.xiaojiawei.hsscriptbase.util.isFalse
 import java.io.Closeable
@@ -20,9 +20,17 @@ abstract class AbstractStarter : ScheduledCloser{
     protected var scheduledFuture: ScheduledFuture<*>? = null
 
     fun start() {
-        log.info { "执行【${javaClass.simpleName}】" }
+        val starterName = javaClass.simpleName
+        val startedAt = System.currentTimeMillis()
+        log.info { "STARTUP_STARTER_BEGIN name=$starterName" }
         stopTask()
-        execStart()
+        try {
+            execStart()
+        } finally {
+            log.info {
+                "STARTUP_STARTER_DISPATCHED name=$starterName elapsedMs=${System.currentTimeMillis() - startedAt}"
+            }
+        }
     }
 
     fun setNextStarter(nextStarter: AbstractStarter?): AbstractStarter {
@@ -56,9 +64,10 @@ abstract class AbstractStarter : ScheduledCloser{
         stopTask()
     }
 
-    protected fun pause() {
+    protected fun stopStageWithoutPausing() {
         stopTask()
-        PauseStatus.asyncSetPause(true)
+        log.error { "STARTUP_STAGE_BLOCKED name=${javaClass.simpleName} action=STOP_STAGE_NO_PAUSE" }
+        SystemUtil.notice("${javaClass.simpleName} could not complete. Automation remains unpaused; inspect the client and click Start to retry.")
     }
 
     override fun stopAll() {
