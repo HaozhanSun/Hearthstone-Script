@@ -15,8 +15,8 @@ deploy time onward), so counts describe this build's run, not history.
 import argparse, hashlib, json, re, sys
 from pathlib import Path
 
-TERMINAL = re.compile(r"PLAYSTATE=(WON|LOST|CONCEDED|TIED)\b")
-WON = re.compile(r"PLAYSTATE=WON\b")
+TERMINAL = re.compile(r"(?:PLAYSTATE=|tag=PLAYSTATE value=)(WON|LOST|CONCEDED|TIED)\b")
+WON = re.compile(r"(?:PLAYSTATE=WON|tag=PLAYSTATE value=WON)\b")
 SCRIPT_PID = re.compile(r"LIFECYCLE_STATE .*?\bscriptPid=(\d+)")
 TS = re.compile(r"^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})")
 
@@ -28,8 +28,18 @@ def sha256_file(p):
     return h.hexdigest()
 
 def count_power_log(text):
-    markers = len(TERMINAL.findall(text))
-    games = len(WON.findall(text))  # exactly one WON per completed game
+    # Real Power.log writes each terminal TAG_CHANGE twice: once under
+    # GameState.DebugPrintPower and again under PowerTaskList.DebugPrintPower
+    # (tag=PLAYSTATE value=... form). Count the GameState copy only; the
+    # synthetic PLAYSTATE= form is never duplicated that way.
+    markers = games = 0
+    for line in text.splitlines():
+        if "PowerTaskList" in line and "tag=PLAYSTATE value=" in line:
+            continue
+        for value in TERMINAL.findall(line):
+            markers += 1
+            if value == "WON":
+                games += 1  # exactly one WON per completed game
     return games, markers
 
 def app_log_facts(text, since=None):

@@ -43,6 +43,33 @@ class Collect(unittest.TestCase):
         for k in ["sourceBranch", "sourceCommit", "artifactName", "artifactSha256", "finalScreenshotPath"]:
             self.assertTrue(ev[k], k)
 
+    def test_real_power_log_tag_form_deduplicated(self):
+        # Real Power.log: tag=PLAYSTATE value= form, each TAG_CHANGE repeated
+        # under GameState and PowerTaskList. 3 games, 7 GameState markers
+        # (concede game emits CONCEDED + LOST + WON).
+        games = [[("laz#1", "LOST"), ("opp#2", "WON")],
+                 [("laz#1", "WON"), ("opp#3", "LOST")],
+                 [("opp#4", "CONCEDED"), ("laz#1", "WON"), ("opp#4", "LOST")]]
+        lines = []
+        for game in games:
+            for section in ["GameState", "PowerTaskList"]:
+                for entity, value in game:
+                    lines.append(f"D 15:48:29.6840299 {section}.DebugPrintPower() - "
+                                 f"TAG_CHANGE Entity={entity} tag=PLAYSTATE value={value}")
+        ev = self.run_collect(power="\n".join(lines))
+        self.assertEqual(ev["status"], "PASS")
+        self.assertEqual(ev["gamesCompleted"], 3)
+        self.assertEqual(ev["terminalMarkers"], 7)
+
+    def test_tag_form_without_duplication_not_halved(self):
+        power = "\n".join(
+            f"GameState.DebugPrintPower() - TAG_CHANGE Entity=e{i} tag=PLAYSTATE value={s}"
+            for i, s in enumerate(["WON", "LOST"] * 3))
+        ev = self.run_collect(power=power)
+        self.assertEqual(ev["status"], "PASS")
+        self.assertEqual(ev["gamesCompleted"], 3)
+        self.assertEqual(ev["terminalMarkers"], 6)
+
     def test_two_games_fail_closed(self):
         power = "\n".join(f"PLAYSTATE={s}" for s in ["WON", "LOST"] * 2)
         ev = self.run_collect(power=power)
