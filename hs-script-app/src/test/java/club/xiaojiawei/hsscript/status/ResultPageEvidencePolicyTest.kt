@@ -260,6 +260,12 @@ class ResultPageEvidencePolicyTest {
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.012, 0.276, 0.259, 0.732))
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.010, 0.486, 0.261, 0.427))
         assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.486, 0.401, 0.427))
+        // Beta v1011 stuck defeat 2026-12-19: measured cluster + bounds.
+        assertTrue(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.492, 0.473, 0.425))
+        assertTrue(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.507, 0.471, 0.413))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.035, 0.492, 0.473, 0.425))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.460, 0.473, 0.425))
+        assertFalse(ResultPageEvidencePolicy.looksLikeResultVisual(0.040, 0.492, 0.473, 0.450))
     }
 
     @Test

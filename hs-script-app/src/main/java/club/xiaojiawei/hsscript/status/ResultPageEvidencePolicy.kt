@@ -319,9 +319,18 @@ internal object ResultPageEvidencePolicy {
                 bannerLowSaturationRatio in 0.47..0.51 &&
                 centerDarkRatio in 0.50..0.55 &&
                 bannerWarmRatio in 0.39..0.43
+        // Beta v1011 stuck defeat (2026-12-19 13:13-13:21): continue=.040,
+        // low-saturation=.492-.507, center-dark=.471-.476, warm=.413-.425.
+        // Center-dark fell in the gap between high-dark (.41..45) and
+        // v974 (.50..55) variants; real defeat Continue looped unresolved.
+        val liveDefeatPlaqueV1011Variant =
+            continueGrayLightRatio in 0.037..0.043 &&
+                bannerLowSaturationRatio in 0.47..0.52 &&
+                centerDarkRatio in 0.45..0.50 &&
+                bannerWarmRatio in 0.39..0.44
         return liveDefeatPlaqueVariant || lowCenterDarkDefeatPlaqueVariant ||
             highCenterDarkDefeatPlaqueVariant || liveVictoryPlaqueVariant ||
-            liveDefeatPlaqueV974Variant
+            liveDefeatPlaqueV974Variant || liveDefeatPlaqueV1011Variant
     }
 
     /**
